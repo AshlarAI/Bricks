@@ -318,11 +318,23 @@ jobs:
 
       - name: Rust tests (nextest)
         if: needs.init.outputs.skip_tests != 'true'
-        run: cargo nextest run --workspace --locked --profile ci
+        run: |
+          set -euo pipefail
+          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "$CEF_LIB_DIR" ]]; then
+            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          cargo nextest run --workspace --locked --profile ci
 
       - name: Rust doc tests
         if: needs.init.outputs.skip_tests != 'true'
-        run: cargo test --workspace --doc --locked
+        run: |
+          set -euo pipefail
+          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "$CEF_LIB_DIR" ]]; then
+            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          cargo test --workspace --doc --locked
 
       - name: Record test outcome
         id: outcome

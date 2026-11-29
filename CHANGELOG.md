@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 246 (2026/11/29)
+
+- Export `LD_LIBRARY_PATH` pointing to the cached `libcef.so` directory before `cargo nextest` and doc tests in `.github/workflows/ci.yml` and `.github/workflows/release.yml` so cached Linux test runs always resolve `libcef.so`.
+
 ### Commit 245 (2026/11/29)
 
 - Update `Cargo.lock` to CTauri `dc1d6c4b` so `cargo tauri build` accepts `bundle.cef.windowsSandbox` in `tauri.windows.conf.json`.
