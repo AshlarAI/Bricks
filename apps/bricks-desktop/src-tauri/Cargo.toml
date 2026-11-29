@@ -10,11 +10,11 @@ name = "bricks_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri-build", features = [] }
+tauri-build = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = [] }
 
 [dependencies]
-tauri = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri", features = ["unstable", "dialog", "opener", "single-instance", "window-state", "notification", "keep-awake", "updater"] }
-tauri-runtime-cef = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri-runtime-cef", features = ["devtools", "unstable"] }
+tauri = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = ["unstable", "dialog", "opener", "single-instance", "window-state", "notification", "keep-awake", "updater"] }
+tauri-runtime-cef = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = ["devtools", "unstable"] }
 bricks-config = { workspace = true }
 bricks-skills = { workspace = true }
 bricks-agent = { workspace = true }

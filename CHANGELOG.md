@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 241 (2026/11/29)
+
+- Replace local `/Users/.../tauri` paths in `apps/bricks-desktop/src-tauri/Cargo.toml` and `apps/bricks-desktop/package.json` with `https://github.com/AshlarAI/CTauri.git` (`ctauri` branch), a vendored `apps/bricks-desktop/vendor/tauri-apps-api.tgz` tarball, and `cargo tauri` scripts, and sync `Cargo.lock` and `package-lock.json`.
+
 ### Commit 240 (2026/11/29)
 
 - Breaking change: remove the legacy `bricks-cli` crate and migrate `apps/bricks-desktop` to CTauri v3 + CEF with its built-in native modules (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `keep-awake`, `updater`), bumping workspace and desktop package versions to `2026.11.27`.

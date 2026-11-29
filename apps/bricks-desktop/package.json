@@ -11,8 +11,8 @@
     "preview": "vite preview",
     "check": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "prepare:cua-driver": "python3 scripts/prepare_cua_driver.py --tauri-config-out .cua-driver/tauri-cua.generated.json",
-    "build:app": "npm run prepare:cua-driver && tauri build --bundles app --config .cua-driver/tauri-cua.generated.json",
-    "tauri": "tauri",
+    "build:app": "npm run prepare:cua-driver && cargo tauri build --bundles app --config .cua-driver/tauri-cua.generated.json",
+    "tauri": "cargo tauri",
     "test:unit": "vitest run --config tests/vitest.config.ts",
     "test:styles": "node scripts/compare-css-centralization.mjs",
     "test:e2e": "wdio run tests/e2e/wdio.conf.ts",
@@ -20,7 +20,6 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
-    "@tauri-apps/cli": "file:/Users/maximebuffet/Documents/tauri/packages/cli",
     "@types/dompurify": "^3.0.5",
     "@types/node": "^24.13.3",
     "@types/react": "^19.3.0",
@@ -34,7 +33,7 @@
     "vitest": "^5.0.5"
   },
   "dependencies": {
-    "@tauri-apps/api": "file:/Users/maximebuffet/Documents/tauri/packages/api/dist",
+    "@tauri-apps/api": "file:./vendor/tauri-apps-api.tgz",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "class-variance-authority": "^0.7.1",
