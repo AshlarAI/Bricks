@@ -3,7 +3,9 @@ use crate::engine::AppState;
 use crate::i18n::{msg, tr};
 use crate::services::join_error;
 use std::sync::Arc;
-use tauri::{Manager, State, ipc::Channel};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+use tauri::{State, ipc::Channel};
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> IpcResult<AppInfo> {

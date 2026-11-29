@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 243 (2026/11/29)
+
+- Gate `tauri::Manager` import in `apps/bricks-desktop/src-tauri/src/commands/app.rs` to `#[cfg(target_os = "macos")]` (fixing Windows and Linux `-D warnings`) and update `Cargo.lock` to CTauri `c298703c` (enabling `rfd`'s `tokio` feature for Linux `zbus` builds).
+
 ### Commit 242 (2026/11/29)
 
 - Update `.github/workflows/ci.yml` and `.github/workflows/release.yml` for CTauri v3 CEF builds (Ubuntu `libgtk-4-dev`, `CEF_PATH` caching, `cargo tauri` CLI caching/installation, and sandboxed Windows CEF portable `.zip` packaging), update `Cargo.lock` to CTauri `56dda78d` (fixing Windows `platform::windows` visibility), and bump workspace and desktop package versions to `2026.11.29`.
