@@ -2,20 +2,39 @@
 // project's journal recorded, and the Git state of the project folder.
 // Owner: Haiku 7 (changes feature).
 import { useState } from 'react'
+import { ArrowLeftIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
+import { Button } from '$lib/components/ui/button'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
 import ConversationChanges from './ConversationChanges'
 import HistoryChanges from './HistoryChanges'
 import GitChanges from './GitChanges'
 
-export function ChangesPanel() {
+export interface ChangesPanelProps {
+  onHome?: () => void
+}
+
+export function ChangesPanel({ onHome }: ChangesPanelProps = {}) {
   useLanguage()
   const [tab, setTab] = useState('conversation')
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <h2 className="px-3 pt-3 pb-2 text-ui font-medium">{t('common.changes')}</h2>
+      <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2">
+        {onHome && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={onHome}
+            aria-label={t('sidePanel.backHome')}
+            title={t('sidePanel.backHome')}
+          >
+            <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
+        <h2 className="text-ui font-medium">{t('common.changes')}</h2>
+      </div>
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
         <TabsList className="mx-3 grid grid-cols-3">
           <TabsTrigger value="conversation" className="min-w-0 truncate text-xs">

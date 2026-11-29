@@ -1,5 +1,5 @@
 // Reloading the page drops the live state of every conversation: the built
-// app refuses it (the native menu's entry is removed in Rust, webview_menu.rs).
+// app refuses it (CEF reload shortcuts are also disabled in Rust via Cef::disable_reload_shortcuts).
 // A development build keeps it. Pure: unit-tested (tests/unit/reload.test.ts).
 
 /** F5, Cmd+R or Ctrl+R, with or without Shift. */

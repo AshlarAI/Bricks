@@ -4,7 +4,8 @@
 // streams that end in the middle of a block. Simulated DOM (happy-dom): sanitizing is
 // mocked here, as in the other Markdown tests, and covered by markdown-hostile.test.ts.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/api/opener'
+import { app } from '../../src/lib/state/app'
 import { markdownClicks } from '../../src/lib/features/conversation/markdown/clicks'
 import { MarkdownDocument, renderReference } from '../../src/lib/features/conversation/markdown/document'
 import { slugify } from '../../src/lib/features/conversation/markdown/extensions'
@@ -18,7 +19,7 @@ vi.mock('../../src/lib/features/conversation/markdown/sanitize', () => ({
   sanitizeSvg: (svg: string) => svg,
 }))
 
-vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/opener', () => ({ openUrl: vi.fn(async () => undefined) }))
 
 const mermaidApi = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -266,21 +267,51 @@ describe('clicks on a rendered message', () => {
     expect(onFileReference).toHaveBeenCalledWith({ path: 'NOTES.md' })
   })
 
-  it('an external link is opened through the system, and the webview does not navigate', async () => {
-    const onLinkResult = vi.fn()
-    const { message } = mount('[site](https://example.com/a)', { onLinkResult })
-    const event = click(message.querySelector('a')!)
-    expect(event.defaultPrevented).toBe(true)
-    expect(openUrl).toHaveBeenCalledWith('https://example.com/a')
-    await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith(null))
+  it('an external link is opened through the system when configured, and the webview does not navigate', async () => {
+    const prev = app.prefs.browser.open_links_in
+    app.prefs.browser.open_links_in = 'system_browser'
+    try {
+      const onLinkResult = vi.fn()
+      const { message } = mount('[site](https://example.com/a)', { onLinkResult })
+      const event = click(message.querySelector('a')!)
+      expect(event.defaultPrevented).toBe(true)
+      expect(openUrl).toHaveBeenCalledWith('https://example.com/a')
+      await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith(null))
+    } finally {
+      app.prefs.browser.open_links_in = prev
+    }
+  })
+
+  it('an external link routes to Bricks Browser when configured', async () => {
+    const prev = app.prefs.browser.open_links_in
+    app.prefs.browser.open_links_in = 'bricks_browser'
+    const openSpy = vi.spyOn(app, 'openSidePanelBrowser').mockResolvedValue(undefined)
+    try {
+      const onLinkResult = vi.fn()
+      const { message } = mount('[site](https://example.com/b)', { onLinkResult })
+      const event = click(message.querySelector('a')!)
+      expect(event.defaultPrevented).toBe(true)
+      expect(openSpy).toHaveBeenCalledWith('https://example.com/b')
+      expect(openUrl).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith(null))
+    } finally {
+      openSpy.mockRestore()
+      app.prefs.browser.open_links_in = prev
+    }
   })
 
   it('a link that cannot open reports its error', async () => {
-    vi.mocked(openUrl).mockRejectedValueOnce(new Error('ouverture refusée'))
-    const onLinkResult = vi.fn()
-    const { message } = mount('[site](https://example.com/a)', { onLinkResult })
-    click(message.querySelector('a')!)
-    await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith('ouverture refusée'))
+    const prev = app.prefs.browser.open_links_in
+    app.prefs.browser.open_links_in = 'system_browser'
+    try {
+      vi.mocked(openUrl).mockRejectedValueOnce(new Error('ouverture refusée'))
+      const onLinkResult = vi.fn()
+      const { message } = mount('[site](https://example.com/a)', { onLinkResult })
+      click(message.querySelector('a')!)
+      await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith('ouverture refusée'))
+    } finally {
+      app.prefs.browser.open_links_in = prev
+    }
   })
 
   it('a link is not opened while the text streams (linksEnabled false), but still does not navigate', () => {

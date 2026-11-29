@@ -17,7 +17,7 @@ const ipc = vi.hoisted(() => ({
 	errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 vi.mock('$lib/ipc/client', () => ipc);
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 
 const source = (path: string) => readFileSync(fileURLToPath(new URL(`../../src/${path}`, import.meta.url)), 'utf8');
 
@@ -37,6 +37,7 @@ function session(id: string, projectId = PROJECT): SessionItem {
 		open: false,
 		running: false,
 		parent_id: null,
+		side_question: false,
 	};
 }
 

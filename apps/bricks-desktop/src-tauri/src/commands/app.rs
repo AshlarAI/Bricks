@@ -3,11 +3,38 @@ use crate::engine::AppState;
 use crate::i18n::{msg, tr};
 use crate::services::join_error;
 use std::sync::Arc;
-use tauri::{State, ipc::Channel};
+use tauri::{Manager, State, ipc::Channel};
 
 #[tauri::command]
 pub async fn app_info(state: State<'_, AppState>) -> IpcResult<AppInfo> {
     Ok(state.app_info())
+}
+
+/// Returns the operating system's native file manager icon (Finder on macOS,
+/// File Explorer on Windows) as a cached PNG `data:image/png;base64,...` URL,
+/// or `None` when unavailable so the UI falls back to a generic folder icon.
+#[tauri::command]
+pub async fn file_manager_icon(app: tauri::AppHandle) -> IpcResult<Option<String>> {
+    if let Some(cached) = crate::services::file_manager_icon::cached_icon_data_url() {
+        return Ok(cached);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(crate::services::file_manager_icon::icon_data_url());
+        })
+        .map_err(|e| crate::services::error(IpcErrorCode::Internal, e.to_string()))?;
+        rx.await
+            .map_err(|e| crate::services::error(IpcErrorCode::Internal, e.to_string()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        tokio::task::spawn_blocking(crate::services::file_manager_icon::icon_data_url)
+            .await
+            .map_err(join_error)
+    }
 }
 
 /// `bricks_agent::control::ModelChoice[]` from the configured catalog.
@@ -73,10 +100,12 @@ pub async fn prefs_set(state: State<'_, AppState>, prefs: Preferences) -> IpcRes
 /// Saves the preferences. Nothing changes when the file cannot be written.
 pub(crate) async fn save_preferences(state: &AppState, prefs: Preferences) -> IpcResult<()> {
     let language = prefs.language;
+    let browser_prefs = prefs.browser.clone();
     let store = Arc::clone(&state.prefs);
     tokio::task::spawn_blocking(move || store.set(prefs))
         .await
         .map_err(join_error)??;
+    state.browser.apply_preferences(&browser_prefs);
     crate::i18n::set_language(language);
     Ok(())
 }

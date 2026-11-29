@@ -329,9 +329,9 @@ impl OpenSession {
 pub async fn session_item(entry: &OpenSession) -> SessionItem {
     let snap = entry.controller.snapshot();
     let meta = load_meta(&entry.sessions_dir, &entry.session_id).await;
-    let (created_at, updated_at, parent_id) = match meta {
-        Some(m) => (m.created_at, m.updated_at, m.parent),
-        None => (entry.created_at, now_ms(), None),
+    let (created_at, updated_at, parent_id, side_question) = match meta {
+        Some(m) => (m.created_at, m.updated_at, m.parent, m.side_question),
+        None => (entry.created_at, now_ms(), None, false),
     };
     let message_count = entry.live.lock().message_count;
     SessionItem {
@@ -347,6 +347,7 @@ pub async fn session_item(entry: &OpenSession) -> SessionItem {
         open: true,
         running: matches!(snap.activity, Activity::Running { .. }),
         parent_id,
+        side_question,
     }
 }
 
@@ -540,6 +541,7 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
             envelope: value,
         });
     }
+    crate::services::notifications::notify_if_unfocused(&env.event);
     if let Some((model, usage)) = spent
         && let Some(ledger) = crate::services::usage_ledger::global()
     {

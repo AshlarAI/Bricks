@@ -64,6 +64,8 @@ export interface SlashHost {
   showChanges(): void
   /** Opens the settings on `section` (`/mcp`: the MCP servers). */
   openSettings(section: string): void
+  /** Opens a side-question fork in the side panel (`/btw`). */
+  openSideQuestion(question: string): void
   attach(kind: AttachKind, path: string): Promise<string | null>
   quit(): Promise<string | null>
 }
@@ -154,6 +156,9 @@ async function runPresent(p: SlashPresent, host: SlashHost): Promise<SlashOutcom
       if (kind === null) return refused(t('commands.unknownAttachmentType', { kind: p.kind }))
       return fromError(await host.attach(kind, p.path))
     }
+    case 'btw':
+      host.openSideQuestion(p.question)
+      return DONE
     default: {
       const unknown: never = p
       return refused(t('commands.unknownCommand', { unknown: JSON.stringify(unknown) }))

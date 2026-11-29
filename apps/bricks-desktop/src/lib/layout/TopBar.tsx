@@ -1,15 +1,15 @@
 import type { ReactNode } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
-  BookOpenIcon,
-  GitCompareIcon,
+  FileTextIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   MoveLeftIcon,
   MoveRightIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
-  TerminalIcon,
 } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
@@ -28,23 +28,22 @@ export interface TopBarProps {
   onForward?: () => void
   canGoBack?: boolean
   canGoForward?: boolean
-  /** Right slot: actions, rendered before the panel toggles. */
+  /** Right slot: extra actions, rendered before the right-side controls. */
   actions?: ReactNode
-  /** Last slot, after the panel toggles (the « Plus » menu). */
+  /** Overflow menu rendered at the left of the right-side control group (PlusMenu). */
   trailing?: ReactNode
   /** Visibility of the left panel. Its toggle sits at the top left, shown only when onToggleLeft is set. */
   leftPressed?: boolean
   onToggleLeft?: () => void
+  /** Visibility of the context / immediate info view. Shown only when onToggleContext is set. */
+  contextPressed?: boolean
+  onToggleContext?: () => void
+  /** Expanded fullscreen state for the active side panel view. Shown only when onToggleSideExpand is set. */
+  sideExpanded?: boolean
+  onToggleSideExpand?: () => void
+  /** Visibility of the right side panel. Shown only when onToggleRight is set. */
   rightPressed?: boolean
   onToggleRight?: () => void
-  terminalPressed?: boolean
-  onToggleTerminal?: () => void
-  /** Visibility of the changes view (independent of the right panel). Toggle shown only when onToggleChanges is provided. */
-  changesPressed?: boolean
-  onToggleChanges?: () => void
-  /** Visibility of the reader view of the right column. Toggle shown only when onToggleReader is provided. */
-  readerPressed?: boolean
-  onToggleReader?: () => void
   /** Leaves room on the left for the macOS window buttons drawn over the bar. */
   systemButtons?: boolean
   className?: string
@@ -93,19 +92,16 @@ export function TopBar({
   trailing,
   leftPressed = false,
   onToggleLeft,
+  contextPressed = false,
+  onToggleContext,
+  sideExpanded = false,
+  onToggleSideExpand,
   rightPressed = false,
   onToggleRight,
-  terminalPressed = false,
-  onToggleTerminal,
-  changesPressed = false,
-  onToggleChanges,
-  readerPressed = false,
-  onToggleReader,
   systemButtons = false,
   className,
 }: TopBarProps) {
   useLanguage()
-  const hasRightToggles = Boolean(onToggleRight || onToggleTerminal || onToggleChanges || onToggleReader)
 
   return (
     <header
@@ -140,54 +136,40 @@ export function TopBar({
         {title}
       </div>
 
-      {/* One row, one gap: every control is a 32 px square, and the last one ends on the edge of the panels below. */}
+      {/* Right controls: PlusMenu, Context toggle, optional fullscreen expand toggle, and side panel toggle. */}
       <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">
         {actions}
-        {hasRightToggles && (
-          <>
-            {onToggleRight && (
-              <PanelToggle
-                ariaLabel={t('layout.rightPanel')}
-                tooltipShow={t('layout.showTheRightPanel')}
-                tooltipHide={t('layout.hideTheRightPanel')}
-                pressed={rightPressed}
-                icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
-                onclick={onToggleRight}
-              />
-            )}
-            {onToggleTerminal && (
-              <PanelToggle
-                ariaLabel={t('common.terminal')}
-                tooltipShow={t('layout.showTheTerminal')}
-                tooltipHide={t('common.hideTheTerminal')}
-                pressed={terminalPressed}
-                icon={TerminalIcon}
-                onclick={onToggleTerminal}
-              />
-            )}
-            {onToggleChanges && (
-              <PanelToggle
-                ariaLabel={t('common.changes')}
-                tooltipShow={t('layout.showChanges')}
-                tooltipHide={t('layout.hideChanges')}
-                pressed={changesPressed}
-                icon={GitCompareIcon}
-                onclick={onToggleChanges}
-              />
-            )}
-            {onToggleReader && (
-              <PanelToggle
-                ariaLabel={t('common.reader')}
-                tooltipShow={t('layout.showTheReader')}
-                tooltipHide={t('layout.hideTheReader')}
-                pressed={readerPressed}
-                icon={BookOpenIcon}
-                onclick={onToggleReader}
-              />
-            )}
-          </>
-        )}
         {trailing}
+        {onToggleContext && (
+          <PanelToggle
+            ariaLabel={contextPressed ? t('layout.hideContext') : t('layout.showContext')}
+            tooltipShow={t('layout.showContext')}
+            tooltipHide={t('layout.hideContext')}
+            pressed={contextPressed}
+            icon={FileTextIcon}
+            onclick={onToggleContext}
+          />
+        )}
+        {onToggleSideExpand && (
+          <PanelToggle
+            ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
+            tooltipShow={t('layout.expandSidePanel')}
+            tooltipHide={t('layout.restoreSidePanel')}
+            pressed={sideExpanded}
+            icon={sideExpanded ? Minimize2Icon : Maximize2Icon}
+            onclick={onToggleSideExpand}
+          />
+        )}
+        {onToggleRight && (
+          <PanelToggle
+            ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
+            tooltipShow={t('layout.showSidePanel')}
+            tooltipHide={t('layout.hideSidePanel')}
+            pressed={rightPressed}
+            icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
+            onclick={onToggleRight}
+          />
+        )}
       </div>
     </header>
   )

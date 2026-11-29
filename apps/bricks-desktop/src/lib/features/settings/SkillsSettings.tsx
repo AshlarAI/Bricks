@@ -3,7 +3,8 @@
 // Every change goes through the engine's store (validated, published at once, nothing restarted);
 // open conversations see it at their next request.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { open as openDialog } from '@tauri-apps/api/dialog'
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -13,6 +14,7 @@ import {
   TriangleAlertIcon,
 } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
@@ -527,9 +529,17 @@ export function SkillsSettings() {
                         </span>
                       )}
                     </div>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {skillCountLabel(source.skills)}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-muted-foreground tabular-nums">
+                        {skillCountLabel(source.skills)}
+                      </span>
+                      {source.path && (
+                        <FileManagerButton
+                          targetName={skillSourceLabel(source.source)}
+                          onClick={() => void revealItemInDir(source.path).catch(() => {})}
+                        />
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>

@@ -3,14 +3,19 @@
 // virtualized for large files), a Markdown preview, and the recorded edit
 // operations of that file (each patch on its own, never merged).
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
-import { XIcon } from 'lucide-react'
+import { ArrowLeftIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
 import { numberFormat, t, useLanguage } from '$lib/i18n/i18n'
+import { Button } from '$lib/components/ui/button'
+import { Input } from '$lib/components/ui/input'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
 import FileIcon from '$lib/features/file-icons/FileIcon'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import DiffView from '$lib/features/changes/DiffView'
 import SvgViewer from '$lib/features/conversation/markdown/SvgViewer'
 import MarkdownView from '$lib/features/conversation/markdown/MarkdownView'
+import { projectFiles, type ProjectFileEntry } from '$lib/ipc/client'
+import { readerFileReveal } from '$lib/ipc/reader'
 import DiffStat from '$lib/layout/DiffStat'
 import { useApp } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
@@ -51,19 +56,54 @@ const nf = numberFormat()
 
 export interface ReaderPanelProps {
   conversation?: Conversation | null
+  onHome?: () => void
 }
 
-export function ReaderPanel({ conversation: conversationProp }: ReaderPanelProps) {
+export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPanelProps) {
   useLanguage()
   const codeVersion = useCodeLanguagesVersion()
   const readerStore = useReader()
   const appCurrent = useApp((s) => s.current)
+  const currentProjectId = useApp((s) => s.currentProjectId)
   const resolved = conversationProp !== undefined ? conversationProp : appCurrent
   const conversation = useConversation(resolved)
 
   const sessionId = conversation?.sessionId ?? null
   const tabs = sessionId ? readerStore.tabs(sessionId) : []
   const active = sessionId ? readerStore.active(sessionId) : null
+
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [fileQuery, setFileQuery] = useState('')
+  const [fileEntries, setFileEntries] = useState<ProjectFileEntry[]>([])
+  const showFilePicker = tabs.length === 0 || pickerOpen
+
+  useEffect(() => {
+    if (!showFilePicker || !currentProjectId) {
+      setFileEntries([])
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void projectFiles(currentProjectId, fileQuery.trim(), 40, false)
+        .then((entries) => {
+          if (!cancelled) setFileEntries(entries.filter((e) => !e.is_dir))
+        })
+        .catch(() => {
+          if (!cancelled) setFileEntries([])
+        })
+    }, 100)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [showFilePicker, currentProjectId, fileQuery])
+
+  function openPickedFile(path: string) {
+    if (!sessionId || !currentProjectId) return
+    setPickerOpen(false)
+    setFileQuery('')
+    void reader.open({ sessionId, projectId: currentProjectId, path })
+  }
 
   const activeWindow = active?.window ?? null
   const activeLanguage = active?.language ?? null
@@ -167,46 +207,137 @@ export function ReaderPanel({ conversation: conversationProp }: ReaderPanelProps
 
   return (
     <section aria-label={t('common.reader')} className="flex h-full min-h-0 flex-col bg-background">
-      {tabs.length === 0 ? (
-        <p className="p-4 text-ui text-muted-foreground">{t('reader.noOpenFile')}</p>
+      {showFilePicker ? (
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/60 px-2.5">
+            {onHome && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={onHome}
+                aria-label={t('sidePanel.backHome')}
+                title={t('sidePanel.backHome')}
+              >
+                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            <span className="text-ui font-medium text-foreground">{t('sidePanel.openFile')}</span>
+            {tabs.length > 0 && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="ml-auto"
+                onClick={() => setPickerOpen(false)}
+                aria-label={t('common.close')}
+                title={t('common.close')}
+              >
+                <XIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-col gap-3 p-3">
+            <div className="flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1">
+              <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <Input
+                value={fileQuery}
+                onChange={(e) => setFileQuery(e.target.value)}
+                placeholder={t('sidePanel.openFilePlaceholder')}
+                aria-label={t('sidePanel.openFilePlaceholder')}
+                className="h-7 border-0 bg-transparent px-0 text-ui shadow-none focus-visible:ring-0"
+                autoFocus
+              />
+            </div>
+            {!currentProjectId || !sessionId ? (
+              <p className="px-1 text-ui text-muted-foreground">{t('reader.noOpenFile')}</p>
+            ) : fileEntries.length === 0 ? (
+              <p className="px-1 text-ui text-muted-foreground">
+                {fileQuery.trim() ? t('sidePanel.noMatchingFiles') : t('sidePanel.selectFileHint')}
+              </p>
+            ) : null}
+          </div>
+          {currentProjectId && sessionId && fileEntries.length > 0 && (
+            <ScrollArea className="min-h-0 flex-1 px-2 pb-3">
+              <ul className="flex flex-col gap-0.5">
+                {fileEntries.map((entry) => (
+                  <li key={entry.path}>
+                    <Button
+                      variant="ghost"
+                      className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-left font-mono text-xs font-normal"
+                      onClick={() => openPickedFile(entry.path)}
+                    >
+                      <FileIcon path={entry.path} />
+                      <span className="min-w-0 flex-1 truncate">{entry.path}</span>
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </ScrollArea>
+          )}
+        </div>
       ) : (
         <>
-          <ScrollArea className="shrink-0 border-b border-border/50" orientation="horizontal">
-            <div className="flex items-center gap-0.5 px-1.5 py-1" role="tablist" aria-label={t('reader.openFiles')}>
-              {tabs.map((tab) => (
-                <div
-                  key={tab.id}
-                  className={cn(
-                    'group flex max-w-48 min-w-12 shrink items-center rounded-md text-ui',
-                    tab.id === active?.id
-                      ? 'bg-element-selected text-foreground'
-                      : 'text-muted-foreground hover:bg-element-hover',
-                  )}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab.id === active?.id}
-                    title={tab.fullPath}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-1 pl-2 font-mono text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    onClick={() => reader.activate(tab.id)}
+          <div className="flex shrink-0 items-center border-b border-border/50">
+            {onHome && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="ml-1.5 shrink-0"
+                onClick={onHome}
+                aria-label={t('sidePanel.backHome')}
+                title={t('sidePanel.backHome')}
+              >
+                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            <ScrollArea className="min-w-0 flex-1" orientation="horizontal">
+              <div className="flex items-center gap-0.5 px-1.5 py-1" role="tablist" aria-label={t('reader.openFiles')}>
+                {tabs.map((tab) => (
+                  <div
+                    key={tab.id}
+                    className={cn(
+                      'group flex max-w-48 min-w-12 shrink items-center rounded-md text-ui',
+                      tab.id === active?.id
+                        ? 'bg-element-selected text-foreground'
+                        : 'text-muted-foreground hover:bg-element-hover',
+                    )}
                   >
-                    <FileIcon path={tab.fullPath || tab.title} />
-                    <span className="min-w-0 truncate">{tab.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('reader.close', { title: tab.title })}
-                    title={t('common.close')}
-                    className="mr-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    onClick={() => reader.close(tab.id)}
-                  >
-                    <XIcon className="size-3" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </ScrollArea>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.id === active?.id}
+                      title={tab.fullPath}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-1 pl-2 font-mono text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      onClick={() => reader.activate(tab.id)}
+                    >
+                      <FileIcon path={tab.fullPath || tab.title} />
+                      <span className="min-w-0 truncate">{tab.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('reader.close', { title: tab.title })}
+                      title={t('common.close')}
+                      className="mr-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      onClick={() => reader.close(tab.id)}
+                    >
+                      <XIcon className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </ScrollArea>
+            {currentProjectId && sessionId && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="mr-1.5 shrink-0"
+                onClick={() => setPickerOpen(true)}
+                aria-label={t('sidePanel.openFile')}
+                title={t('sidePanel.openFile')}
+              >
+                <PlusIcon className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
 
           {active && (
             <>
@@ -230,6 +361,16 @@ export function ReaderPanel({ conversation: conversationProp }: ReaderPanelProps
                 <span className="ml-auto min-w-0 truncate font-mono text-caption text-muted-foreground" title={active.fullPath}>
                   {active.fullPath}
                 </span>
+                {sessionId && (
+                  <FileManagerButton
+                    compact
+                    className="shrink-0"
+                    targetName={active.title}
+                    onClick={() =>
+                      void readerFileReveal(sessionId, active.agentId ?? null, active.fullPath).catch(() => {})
+                    }
+                  />
+                )}
               </div>
 
               {showSourceRegion ? (

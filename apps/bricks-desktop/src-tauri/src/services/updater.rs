@@ -1,4 +1,4 @@
-//! GitHub Releases auto-updater orchestration over `tauri-plugin-updater`.
+//! GitHub Releases auto-updater orchestration over `tauri::updater`.
 //!
 //! Only official releases are served (`/releases/latest/download/latest.json`).
 //! Background checks never surface network errors or download automatically;
@@ -13,8 +13,8 @@ use crate::services::error;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tauri::updater::{Update, UpdaterExt};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
 
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(4);
 const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);

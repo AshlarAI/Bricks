@@ -44,10 +44,8 @@ function icons(html: string): string[] {
 describe('TopBar: the icons show the state of each panel', () => {
 	const base = {
 		onToggleLeft: () => {},
+		onToggleContext: () => {},
 		onToggleRight: () => {},
-		onToggleTerminal: () => {},
-		onToggleChanges: () => {},
-		onToggleReader: () => {},
 	};
 
 	it('the left panel shows « open » when hidden and « close » when shown', () => {
@@ -67,17 +65,29 @@ describe('TopBar: the icons show the state of each panel', () => {
 		expect(shown).toContain('panel-right-close');
 	});
 
-	it('the terminal, the changes and the reader have their own icons', () => {
-		const names = icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false }));
-		expect(names).toContain('terminal');
-		expect(names).toContain('git-compare');
-		expect(names).toContain('book-open');
+	it('shows the context icon and optional maximize/minimize toggle, without old per-tool toggles', () => {
+		const collapsed = icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false }));
+		expect(collapsed).toContain('file-text');
+		expect(collapsed).not.toContain('terminal');
+		expect(collapsed).not.toContain('git-compare');
+		expect(collapsed).not.toContain('book-open');
+		expect(collapsed).not.toContain('globe');
+		expect(collapsed).not.toContain('maximize-2');
+
+		const expandable = icons(
+			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: false }),
+		);
+		expect(expandable).toContain('maximize-2');
+
+		const expanded = icons(
+			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: true }),
+		);
+		expect(expanded).toContain('minimize-2');
 	});
 
 	it('the toggles carry their names for assistive technology, and no text is written', () => {
 		const html = renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false });
 		expect(html).toContain('aria-label="Panneau de gauche"');
-		expect(html).toContain('aria-label="Terminal"');
 		expect(visible(html)).toBe('');
 	});
 });

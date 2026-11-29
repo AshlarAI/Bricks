@@ -30,8 +30,6 @@ export interface ShellLayout {
 export interface ShellControls {
 	leftPressed: boolean;
 	rightPressed: boolean;
-	terminalPressed: boolean;
 	onToggleLeft?: () => void;
 	onToggleRight?: () => void;
-	onToggleTerminal?: () => void;
 }

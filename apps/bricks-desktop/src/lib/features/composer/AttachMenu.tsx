@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { cn } from '$lib/utils'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open } from '@tauri-apps/api/dialog'
 import { buttonVariants } from '$lib/components/ui/button'
 import {
   DropdownMenu,

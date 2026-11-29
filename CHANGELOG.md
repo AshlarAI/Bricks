@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 240 (2026/11/29)
+
+- Breaking change: remove the legacy `bricks-cli` crate and migrate `apps/bricks-desktop` to CTauri v3 + CEF with its built-in native modules (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `keep-awake`, `updater`), bumping workspace and desktop package versions to `2026.11.27`.
+- Add the integrated Chromium Browser panel and 13 native agent browser tools (`BrowserLender`, pill tabs, default `https://www.google.com` tab, link routing, and `Settings > Browser` preferences).
+- Redesign the desktop shell with a 3-button right TopBar (`PlusMenu`, Context toggle, and `side_panel` toggle with fullscreen expand), a unified `SidePanelHome` (search/URL pill, embedded Terminal, Open File, Review, Subagents, and `/btw` isolated Side Questions), a 1 px window frame and panel divider (omitted on the seamless Context view), native OS Finder/File Explorer reveal icons styled like ZCode, and moved Agent Profiles into `Settings > Agent > Profiles`.
+- Refactor the `bricks-agent` system prompt to be leaner, prompt-injection aware, conditionally aware of integrated browser tools, and free of redundant `CodeStats`, `Read` image, and environment sections.
+
 ### Commit 239 (2026/11/27)
 
 - Synchronize the remaining hanging scripted-provider cancellation tests in `bricks-desktop` and `bricks-agent` with `Script::wait_requests` before sending cancel commands.

@@ -991,22 +991,6 @@ impl Agent {
                     let shell_dir = has("Bash")
                         .then(|| bricks_tools::shell::session_cwd(&self.shell_session_id))
                         .flatten();
-                    // Bash on this machine: the programs it can reach from
-                    // where its next command starts. In a sandbox, or without
-                    // Bash, nothing says more than the process's own `PATH`.
-                    let (path, path_cwd) = match (&shell, &shell_config) {
-                        (Some((_, true)), Some(c)) => (
-                            bricks_tools::shell::session_path(&self.shell_session_id, c),
-                            shell_dir
-                                .clone()
-                                .filter(|d| d.is_dir())
-                                .unwrap_or_else(|| self.working_dir.clone()),
-                        ),
-                        _ => (
-                            std::env::var_os("PATH"),
-                            std::env::current_dir().unwrap_or_default(),
-                        ),
-                    };
                     let identity = selection.provider.request_identity(options);
                     let model = system_prompt::ModelIdentity {
                         selection: Some(selection.model_label()),
@@ -1020,8 +1004,6 @@ impl Agent {
                         &self.working_dir,
                         shell,
                         shell_dir,
-                        path,
-                        &path_cwd,
                         model,
                         plan,
                     ));

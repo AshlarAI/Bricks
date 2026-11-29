@@ -10,7 +10,7 @@ import {
   type Ref,
 } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternalLink } from '$lib/features/browser/openLink'
 import { ExternalLinkIcon } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '$lib/components/ui/hover-card'
@@ -208,7 +208,7 @@ export function CitationCard({
   function visit() {
     setOpen(false)
     if (!isCitable(url)) return
-    openUrl(url).then(
+    openExternalLink(url).then(
       () => onLinkResult?.(null),
       (error: unknown) => onLinkResult?.(error instanceof Error ? error.message : String(error)),
     )

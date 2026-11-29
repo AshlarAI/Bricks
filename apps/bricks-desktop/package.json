@@ -1,7 +1,7 @@
 {
   "name": "bricks-desktop",
   "private": true,
-  "version": "2026.11.15",
+  "version": "2026.11.27",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
-    "@tauri-apps/cli": "^2.12.3",
+    "@tauri-apps/cli": "file:/Users/maximebuffet/Documents/tauri/packages/cli",
     "@types/dompurify": "^3.0.5",
     "@types/node": "^24.13.3",
     "@types/react": "^19.3.0",
@@ -34,9 +34,7 @@
     "vitest": "^5.0.5"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.4",
-    "@tauri-apps/plugin-dialog": "^2.8.3",
-    "@tauri-apps/plugin-opener": "^2.7.2",
+    "@tauri-apps/api": "file:/Users/maximebuffet/Documents/tauri/packages/api/dist",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "class-variance-authority": "^0.7.1",

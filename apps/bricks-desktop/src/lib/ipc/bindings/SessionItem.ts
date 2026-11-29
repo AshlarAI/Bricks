@@ -8,4 +8,8 @@ open: boolean, running: boolean,
 /**
  * The conversation this one was forked from.
  */
-parent_id: string | null, };
+parent_id: string | null, 
+/**
+ * Whether this conversation is a side question forked from another thread.
+ */
+side_question: boolean, };

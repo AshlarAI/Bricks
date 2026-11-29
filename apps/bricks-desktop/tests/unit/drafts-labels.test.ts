@@ -22,7 +22,7 @@ const ipc = vi.hoisted(() => ({
 	errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e))
 }));
 vi.mock('$lib/ipc/client', () => ipc);
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 
 const MODEL_OTHER = 'prov/other';
 

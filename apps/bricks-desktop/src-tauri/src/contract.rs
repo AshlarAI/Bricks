@@ -173,6 +173,9 @@ pub struct SessionItem {
     pub running: bool,
     /// The conversation this one was forked from.
     pub parent_id: Option<String>,
+    /// Whether this conversation is a side question forked from another thread.
+    #[serde(default)]
+    pub side_question: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
@@ -311,6 +314,10 @@ pub enum DesktopEvent {
     /// Application updater state changed.
     UpdateStateChanged {
         state: UpdateStatus,
+    },
+    /// Embedded browser tabs or panel state changed.
+    BrowserStateChanged {
+        state: BrowserState,
     },
 }
 
@@ -646,6 +653,32 @@ impl Default for DiagramViewerSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserLinkTarget {
+    #[default]
+    BricksBrowser,
+    SystemBrowser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct BrowserPreferences {
+    pub open_links_in: BrowserLinkTarget,
+    pub download_location: String,
+    pub keep_history: bool,
+}
+
+impl Default for BrowserPreferences {
+    fn default() -> Self {
+        Self {
+            open_links_in: BrowserLinkTarget::BricksBrowser,
+            download_location: String::new(),
+            keep_history: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct Preferences {
@@ -681,6 +714,9 @@ pub struct Preferences {
     pub pinned_sessions: Vec<String>,
     /// Release version explicitly skipped by the user for background update notices.
     pub skipped_update_version: Option<String>,
+    /// Embedded browser preferences (link target, downloads, history).
+    #[serde(default)]
+    pub browser: BrowserPreferences,
 }
 
 impl Default for Preferences {
@@ -690,7 +726,7 @@ impl Default for Preferences {
             left_open: true,
             right_open: true,
             left_width: 320,
-            right_width: 280,
+            right_width: 560,
             terminal_open: false,
             terminal_height: 240,
             last_project_id: None,
@@ -705,6 +741,7 @@ impl Default for Preferences {
             language: Language::En,
             pinned_sessions: Vec::new(),
             skipped_update_version: None,
+            browser: BrowserPreferences::default(),
         }
     }
 }
@@ -821,6 +858,10 @@ pub enum SlashPresent {
     Attach {
         kind: String,
         path: String,
+    },
+    /// Open a side question in a forked thread.
+    Btw {
+        question: String,
     },
 }
 
@@ -1432,4 +1473,35 @@ pub struct McpAppView {
 pub struct McpAppCallResult {
     pub is_error: bool,
     pub text: String,
+}
+
+// ─── Embedded Browser ────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct BrowserBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BrowserTabInfo {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub controlled_by_agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BrowserState {
+    pub tabs: Vec<BrowserTabInfo>,
+    pub active_tab_id: Option<String>,
+    pub visible: bool,
+    pub agent_paused: bool,
+    pub panel_requested: bool,
 }

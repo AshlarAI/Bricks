@@ -4,6 +4,8 @@
 
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { AppInfo } from './bindings/AppInfo'
+import type { BrowserBounds } from './bindings/BrowserBounds'
+import type { BrowserState } from './bindings/BrowserState'
 import type { ChangeJournalInfo } from './bindings/ChangeJournalInfo'
 import type { ChangeRecord } from './bindings/ChangeRecord'
 import type { DesktopEvent } from './bindings/DesktopEvent'
@@ -45,6 +47,11 @@ export type * from './bindings/AppIcon'
 export type * from './bindings/AskTimerMode'
 export type * from './bindings/AskTimerPrefs'
 export type * from './bindings/AppInfo'
+export type * from './bindings/BrowserBounds'
+export type * from './bindings/BrowserLinkTarget'
+export type * from './bindings/BrowserPreferences'
+export type * from './bindings/BrowserState'
+export type * from './bindings/BrowserTabInfo'
 export type * from './bindings/ChangeJournalInfo'
 export type * from './bindings/ChangeRecord'
 export type * from './bindings/ChangeFile'
@@ -120,6 +127,8 @@ export function errorMessage(e: unknown): string {
 // ─── Application ─────────────────────────────────────────────────────────────
 
 export const appInfo = () => call<AppInfo>('app_info')
+/** Native OS file manager icon (Finder on macOS, File Explorer on Windows) as PNG data URL. */
+export const fileManagerIcon = () => call<string | null>('file_manager_icon')
 export const modelsList = () => call<ModelChoice[]>('models_list')
 export const prefsGet = () => call<Preferences>('prefs_get')
 export const prefsSet = (prefs: Preferences) => call<void>('prefs_set', { prefs })
@@ -245,6 +254,9 @@ export const sessionRename = (sessionId: string, title: string) =>
 export const sessionDelete = (sessionId: string) => call<void>('session_delete', { sessionId })
 /** Copies the conversation into a new one, a fork of it. */
 export const sessionFork = (sessionId: string) => call<SessionItem>('session_fork', { sessionId })
+/** Forks a conversation into a hidden side-question session attached to its parent. */
+export const sessionForkSideQuestion = (parentId: string, title?: string | null) =>
+  call<SessionItem>('session_fork_side_question', { parentId, title: title ?? null })
 /** `display`: the typed command of a submit (e.g. `/skill debug`), shown on its user message. */
 export const sessionCommand = (sessionId: string, command: Command, display: string | null = null) =>
   call<void>('session_command', { sessionId, command, display })
@@ -472,3 +484,33 @@ export const mcpAppCall = (name: string, tool: string, args: Record<string, unkn
   call<import('./bindings/McpAppCallResult').McpAppCallResult>('mcp_app_call', { name, tool, arguments: args, projectId })
 /** Connects to a server and lists its tools. */
 export const mcpTest = (name: string, projectId: string | null) => call<McpTestResult>('mcp_test', { name, projectId })
+
+// ─── Integrated browser ──────────────────────────────────────────────────────
+
+export const browserTabsState = () => call<BrowserState>('browser_tabs_state')
+export const browserTabCreate = (url?: string | null) =>
+  call<BrowserState>('browser_tab_create', { url: url ?? null })
+export const browserTabClose = (tabId: string) => call<BrowserState>('browser_tab_close', { tabId })
+export const browserTabActivate = (tabId: string) => call<BrowserState>('browser_tab_activate', { tabId })
+export const browserNavigate = (url: string, tabId?: string | null) =>
+  call<BrowserState>('browser_navigate', { tabId: tabId ?? null, url })
+export const browserBack = (tabId?: string | null) =>
+  call<BrowserState>('browser_back', { tabId: tabId ?? null })
+export const browserForward = (tabId?: string | null) =>
+  call<BrowserState>('browser_forward', { tabId: tabId ?? null })
+export const browserReload = (tabId?: string | null) =>
+  call<BrowserState>('browser_reload', { tabId: tabId ?? null })
+export const browserOpenExternal = (tabId?: string | null) =>
+  call<void>('browser_open_external', { tabId: tabId ?? null })
+export const browserSetBounds = (bounds: BrowserBounds) =>
+  call<void>('browser_set_bounds', {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  })
+export const browserSetVisible = (visible: boolean) => call<BrowserState>('browser_set_visible', { visible })
+export const browserAgentPause = () => call<BrowserState>('browser_agent_pause')
+export const browserAgentResume = () => call<BrowserState>('browser_agent_resume')
+export const browserDefaultDownloadDir = () => call<string>('browser_default_download_dir')
+export const browserPickDownloadDir = () => call<string | null>('browser_pick_download_dir')

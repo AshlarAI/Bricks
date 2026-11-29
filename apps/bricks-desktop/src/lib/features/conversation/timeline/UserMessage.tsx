@@ -11,7 +11,7 @@ import * as Message from '$lib/components/ui/message'
 import { TooltipProvider } from '$lib/components/ui/tooltip'
 import MessageAction from './MessageAction'
 import { app } from '$lib/state/app'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openExternalLink } from '$lib/features/browser/openLink'
 import { useConversation, type Conversation, type UserItem } from '$lib/state/conversation'
 import type { AttachmentInfo } from '$lib/ipc/engine'
 import { attachmentPreview } from '$lib/ipc/client'
@@ -161,10 +161,10 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
   }
 
   function openLink(event: MouseEvent<HTMLAnchorElement>, href: string) {
-    // Never let the webview navigate: the address goes to the system handler.
+    // Never let the webview navigate: follow the user's configured link target.
     event.preventDefault()
     if (!isOpenableUrl(href)) return
-    openUrl(href).then(
+    openExternalLink(href).then(
       () => setLinkError(null),
       (error: unknown) => setLinkError(error instanceof Error ? error.message : String(error)),
     )

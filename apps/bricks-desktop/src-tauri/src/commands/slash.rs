@@ -85,6 +85,7 @@ fn present_to_ipc(present: Present) -> SlashPresent {
             kind: kind.as_str().to_string(),
             path,
         },
+        Present::Btw { question } => SlashPresent::Btw { question },
     }
 }
 
@@ -198,6 +199,14 @@ mod tests {
         assert!(matches!(present("/config"), SlashPresent::Config));
         assert!(matches!(present("/?"), SlashPresent::Help));
         assert!(matches!(present("/q"), SlashPresent::Quit));
+        assert!(matches!(
+            present("/btw"),
+            SlashPresent::Btw { ref question } if question.is_empty()
+        ));
+        assert!(matches!(
+            present("/btw what does this do?"),
+            SlashPresent::Btw { ref question } if question == "what does this do?"
+        ));
     }
 
     #[test]

@@ -23,13 +23,15 @@ export interface SidebarFit {
 export function fitSidebars(
 	totalWidth: number,
 	left: number | null,
-	right: number | null
+	right: number | null,
+	rightMax: number = LAYOUT_LIMITS.sideMax
 ): SidebarFit {
 	const { sideMin, sideMax, centerMin } = LAYOUT_LIMITS;
-	const clamp = (value: number) => Math.min(sideMax, Math.max(sideMin, value));
+	const clampLeft = (value: number) => Math.min(sideMax, Math.max(sideMin, value));
+	const clampRight = (value: number) => Math.min(rightMax, Math.max(sideMin, value));
 
-	let l = left === null ? null : clamp(left);
-	let r = right === null ? null : clamp(right);
+	let l = left === null ? null : clampLeft(left);
+	let r = right === null ? null : clampRight(right);
 
 	const sides = (l ?? 0) + (r ?? 0);
 	const excess = sides + centerMin - totalWidth;

@@ -16,7 +16,7 @@ use crate::i18n::{msg, tr};
 use crate::services::{error, invalid, io_error, join_error, not_found};
 use std::path::{Component, Path, PathBuf};
 use tauri::State;
-use tauri_plugin_opener::OpenerExt;
+use tauri::opener::OpenerExt;
 
 /// Longest path accepted, as for the other path commands.
 const PATH_LIMIT: usize = 4096;

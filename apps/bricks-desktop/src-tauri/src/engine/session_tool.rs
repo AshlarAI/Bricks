@@ -226,6 +226,83 @@ impl AppState {
         Ok(item)
     }
 
+    /// Creates an isolated side-question fork of `parent_id`.
+    /// When `parent_id` already has saved history on disk, its full context is copied;
+    /// when `parent_id` is a brand-new open conversation without turns on disk yet,
+    /// a fresh child session is created in the same workspace.
+    pub async fn fork_side_question(
+        &self,
+        parent_id: &str,
+        title: Option<String>,
+    ) -> IpcResult<SessionItem> {
+        check_session_id(parent_id)?;
+        let clean_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let mut out: String = t.chars().take(60).collect();
+                if t.chars().count() > 60 {
+                    out.push_str("...");
+                }
+                out
+            })
+            .unwrap_or_else(|| "Side Question".to_string());
+
+        let new_id = new_session_id();
+        let dir = self.sessions_dir().to_path_buf();
+        let io = |e: String| error(IpcErrorCode::Io, e);
+
+        if let Some(meta) = load_meta(&dir, parent_id).await {
+            if let Err(e) = self.copy_session(parent_id, &new_id, &meta).await {
+                let _ = JsonlMemory::new(&dir).delete(&new_id).await;
+                let _ = std::fs::remove_dir_all(files_dir(&dir, &new_id));
+                return Err(e);
+            }
+            let mut forked = load_meta(&dir, &new_id)
+                .await
+                .ok_or_else(|| error(IpcErrorCode::Io, "the side question fork was not saved"))?;
+            forked.title = clean_title;
+            forked.side_question = true;
+            forked.save(&files_dir(&dir, &new_id)).map_err(io)?;
+            let count = JsonlMemory::new(&dir)
+                .load(&new_id)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let item = self.item_from_meta(&forked, count, false, false);
+            self.hub
+                .publish(crate::contract::DesktopEvent::SessionUpdated {
+                    session: item.clone(),
+                });
+            return Ok(item);
+        }
+
+        let entry = self
+            .open_entry(parent_id)
+            .ok_or_else(|| not_found(format!("no conversation {parent_id}")))?;
+        let snap = entry.controller.snapshot();
+        let working_dir = if !snap.working_dir.as_os_str().is_empty() {
+            snap.working_dir.clone()
+        } else {
+            PathBuf::from(self.projects.get(&entry.project_id)?.path)
+        };
+        let mut meta = SessionMeta::new(&new_id, &working_dir, &snap.model, snap.reasoning.clone());
+        meta.title = clean_title;
+        meta.parent = Some(parent_id.to_string());
+        meta.side_question = true;
+        meta.memory_space = snap.memory_space.clone();
+        let target_files = files_dir(&dir, &new_id);
+        std::fs::create_dir_all(&target_files).map_err(|e| io(e.to_string()))?;
+        meta.save(&target_files).map_err(io)?;
+        let item = self.item_from_meta(&meta, 0, false, false);
+        self.hub
+            .publish(crate::contract::DesktopEvent::SessionUpdated {
+                session: item.clone(),
+            });
+        Ok(item)
+    }
+
     async fn copy_session(&self, id: &str, new_id: &str, meta: &SessionMeta) -> IpcResult<()> {
         let dir = self.sessions_dir().to_path_buf();
         let store = JsonlMemory::new(&dir);

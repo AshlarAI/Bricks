@@ -4,7 +4,7 @@
 // one.
 import { useEffect, useRef } from 'react'
 import '@xterm/xterm/css/xterm.css'
-import { PlusIcon, RotateCwIcon, XIcon } from 'lucide-react'
+import { ArrowLeftIcon, PlusIcon, RotateCwIcon, XIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
@@ -15,11 +15,13 @@ import { useTheme } from '$lib/theme/theme'
 import { terminals, useTerminals } from './terminals'
 
 export interface TerminalPanelProps {
-  /** Hides the pane (its sessions keep running); owned by the shell's `terminalOpen`. */
+  /** Hides the pane (its sessions keep running). */
   onHide?: () => void
+  /** Returns to the side panel home view. */
+  onHome?: () => void
 }
 
-export function TerminalPanel({ onHide }: TerminalPanelProps) {
+export function TerminalPanel({ onHide, onHome }: TerminalPanelProps) {
   useLanguage()
   const { resolved: resolvedTheme } = useTheme()
   const projectId = useApp((s) => s.currentProjectId)
@@ -80,6 +82,17 @@ export function TerminalPanel({ onHide }: TerminalPanelProps) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-code-bg">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
+        {onHome && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('sidePanel.backHome')}
+            title={t('sidePanel.backHome')}
+            onClick={onHome}
+          >
+            <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        )}
         <ScrollArea orientation="horizontal" className="min-w-0 flex-1">
           <ToggleGroup
             type="single"

@@ -1079,6 +1079,9 @@ export function Composer({ conversation }: ComposerProps) {
       app.setRightView('changes')
     },
     openSettings: (section) => ui.openSettings(section),
+    openSideQuestion: (question) => {
+      void app.createSideQuestion(question)
+    },
     attach: attachByPath,
     quit: requestQuit,
   }

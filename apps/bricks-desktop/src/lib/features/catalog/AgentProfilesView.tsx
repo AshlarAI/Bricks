@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { SearchIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
@@ -132,28 +134,43 @@ export function AgentProfilesView({ args: _args }: { args: InspectorState['args'
                 >
                   <div className="flex flex-col gap-3">
                     <ul className="flex flex-col gap-2">
-                      {profiles.profiles.map((profile, i) => (
-                        <li key={i} className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border px-2.5 py-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="min-w-0 truncate font-mono font-medium">{profile.name}</span>
-                            <Badge variant="outline">{scopeLabel(profile.scope)}</Badge>
-                            {profile.valid ? (
-                              <Badge variant="secondary">{t('catalog.valid')}</Badge>
-                            ) : (
-                              <Badge variant="destructive">{t('common.invalid')}</Badge>
+                      {profiles.profiles.map((profile, i) => {
+                        const canReveal = Boolean(profile.source) && !profile.source.startsWith('builtin:')
+                        return (
+                          <li
+                            key={i}
+                            className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-border px-2.5 py-2"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span className="min-w-0 truncate font-mono font-medium">{profile.name}</span>
+                                <Badge variant="outline">{scopeLabel(profile.scope)}</Badge>
+                                {profile.valid ? (
+                                  <Badge variant="secondary">{t('catalog.valid')}</Badge>
+                                ) : (
+                                  <Badge variant="destructive">{t('common.invalid')}</Badge>
+                                )}
+                              </div>
+                              {profile.description && <p className="text-xs text-pretty">{profile.description}</p>}
+                              <p className="font-mono text-xs break-all text-muted-foreground">{profile.source}</p>
+                              {profile.error && <p className="text-xs text-pretty text-destructive">{profile.error}</p>}
+                              {profile.shadows && profile.shadows.length > 0 && (
+                                <p className="text-xs text-muted-foreground">
+                                  {t('catalog.hiddenBy')}{' '}
+                                  <span className="font-mono break-all">{profile.shadows.join(', ')}</span>
+                                </p>
+                              )}
+                            </div>
+                            {canReveal && (
+                              <FileManagerButton
+                                className="shrink-0"
+                                targetName={profile.name}
+                                onClick={() => void revealItemInDir(profile.source).catch(() => {})}
+                              />
                             )}
-                          </div>
-                          {profile.description && <p className="text-xs text-pretty">{profile.description}</p>}
-                          <p className="font-mono text-xs break-all text-muted-foreground">{profile.source}</p>
-                          {profile.error && <p className="text-xs text-pretty text-destructive">{profile.error}</p>}
-                          {profile.shadows && profile.shadows.length > 0 && (
-                            <p className="text-xs text-muted-foreground">
-                              {t('catalog.hiddenBy')}{' '}
-                              <span className="font-mono break-all">{profile.shadows.join(', ')}</span>
-                            </p>
-                          )}
-                        </li>
-                      ))}
+                          </li>
+                        )
+                      })}
                     </ul>
                   </div>
                 </ScrollArea>

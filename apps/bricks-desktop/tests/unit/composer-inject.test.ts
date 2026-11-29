@@ -21,14 +21,19 @@ import { Conversation, type AssistantItem, type UserItem } from '../../src/lib/s
 import { EnvelopeFeed, MODEL, PROJECT_ID, SESSION_ID, T0, openedSession, snapshot } from './fixtures';
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => {
+vi.mock('@tauri-apps/api/core', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@tauri-apps/api/core')>();
 	class Channel {
 		onmessage: ((event: unknown) => void) | null = null;
 	}
-	return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) };
+	return {
+		...actual,
+		Channel,
+		invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args),
+	};
 });
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
-vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/opener', () => ({ openUrl: vi.fn() }));
 
 const RUN_1 = 'run-inject-1';
 

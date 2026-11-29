@@ -8,11 +8,13 @@ import {
   BrainIcon,
   ChartColumnIcon,
   CpuIcon,
+  GlobeIcon,
   PaletteIcon,
   PlugIcon,
   SearchIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  UsersIcon,
 } from 'lucide-react'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '$lib/components/ui/input-group'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
@@ -32,8 +34,10 @@ import {
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { TOP_BAR } from '$lib/layout/constants'
 import { ui, useUi } from '$lib/state/ui'
+import AgentProfilesSettings from './AgentProfilesSettings'
 import AppearanceSettings from './AppearanceSettings'
 import ApplicationSettings from './ApplicationSettings'
+import BrowserSettings from './BrowserSettings'
 import ExtensionsSettings from './ExtensionsSettings'
 import GeneralSettings from './GeneralSettings'
 import MemorySettings from './MemorySettings'
@@ -45,7 +49,9 @@ type SectionId =
   | 'general'
   | 'appearance'
   | 'models'
+  | 'browser'
   | 'application'
+  | 'profiles'
   | 'memory'
   | 'skills'
   | 'extensions'
@@ -65,12 +71,14 @@ const GROUPS: { label: string; sections: Section[] }[] = [
       { id: 'general', get label() { return t('settings.general') }, icon: SlidersHorizontalIcon, content: GeneralSettings },
       { id: 'appearance', get label() { return t('settings.appearance') }, icon: PaletteIcon, content: AppearanceSettings },
       { id: 'models', get label() { return t('settings.models') }, icon: CpuIcon, content: ModelSettings },
+      { id: 'browser', get label() { return t('settings.browser') }, icon: GlobeIcon, content: BrowserSettings },
       { id: 'application', get label() { return t('settings.application') }, icon: AppWindowIcon, content: ApplicationSettings },
     ],
   },
   {
     get label() { return t('settings.groupAgent') },
     sections: [
+      { id: 'profiles', get label() { return t('settings.profiles') }, icon: UsersIcon, content: AgentProfilesSettings },
       { id: 'memory', get label() { return t('common.memory') }, icon: BrainIcon, content: MemorySettings },
       { id: 'skills', get label() { return t('common.skills') }, icon: SparklesIcon, content: SkillsSettings },
       { id: 'extensions', get label() { return t('settings.extensions') }, icon: PlugIcon, content: ExtensionsSettings },

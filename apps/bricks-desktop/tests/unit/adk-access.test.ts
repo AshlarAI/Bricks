@@ -4,27 +4,28 @@ import { describe, expect, it } from 'vitest';
 import { ADK_ACCESS_GROUPS, adkAccessViews } from '../../src/lib/features/context/adkAccess';
 
 describe('adkAccess: right panel menu', () => {
-	it('offers the existing ADK inspectors, each exactly once', () => {
+	it('offers the streamlined ADK inspectors, each exactly once', () => {
 		const views = adkAccessViews();
 		expect(new Set(views).size).toBe(views.length);
 		expect([...views].sort()).toEqual(
 			[
-				'agents',
-				'config',
 				'context',
 				'cost',
 				'jobs',
 				'mcp',
 				'memory',
-				'search',
 				'session',
 				'tools'
 			].sort()
 		);
 	});
 
-	it('no longer offers the removed sub-agents list', () => {
-		expect(adkAccessViews() as string[]).not.toContain('agent_instances');
+	it('no longer offers removed views (code search, config, agent profiles, agent instances)', () => {
+		const views = adkAccessViews() as string[];
+		expect(views).not.toContain('agent_instances');
+		expect(views).not.toContain('search');
+		expect(views).not.toContain('config');
+		expect(views).not.toContain('agents');
 	});
 
 	it('keeps group headings and item labels non-empty and free of duplicated labels', () => {
@@ -40,14 +41,15 @@ describe('adkAccess: right panel menu', () => {
 		expect(new Set(labels).size).toBe(labels.length);
 	});
 
-	it('uses the dialog titles of InspectorHost for the entries', () => {
+	it('uses expected labels including renamed MCP', () => {
 		const label = (view: string) =>
 			ADK_ACCESS_GROUPS.flatMap((g) => g.items).find((i) => i.view === view)?.label;
 		expect(label('session')).toBe('Session');
-		// The sub-agents list is gone: sub-agents open from their line in the thread.
+		expect(label('mcp')).toBe('MCP');
 		expect(label('agent_instances')).toBeUndefined();
-		expect(label('agents')).toBe('Profils d’agents');
+		expect(label('agents')).toBeUndefined();
+		expect(label('config')).toBeUndefined();
+		expect(label('search')).toBeUndefined();
 		expect(label('jobs')).toBe('Tâches de fond');
-		expect(label('search')).toBe('Recherche dans le code');
 	});
 });

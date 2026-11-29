@@ -47,6 +47,10 @@ pub enum Present {
     Quit,
     /// `/file`, `/folder`, `/image` with their argument.
     Attach(AttachKind, String),
+    /// `/btw [question]`: open a side question in a forked thread.
+    Btw {
+        question: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,6 +480,18 @@ pub const COMMANDS: &[SlashCommand] = &[
         description: "attach an image (png, jpeg, gif, webp)",
         description_fr: "joindre une image (png, jpeg, gif, webp)",
         build: |arg| attach(AttachKind::Image, arg),
+    },
+    SlashCommand {
+        name: "btw",
+        aliases: &[],
+        args: "[question]",
+        description: "Open a side question in a forked thread",
+        description_fr: "Ouvrir une question annexe dans un fil dérivé",
+        build: |arg| {
+            present(Present::Btw {
+                question: arg.trim().to_string(),
+            })
+        },
     },
     SlashCommand {
         name: "help",
@@ -908,5 +924,34 @@ mod tests {
         assert_eq!(AttachKind::File.as_str(), "file");
         assert_eq!(AttachKind::Folder.as_str(), "folder");
         assert_eq!(AttachKind::Image.as_str(), "image");
+    }
+
+    #[test]
+    fn btw_parses_optional_question() {
+        assert_eq!(
+            parse("/btw").unwrap(),
+            Action::Present(Present::Btw {
+                question: String::new()
+            })
+        );
+        assert_eq!(
+            parse("/btw   ").unwrap(),
+            Action::Present(Present::Btw {
+                question: String::new()
+            })
+        );
+        assert_eq!(
+            parse("/btw what does this do?").unwrap(),
+            Action::Present(Present::Btw {
+                question: "what does this do?".into()
+            })
+        );
+        assert_eq!(
+            parse("/btw   what does this do?  ").unwrap(),
+            Action::Present(Present::Btw {
+                question: "what does this do?".into()
+            })
+        );
+        assert!(find("btw").is_some());
     }
 }

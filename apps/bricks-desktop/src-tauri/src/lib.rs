@@ -11,26 +11,37 @@ pub mod i18n;
 pub mod paths;
 pub mod pty;
 pub mod services;
-pub mod webview_menu;
 
 use tauri::Manager;
+
+tauri_runtime_cef::cef_win_dll_entry_point!(run);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .runtime(
+            tauri_runtime_cef::Cef::default().disable_reload_shortcuts(!cfg!(debug_assertions)),
+        )
+        .plugin(tauri::single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        // `window-state` is auto-registered by CTauri when the `window-state` feature is enabled
+        // using `StateFlags::DEFAULT` (omitting `VISIBLE` so `visible: false` at boot is preserved).
         .plugin(external_links::init())
         .setup(|app| {
             bricks_tools::shell::init_snapshot::warm_login_shell_env();
+            services::notifications::init(app.handle().clone());
             engine::setup(app)?;
             pty::setup(app)?;
             app.manage(services::keep_awake::KeepAwake::default());
             app.manage(services::updater::UpdaterService::new());
             services::updater::start(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
-                // Match the native NSWindow / WKWebView background to the user's
+                // Match the native NSWindow / CEF webview background to the user's
                 // theme before the window is revealed so macOS never flashes
                 // its default gray windowBackgroundColor.
                 let dark = match app.state::<engine::AppState>().prefs.get().theme {
@@ -44,13 +55,24 @@ pub fn run() {
                     tauri::window::Color(255, 255, 255, 255)
                 };
                 let _ = window.set_background_color(Some(bg));
-                webview_menu::install(&window);
+                #[cfg(debug_assertions)]
+                if let Some(res) = tauri_runtime_cef::start_mcp_bridge_from_env(window.as_ref()) {
+                    match res {
+                        Ok(handle) => {
+                            app.manage(handle);
+                        }
+                        Err(err) => {
+                            eprintln!("bricks-desktop: failed to start CEF MCP bridge: {err}");
+                        }
+                    }
+                }
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // Application, preferences (Haiku 1)
             commands::app::app_info,
+            commands::app::file_manager_icon,
             commands::app::models_list,
             commands::app::prefs_get,
             commands::app::prefs_set,
@@ -103,6 +125,7 @@ pub fn run() {
             commands::sessions::session_rename,
             commands::sessions::session_delete,
             commands::sessions::session_fork,
+            commands::sessions::session_fork_side_question,
             commands::sessions::session_command,
             commands::sessions::session_snapshot,
             commands::sessions::attachment_save,
@@ -175,11 +198,31 @@ pub fn run() {
             // Read adapters over engine agent state
             commands::adk::session_agents,
             commands::adk::session_changesets,
+            // Embedded Chromium browser
+            commands::browser::browser_tabs_state,
+            commands::browser::browser_tab_create,
+            commands::browser::browser_tab_close,
+            commands::browser::browser_tab_activate,
+            commands::browser::browser_navigate,
+            commands::browser::browser_back,
+            commands::browser::browser_forward,
+            commands::browser::browser_reload,
+            commands::browser::browser_open_external,
+            commands::browser::browser_set_bounds,
+            commands::browser::browser_set_visible,
+            commands::browser::browser_agent_pause,
+            commands::browser::browser_agent_resume,
+            commands::browser::browser_default_download_dir,
+            commands::browser::browser_pick_download_dir,
+            commands::browser::browser_debug_tool,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bricks")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(state) = app.try_state::<engine::AppState>() {
+                    state.browser.close_all();
+                }
                 engine::shutdown(app);
                 pty::shutdown(app);
             }

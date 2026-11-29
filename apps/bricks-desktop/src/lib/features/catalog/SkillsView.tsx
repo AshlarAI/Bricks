@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { SearchIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
@@ -208,33 +210,44 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
                       <ul className="flex flex-col gap-2">
                         {listing.entries.map((entry, i) => {
                           const view = skillStateView(entry.state)
+                          const revealPath =
+                            entry.path && !entry.path.startsWith('builtin:') ? entry.path : null
                           return (
                             <li
                               key={i}
-                              className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border px-2.5 py-2"
+                              className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-border px-2.5 py-2"
                             >
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <span className="min-w-0 truncate font-mono font-medium">{entry.name}</span>
-                                <Badge variant="outline">{scopeLabel(entry.source)}</Badge>
-                                <Badge variant={view.variant}>{view.label}</Badge>
-                                {entry.revision && (
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    {t('catalog.revision', { revision: entry.revision })}
-                                  </span>
+                              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                  <span className="min-w-0 truncate font-mono font-medium">{entry.name}</span>
+                                  <Badge variant="outline">{scopeLabel(entry.source)}</Badge>
+                                  <Badge variant={view.variant}>{view.label}</Badge>
+                                  {entry.revision && (
+                                    <span className="font-mono text-xs text-muted-foreground">
+                                      {t('catalog.revision', { revision: entry.revision })}
+                                    </span>
+                                  )}
+                                </div>
+                                {entry.description && <p className="text-xs text-pretty">{entry.description}</p>}
+                                {entry.path && (
+                                  <p className="font-mono text-xs break-all text-muted-foreground">{entry.path}</p>
+                                )}
+                                {entry.details && entry.details.length > 0 && (
+                                  <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-pretty">
+                                    {entry.details.map((detail, j) => (
+                                      <li key={j} className="break-all">
+                                        {detail}
+                                      </li>
+                                    ))}
+                                  </ul>
                                 )}
                               </div>
-                              {entry.description && <p className="text-xs text-pretty">{entry.description}</p>}
-                              {entry.path && (
-                                <p className="font-mono text-xs break-all text-muted-foreground">{entry.path}</p>
-                              )}
-                              {entry.details && entry.details.length > 0 && (
-                                <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-pretty">
-                                  {entry.details.map((detail, j) => (
-                                    <li key={j} className="break-all">
-                                      {detail}
-                                    </li>
-                                  ))}
-                                </ul>
+                              {revealPath && (
+                                <FileManagerButton
+                                  className="shrink-0"
+                                  targetName={entry.name}
+                                  onClick={() => void revealItemInDir(revealPath).catch(() => {})}
+                                />
                               )}
                             </li>
                           )

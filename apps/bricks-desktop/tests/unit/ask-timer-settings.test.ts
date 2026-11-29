@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => {
 	}
 	return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) };
 });
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 
 // The npm scripts run from apps/bricks-desktop (happy-dom gives no file URL to resolve from).
 const src = (path: string) => readFileSync(join(process.cwd(), 'src', path), 'utf8');

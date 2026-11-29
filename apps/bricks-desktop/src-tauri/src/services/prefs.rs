@@ -9,7 +9,8 @@ use bricks_provider::config::SCHEMA_VERSION;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
-const WIDTH: std::ops::RangeInclusive<u32> = 160..=640;
+const LEFT_WIDTH: std::ops::RangeInclusive<u32> = 160..=640;
+const RIGHT_WIDTH: std::ops::RangeInclusive<u32> = 200..=1200;
 const TERMINAL_HEIGHT: std::ops::RangeInclusive<u32> = 120..=900;
 /// Share of the centre column the terminal pane may take.
 const TERMINAL_RATIO: std::ops::RangeInclusive<f32> = 0.1..=0.8;
@@ -147,8 +148,11 @@ fn sanitize(mut p: Preferences) -> Preferences {
         viewer.allow_animations = true;
         viewer.capabilities_revision = 1;
     }
-    p.left_width = p.left_width.clamp(*WIDTH.start(), *WIDTH.end());
-    p.right_width = p.right_width.clamp(*WIDTH.start(), *WIDTH.end());
+    p.left_width = p.left_width.clamp(*LEFT_WIDTH.start(), *LEFT_WIDTH.end());
+    p.right_width = p
+        .right_width
+        .clamp(*RIGHT_WIDTH.start(), *RIGHT_WIDTH.end());
+    p.browser.download_location = p.browser.download_location.trim().to_string();
     p.terminal_height = p
         .terminal_height
         .clamp(*TERMINAL_HEIGHT.start(), *TERMINAL_HEIGHT.end());
@@ -261,7 +265,7 @@ mod tests {
         assert!(!p.right_open, "kept");
         assert_eq!(p.last_project_id.as_deref(), Some("p_1"), "kept");
         assert_eq!(
-            p.right_width, 280,
+            p.right_width, 560,
             "a value of the wrong type takes its default"
         );
         // The old approval preference is no longer read nor written back.
@@ -276,7 +280,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.json");
         std::fs::write(&file, "[1,2").unwrap();
-        assert_eq!(PrefsStore::at(file).get().right_width, 280);
+        assert_eq!(PrefsStore::at(file).get().right_width, 560);
     }
 
     #[test]
@@ -603,6 +607,66 @@ mod tests {
             store.get().language,
             Language::Fr,
             "a saved choice comes back"
+        );
+    }
+
+    #[test]
+    fn right_width_clamps_up_to_1200_and_browser_prefs_round_trip_tolerantly() {
+        use crate::contract::{BrowserLinkTarget, BrowserPreferences};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let store = PrefsStore::at(file.clone());
+
+        let mut p = Preferences::default();
+        assert_eq!(p.right_width, 560);
+        assert_eq!(p.browser, BrowserPreferences::default());
+
+        p.right_width = 1_100;
+        p.browser = BrowserPreferences {
+            open_links_in: BrowserLinkTarget::SystemBrowser,
+            download_location: "  /tmp/downloads  ".into(),
+            keep_history: false,
+        };
+        store.set(p).unwrap();
+        let saved = store.get();
+        assert_eq!(saved.right_width, 1_100);
+        assert_eq!(
+            saved.browser.open_links_in,
+            BrowserLinkTarget::SystemBrowser
+        );
+        assert_eq!(saved.browser.download_location, "/tmp/downloads");
+        assert!(!saved.browser.keep_history);
+
+        let clamped_high = sanitize(Preferences {
+            right_width: 5_000,
+            ..Preferences::default()
+        });
+        assert_eq!(clamped_high.right_width, 1_200);
+        let clamped_low = sanitize(Preferences {
+            right_width: 50,
+            ..Preferences::default()
+        });
+        assert_eq!(clamped_low.right_width, 200);
+
+        // Corrupt browser section falls back to default while keeping sibling prefs.
+        write_prefs(
+            &file,
+            r#"{"left_width":310,"browser":{"open_links_in":"invalid_target","keep_history":false}}"#,
+        );
+        let recovered = store.get();
+        assert_eq!(recovered.left_width, 310);
+        assert_eq!(recovered.browser, BrowserPreferences::default());
+
+        // Partial browser section fills omitted fields from defaults.
+        write_prefs(&file, r#"{"browser":{"keep_history":false}}"#);
+        let partial = store.get();
+        assert_eq!(
+            partial.browser,
+            BrowserPreferences {
+                open_links_in: BrowserLinkTarget::BricksBrowser,
+                download_location: String::new(),
+                keep_history: false,
+            }
         );
     }
 }

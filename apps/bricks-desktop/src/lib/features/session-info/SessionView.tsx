@@ -5,6 +5,7 @@ import { t, useLanguage } from '$lib/i18n/i18n'
 import { CheckIcon } from 'lucide-react'
 import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
 import { Button } from '$lib/components/ui/button'
+import { Separator } from '$lib/components/ui/separator'
 import { errorMessage, sessionSnapshot } from '$lib/ipc/client'
 import type { Snapshot } from '$lib/ipc/engine'
 import EmptyState from '$lib/layout/EmptyState'
@@ -12,6 +13,7 @@ import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import type { InspectorState } from '$lib/state/ui'
 import { displayTitle } from '$lib/features/navigation/format'
+import ConfigView from './ConfigView'
 import { activityLabel } from './format'
 
 // Opened without options: the view shows the conversation on screen.
@@ -141,6 +143,13 @@ export function SessionView({ args: _args }: { args: InspectorState['args'] }) {
           {t('sessionInfo.couldNotReadTheSession', { loadError })}
         </p>
       )}
+
+      <Separator />
+
+      <div className="flex flex-col gap-3">
+        <h3 className="text-ui font-semibold text-foreground">{t('common.configuration')}</h3>
+        <ConfigView args={_args} />
+      </div>
     </div>
   )
 }

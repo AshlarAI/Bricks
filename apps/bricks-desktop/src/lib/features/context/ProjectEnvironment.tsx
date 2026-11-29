@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import { toast } from 'sonner'
 import { CheckIcon, FolderIcon, FolderKanbanIcon, GitBranchIcon, TriangleAlertIcon } from 'lucide-react'
 import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { useApp } from '$lib/state/app'
 import { errorMessage, gitStatus, type GitStatus, type Project } from '$lib/ipc/client'
@@ -188,6 +190,13 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
           >
             {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon ref={copyHover.ref} aria-hidden="true" />}
           </Button>
+          {!projectMissing && (
+            <FileManagerButton
+              compact
+              targetName={projectName}
+              onClick={() => void revealItemInDir(projectPath).catch(() => {})}
+            />
+          )}
         </dd>
 
         <dt className="flex h-4 items-center text-muted-foreground">

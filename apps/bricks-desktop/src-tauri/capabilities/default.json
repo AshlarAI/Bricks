@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Bricks main window",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default", "opener:default", "updater:default", "core:window:allow-start-dragging", "core:window:allow-show"]
+  "permissions": ["core:default", "core:dialog:default", "core:opener:default", "core:notification:default", "core:window-state:default", "core:updater:default", "core:window:allow-start-dragging", "core:window:allow-show", "core:window:allow-request-user-attention"]
 }

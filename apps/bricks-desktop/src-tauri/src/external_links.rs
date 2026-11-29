@@ -2,15 +2,39 @@
 //! opens in the person's browser or mail client, never in the app. The app's
 //! own pages (tauri://, the dev server on localhost) load as usual.
 
-use tauri::Url;
+use crate::contract::BrowserLinkTarget;
+use crate::engine::AppState;
+use std::sync::Arc;
+use tauri::opener::OpenerExt;
 use tauri::plugin::{Builder, TauriPlugin};
-use tauri_plugin_opener::OpenerExt;
+use tauri::{Manager, Url};
 
 pub fn init<R: tauri::Runtime>() -> TauriPlugin<R> {
     Builder::new("external-links")
         .on_navigation(|webview, url| {
-            if !leaves_app(url) {
+            if !should_intercept_navigation(webview.label(), url) {
                 return true;
+            }
+            if matches!(url.scheme(), "http" | "https")
+                && let Some(state) = webview.app_handle().try_state::<AppState>()
+                && state.prefs.get().browser.open_links_in == BrowserLinkTarget::BricksBrowser
+            {
+                let browser = Arc::clone(&state.browser);
+                let target = url.as_str().to_string();
+                let fallback = target.clone();
+                let app_handle = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let res = tauri::async_runtime::spawn_blocking(move || {
+                        browser.open_url_in_new_tab(&target)
+                    })
+                    .await;
+                    if !matches!(res, Ok(Ok(_)))
+                        && let Err(e) = app_handle.opener().open_url(&fallback, None::<&str>)
+                    {
+                        eprintln!("bricks-desktop: {fallback} could not be opened: {e}");
+                    }
+                });
+                return false;
             }
             if let Err(e) = webview.opener().open_url(url.as_str(), None::<&str>) {
                 eprintln!("bricks-desktop: {url} could not be opened: {e}");
@@ -18,6 +42,12 @@ pub fn init<R: tauri::Runtime>() -> TauriPlugin<R> {
             false
         })
         .build()
+}
+
+/// Only the main app webview intercepts external links to hand them off to the
+/// OS browser. Embedded browser tabs (`browser-*`) navigate inside Bricks.
+fn should_intercept_navigation(label: &str, url: &Url) -> bool {
+    label == "main" && leaves_app(url)
 }
 
 /// A web page off this machine, or a mail address.
@@ -55,5 +85,20 @@ mod tests {
         assert!(!leaves("about:srcdoc"));
         assert!(!leaves("about:blank"));
         assert!(!leaves("data:text/html,x"));
+    }
+
+    #[test]
+    fn only_main_webview_intercepts_external_navigation() {
+        let external = Url::parse("https://example.com/docs").unwrap();
+        let mail = Url::parse("mailto:someone@example.com").unwrap();
+        let internal = Url::parse("tauri://localhost/index.html").unwrap();
+
+        assert!(should_intercept_navigation("main", &external));
+        assert!(should_intercept_navigation("main", &mail));
+        assert!(!should_intercept_navigation("main", &internal));
+
+        assert!(!should_intercept_navigation("browser-1", &external));
+        assert!(!should_intercept_navigation("browser-1", &mail));
+        assert!(!should_intercept_navigation("browser-42", &external));
     }
 }

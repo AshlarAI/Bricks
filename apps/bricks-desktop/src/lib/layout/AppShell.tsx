@@ -21,10 +21,7 @@ import {
   layoutModeFor,
 } from './constants'
 import {
-  clampRatio,
   fitSidebars,
-  fitTerminalRatio,
-  migrateTerminalRatio,
   toPercent,
   toPx,
 } from './geometry'
@@ -34,14 +31,12 @@ import type { ShellControls, ShellLayout } from './types'
 const SIDE_ANIMATION_MS = 200
 
 export interface AppShellProps {
-  /** Left navigation column (inline at >= 800px, Sheet below). */
+  /** Left navigation column (inline at >= 1000px, Sheet below). */
   left?: ReactNode
   /** Conversation column. Always mounted, so its state survives panel toggles. */
   center: ReactNode
-  /** Right context column (inline at >= 1200px, Sheet below). */
+  /** Right side panel column (inline at >= 1200px, Sheet below). */
   right?: ReactNode
-  /** Bottom terminal pane inside the centre column. Mounted only while open; receives the hide action. */
-  terminal?: (hide: () => void) => ReactNode
   /** Top bar. Receives the toggle controls; defaults to a plain TopBar with those toggles. */
   topbar?: (controls: ShellControls) => ReactNode
   /** User preferences. Automatic collapses never change these. */
@@ -49,21 +44,17 @@ export interface AppShellProps {
   onLeftOpenChange?: (open: boolean) => void
   rightOpen?: boolean
   onRightOpenChange?: (open: boolean) => void
-  terminalOpen?: boolean
-  onTerminalOpenChange?: (open: boolean) => void
+  /** When true, the right side panel expands to replace the central chat area completely. */
+  rightExpanded?: boolean
+  /** When false, hides the visible 1px divider between center and right panel (used for Context). */
+  rightDivider?: boolean
   /** Preferred inline widths, in px. */
   leftWidth?: number
   onLeftWidthChange?: (width: number) => void
   rightWidth?: number
   onRightWidthChange?: (width: number) => void
-  /**
-   * Terminal share of the centre column, 0.1–0.8. `null` while no ratio is saved:
-   * it is then derived once from `legacyTerminalHeight` (the saved pixel height).
-   */
-  terminalRatio?: number | null
-  onTerminalRatioChange?: (ratio: number | null) => void
-  /** Saved terminal height in px (legacy preference). Undefined until preferences are loaded. */
-  legacyTerminalHeight?: number
+  /** Maximum inline width of the right panel, in px (defaults to `LAYOUT_LIMITS.rightMax`). */
+  rightMaxWidth?: number
   /** Called after the user resizes or toggles a pane (debounced ~300 ms). Not called for automatic changes. */
   onLayoutChange?: (layout: ShellLayout) => void
 }
@@ -88,21 +79,18 @@ export function AppShell({
   left,
   center,
   right,
-  terminal,
   topbar,
   leftOpen: leftOpenProp,
   onLeftOpenChange,
   rightOpen: rightOpenProp,
   onRightOpenChange,
-  terminalOpen: terminalOpenProp,
-  onTerminalOpenChange,
+  rightExpanded = false,
+  rightDivider = true,
   leftWidth: leftWidthProp,
   onLeftWidthChange,
   rightWidth: rightWidthProp,
   onRightWidthChange,
-  terminalRatio: terminalRatioProp,
-  onTerminalRatioChange,
-  legacyTerminalHeight,
+  rightMaxWidth = LAYOUT_LIMITS.rightMax,
   onLayoutChange,
 }: AppShellProps) {
   useLanguage()
@@ -110,17 +98,13 @@ export function AppShell({
 
   const [internalLeftOpen, setInternalLeftOpen] = useState(true)
   const [internalRightOpen, setInternalRightOpen] = useState(true)
-  const [internalTerminalOpen, setInternalTerminalOpen] = useState(false)
   const [internalLeftWidth, setInternalLeftWidth] = useState<number>(LAYOUT_DEFAULTS.leftWidth)
   const [internalRightWidth, setInternalRightWidth] = useState<number>(LAYOUT_DEFAULTS.rightWidth)
-  const [internalTerminalRatio, setInternalTerminalRatio] = useState<number | null>(null)
 
   const leftOpen = leftOpenProp ?? internalLeftOpen
   const rightOpen = rightOpenProp ?? internalRightOpen
-  const terminalOpen = terminalOpenProp ?? internalTerminalOpen
   const leftWidth = leftWidthProp ?? internalLeftWidth
   const rightWidth = rightWidthProp ?? internalRightWidth
-  const terminalRatio = terminalRatioProp !== undefined ? terminalRatioProp : internalTerminalRatio
 
   const setLeftOpen = useCallback(
     (next: boolean) => {
@@ -136,14 +120,6 @@ export function AppShell({
       onRightOpenChange?.(next)
     },
     [rightOpenProp, onRightOpenChange],
-  )
-
-  const setTerminalOpen = useCallback(
-    (next: boolean) => {
-      if (terminalOpenProp === undefined) setInternalTerminalOpen(next)
-      onTerminalOpenChange?.(next)
-    },
-    [terminalOpenProp, onTerminalOpenChange],
   )
 
   const setLeftWidth = useCallback(
@@ -162,25 +138,14 @@ export function AppShell({
     [rightWidthProp, onRightWidthChange],
   )
 
-  const setTerminalRatio = useCallback(
-    (next: number | null) => {
-      if (terminalRatioProp === undefined) setInternalTerminalRatio(next)
-      onTerminalRatioChange?.(next)
-    },
-    [terminalRatioProp, onTerminalRatioChange],
-  )
-
-  // Measured sizes of the horizontal body and the centre column, in px.
+  // Measured width of the horizontal body, in px.
   const bodyRef = useRef<HTMLDivElement | null>(null)
-  const centerRef = useRef<HTMLDivElement | null>(null)
   const [bodyWidth, setBodyWidth] = useState(0)
-  const [centerHeight, setCenterHeight] = useState(0)
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : WIDE_BREAKPOINT,
   )
 
   const hGroupRef = useGroupRef()
-  const vGroupRef = useGroupRef()
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth)
@@ -190,29 +155,21 @@ export function AppShell({
 
   useEffect(() => {
     const bodyEl = bodyRef.current
-    const centerEl = centerRef.current
-    if (!bodyEl && !centerEl) return
+    if (!bodyEl) return
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         if (entry.target === bodyEl) setBodyWidth(entry.contentRect.width)
-        else if (entry.target === centerEl) setCenterHeight(entry.contentRect.height)
       }
     })
-    if (bodyEl) {
-      setBodyWidth(bodyEl.clientWidth)
-      observer.observe(bodyEl)
-    }
-    if (centerEl) {
-      setCenterHeight(centerEl.clientHeight)
-      observer.observe(centerEl)
-    }
+    setBodyWidth(bodyEl.clientWidth)
+    observer.observe(bodyEl)
     return () => observer.disconnect()
   }, [])
 
   // Breakpoints. Viewport width decides the layout mode; it never writes preferences.
   const mode = layoutModeFor(viewportWidth)
   const leftIsOverlay = mode === 'narrow'
-  const rightIsOverlay = mode !== 'wide'
+  const rightIsOverlay = mode !== 'wide' && !rightExpanded
 
   // Temporary Sheets opened by the user in overlay modes. Closed on every breakpoint change.
   const [leftOverlay, setLeftOverlay] = useState(false)
@@ -236,7 +193,7 @@ export function AppShell({
   const rightInline = Boolean(right) && rightOpen && !rightIsOverlay
   const leftMounted = Boolean(left) && !leftIsOverlay
   const rightMounted = Boolean(right) && !rightIsOverlay
-  const terminalInline = Boolean(terminal) && terminalOpen
+  const expandedRight = Boolean(right) && rightOpen && rightExpanded
 
   /** True for one animation after a side opens or closes; dragging and window resizes stay immediate. */
   const [animating, setAnimating] = useState(false)
@@ -244,75 +201,91 @@ export function AppShell({
   const animationTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
-    const sides = `${leftInline}:${rightInline}`
+    const sides = `${leftInline}:${rightInline}:${expandedRight}`
     if (sidesSeenRef.current !== null && sidesSeenRef.current !== sides) {
       setAnimating(true)
       clearTimeout(animationTimerRef.current)
       animationTimerRef.current = setTimeout(() => setAnimating(false), SIDE_ANIMATION_MS + 60)
     }
     sidesSeenRef.current = sides
-  }, [leftInline, rightInline])
+  }, [leftInline, rightInline, expandedRight])
 
   useEffect(() => () => clearTimeout(animationTimerRef.current), [])
 
   // Horizontal geometry (px -> percentage).
-  const sides = fitSidebars(bodyWidth, leftInline ? leftWidth : null, rightInline ? rightWidth : null)
-  const leftPct = bodyWidth > 0 ? (sides.left === null ? 0 : toPercent(sides.left, bodyWidth)) : leftInline ? 20 : 0
-  const rightPct = bodyWidth > 0 ? (sides.right === null ? 0 : toPercent(sides.right, bodyWidth)) : rightInline ? 22 : 0
-  const centerPct = Math.max(0, 100 - leftPct - rightPct)
+  const effectiveRightMax =
+    bodyWidth > 0
+      ? Math.max(rightMaxWidth, bodyWidth - LAYOUT_LIMITS.centerMin - (leftInline ? leftWidth : 0))
+      : rightMaxWidth
+  const sides = fitSidebars(
+    bodyWidth,
+    leftInline ? leftWidth : null,
+    rightInline && !expandedRight ? rightWidth : null,
+    effectiveRightMax,
+  )
+  const leftPct = bodyWidth > 0 ? (sides.left === null ? 0 : toPercent(sides.left, bodyWidth)) : leftInline ? 18 : 0
+  const rightPct = expandedRight
+    ? Math.max(0, 100 - leftPct)
+    : bodyWidth > 0
+      ? sides.right === null
+        ? 0
+        : toPercent(sides.right, bodyWidth)
+      : rightInline
+        ? 45
+        : 0
+  const centerPct = expandedRight ? 0 : Math.max(0, 100 - leftPct - rightPct)
   const sideMinPct = bodyWidth > 0 ? Math.min(100, toPercent(LAYOUT_LIMITS.sideMin, bodyWidth)) : 0
-  const centerMinPct = bodyWidth > 0 ? Math.min(100, toPercent(LAYOUT_LIMITS.centerMin, bodyWidth)) : 0
-  const maxSidePx = (other: number | null) =>
-    Math.min(LAYOUT_LIMITS.sideMax, Math.max(LAYOUT_LIMITS.sideMin, bodyWidth - LAYOUT_LIMITS.centerMin - (other ?? 0)))
-  const leftMaxPct = bodyWidth > 0 ? Math.min(100, toPercent(maxSidePx(sides.right), bodyWidth)) : 100
-  const rightMaxPct = bodyWidth > 0 ? Math.min(100, toPercent(maxSidePx(sides.left), bodyWidth)) : 100
-
-  // Vertical geometry inside the centre column.
-  const termPx = fitTerminalRatio(centerHeight, terminalRatio ?? TERMINAL_RATIO.fallback)
-  const termPct = centerHeight > 0 ? toPercent(termPx, centerHeight) : 30
-  const convPct = Math.max(0, 100 - termPct)
-  const termMinPct = centerHeight > 0 ? Math.min(100, toPercent(LAYOUT_LIMITS.terminalMin, centerHeight)) : 0
-  const termMaxPct =
-    centerHeight > 0
-      ? Math.min(100, toPercent(Math.max(LAYOUT_LIMITS.terminalMin, centerHeight - LAYOUT_LIMITS.conversationMin), centerHeight))
+  const centerMinPct = expandedRight
+    ? 0
+    : bodyWidth > 0
+      ? Math.min(100, toPercent(LAYOUT_LIMITS.centerMin, bodyWidth))
+      : 0
+  const maxSidePx = (other: number | null, limit: number = LAYOUT_LIMITS.sideMax) =>
+    Math.min(limit, Math.max(LAYOUT_LIMITS.sideMin, bodyWidth - LAYOUT_LIMITS.centerMin - (other ?? 0)))
+  const leftMaxPct = bodyWidth > 0 ? Math.min(100, toPercent(maxSidePx(expandedRight ? 0 : sides.right), bodyWidth)) : 100
+  const rightMaxPct = expandedRight
+    ? 100
+    : bodyWidth > 0
+      ? Math.min(100, toPercent(maxSidePx(sides.left, effectiveRightMax), bodyWidth))
       : 100
-  const convMinPct = centerHeight > 0 ? Math.min(100, toPercent(LAYOUT_LIMITS.conversationMin, centerHeight)) : 0
 
   useLayoutEffect(() => {
     if (bodyWidth <= 0) return
     const targets: Layout = {}
     if (leftMounted) targets['bricks-left'] = leftInline ? leftPct : 0
-    targets['bricks-center'] = centerPct
+    targets['bricks-center'] = expandedRight ? 0 : centerPct
     if (rightMounted) targets['bricks-right'] = rightInline ? rightPct : 0
     applyLayout(hGroupRef.current, targets)
-    // `animating` re-applies the targets once the panels hold their new constraints: a side that
-    // closes is collapsible from then on, so it reaches 0 instead of stopping at its minimum width.
-  }, [bodyWidth, leftMounted, rightMounted, leftInline, rightInline, leftPct, centerPct, rightPct, hGroupRef, animating])
-
-  useLayoutEffect(() => {
-    if (centerHeight <= 0) return
-    const targets: Layout = terminalInline
-      ? { 'bricks-conversation': convPct, 'bricks-terminal': termPct }
-      : { 'bricks-conversation': 100 }
-    applyLayout(vGroupRef.current, targets)
-  }, [centerHeight, terminalInline, convPct, termPct, vGroupRef])
+  }, [
+    bodyWidth,
+    leftMounted,
+    rightMounted,
+    leftInline,
+    rightInline,
+    expandedRight,
+    leftPct,
+    centerPct,
+    rightPct,
+    hGroupRef,
+    animating,
+  ])
 
   // Latest layout state ref for debounced change emission.
   const latestLayoutRef = useRef<ShellLayout>({
     leftOpen,
     rightOpen,
-    terminalOpen,
+    terminalOpen: false,
     leftWidth,
     rightWidth,
-    terminalRatio: clampRatio(terminalRatio ?? TERMINAL_RATIO.fallback),
+    terminalRatio: TERMINAL_RATIO.fallback,
   })
   latestLayoutRef.current = {
     leftOpen,
     rightOpen,
-    terminalOpen,
+    terminalOpen: false,
     leftWidth,
     rightWidth,
-    terminalRatio: clampRatio(terminalRatio ?? TERMINAL_RATIO.fallback),
+    terminalRatio: TERMINAL_RATIO.fallback,
   }
 
   const lastEmittedRef = useRef<string>(JSON.stringify(latestLayoutRef.current))
@@ -336,15 +309,6 @@ export function AppShell({
 
   useEffect(() => () => clearTimeout(emitTimerRef.current), [])
 
-  // One-time migration: a saved pixel height becomes a share of the centre column.
-  useEffect(() => {
-    const ratio = migrateTerminalRatio(terminalRatio, legacyTerminalHeight, centerHeight)
-    if (ratio === null) return
-    setTerminalRatio(ratio)
-    lastEmittedRef.current = ''
-    scheduleEmit({ terminalRatio: ratio })
-  }, [terminalRatio, legacyTerminalHeight, centerHeight, setTerminalRatio, scheduleEmit])
-
   // Focus restoration after dragging a handle.
   const focusBeforeDragRef = useRef<HTMLElement | null>(null)
   const onHandlePointerDown = useCallback(() => {
@@ -364,7 +328,7 @@ export function AppShell({
 
   const onHorizontalLayoutChanged = useCallback(
     (layout: Layout, meta: LayoutChangedMeta) => {
-      if (bodyWidth <= 0 || !meta.isUserInteraction) return
+      if (bodyWidth <= 0 || !meta.isUserInteraction || expandedRight) return
       const next: Partial<ShellLayout> = {}
       if (leftMounted && leftInline) {
         const size = layout['bricks-left'] ?? 0
@@ -384,18 +348,17 @@ export function AppShell({
       }
       scheduleEmit(next)
     },
-    [bodyWidth, leftMounted, leftInline, rightMounted, rightInline, setLeftWidth, setRightWidth, scheduleEmit],
-  )
-
-  const onVerticalLayoutChanged = useCallback(
-    (layout: Layout, meta: LayoutChangedMeta) => {
-      if (!terminalInline || centerHeight <= 0 || !meta.isUserInteraction) return
-      const size = layout['bricks-terminal'] ?? 0
-      const ratio = clampRatio(size / 100)
-      setTerminalRatio(ratio)
-      scheduleEmit({ terminalRatio: ratio })
-    },
-    [terminalInline, centerHeight, setTerminalRatio, scheduleEmit],
+    [
+      bodyWidth,
+      leftMounted,
+      leftInline,
+      rightMounted,
+      rightInline,
+      expandedRight,
+      setLeftWidth,
+      setRightWidth,
+      scheduleEmit,
+    ],
   )
 
   const toggleLeft = useCallback(() => {
@@ -418,36 +381,24 @@ export function AppShell({
     }
   }, [rightIsOverlay, rightOpen, setRightOpen, scheduleEmit])
 
-  const toggleTerminal = useCallback(() => {
-    const next = !terminalOpen
-    setTerminalOpen(next)
-    scheduleEmit({ terminalOpen: next })
-  }, [terminalOpen, setTerminalOpen, scheduleEmit])
-
-  const hideTerminal = useCallback(() => {
-    if (terminalOpen) toggleTerminal()
-  }, [terminalOpen, toggleTerminal])
-
   const controls: ShellControls = useMemo(
     () => ({
       leftPressed: leftIsOverlay ? leftOverlay : leftOpen,
       rightPressed: rightIsOverlay ? rightOverlay : rightOpen,
-      terminalPressed: terminalOpen,
       onToggleLeft: left ? toggleLeft : undefined,
       onToggleRight: right ? toggleRight : undefined,
-      onToggleTerminal: terminal ? toggleTerminal : undefined,
     }),
-    [leftIsOverlay, leftOverlay, leftOpen, rightIsOverlay, rightOverlay, rightOpen, terminalOpen, left, right, terminal, toggleLeft, toggleRight, toggleTerminal],
+    [leftIsOverlay, leftOverlay, leftOpen, rightIsOverlay, rightOverlay, rightOpen, left, right, toggleLeft, toggleRight],
   )
 
   return (
     <>
-      <div className="flex h-dvh min-h-0 w-full flex-col overflow-clip bg-sidebar text-foreground">
+      <div className="box-border flex h-dvh min-h-0 w-full flex-col overflow-clip border border-black/80 bg-sidebar text-foreground dark:border-black">
         <h1 className="sr-only">Bricks</h1>
         {topbar ? topbar(controls) : <TopBar {...controls} />}
 
         {/* The frame (top bar and left panel) shares one colour; the conversation and the right panel
-            sit on one rounded surface inset in it. */}
+            sit on one rounded surface inset in it, separated by a crisp 1px dark hairline. */}
         <div
           className={`min-h-0 flex-1 pr-2 pb-2 transition-[padding] duration-200 ease-linear ${!(leftInline && left) ? 'pl-2' : ''}`}
         >
@@ -487,52 +438,38 @@ export function AppShell({
                 </>
               )}
 
-              <ResizablePanel id="bricks-center" defaultSize={`${centerPct}%`} minSize={`${centerMinPct}%`}>
+              <ResizablePanel
+                id="bricks-center"
+                defaultSize={`${centerPct}%`}
+                minSize={`${centerMinPct}%`}
+                collapsible={expandedRight || animating}
+                collapsedSize="0%"
+              >
                 <div
-                  ref={centerRef}
+                  inert={expandedRight}
                   className={`flex h-full min-w-0 flex-col overflow-clip border-y border-l border-border-subtle bg-background ${
-                    rightInline && right ? 'rounded-l-xl' : 'rounded-xl border-r'
+                    expandedRight
+                      ? 'hidden'
+                      : rightInline && right
+                        ? 'rounded-l-xl'
+                        : 'rounded-xl border-r'
                   }`}
                 >
-                  <ResizablePanelGroup
-                    orientation="vertical"
-                    groupRef={vGroupRef}
-                    onLayoutChanged={onVerticalLayoutChanged}
-                    className="flex h-full w-full flex-col"
-                  >
-                    <ResizablePanel id="bricks-conversation" defaultSize={`${convPct}%`} minSize={`${convMinPct}%`}>
-                      <main aria-label={t('common.conversation')} className="flex h-full min-h-0 min-w-0 flex-col overflow-clip bg-background">
-                        {center}
-                      </main>
-                    </ResizablePanel>
-                    {terminalInline && terminal && (
-                      <>
-                        <ResizableHandle
-                          className="bg-border-subtle"
-                          aria-label={t('layout.resizeTheTerminal')}
-                          onPointerDown={onHandlePointerDown}
-                        />
-                        <ResizablePanel
-                          id="bricks-terminal"
-                          defaultSize={`${termPct}%`}
-                          minSize={`${termMinPct}%`}
-                          maxSize={`${termMaxPct}%`}
-                        >
-                          <section aria-label={t('common.terminal')} className="flex h-full min-h-0 flex-col bg-background">
-                            {terminal(hideTerminal)}
-                          </section>
-                        </ResizablePanel>
-                      </>
-                    )}
-                  </ResizablePanelGroup>
+                  <main aria-label={t('common.conversation')} className="flex h-full min-h-0 min-w-0 flex-col overflow-clip bg-background">
+                    {center}
+                  </main>
                 </div>
               </ResizablePanel>
 
               {rightMounted && right && (
                 <>
-                  {rightInline && (
+                  {rightInline && !expandedRight && (
                     <ResizableHandle
-                      className="border-y border-border-subtle bg-background"
+                      className={
+                        rightDivider
+                          ? 'w-px border-y border-border-subtle bg-black/25 hover:bg-black/50 dark:bg-black/90 dark:hover:bg-white/30'
+                          : 'border-y border-border-subtle bg-background'
+                      }
                       aria-label={t('layout.resizeTheRightPanel')}
                       onPointerDown={onHandlePointerDown}
                     />
@@ -550,7 +487,9 @@ export function AppShell({
                       <aside
                         aria-label={t('common.context')}
                         inert={!rightInline}
-                        className="flex h-full min-h-0 w-full min-w-0 shrink-0 flex-col overflow-clip rounded-r-xl border-y border-r border-border-subtle bg-background text-foreground"
+                        className={`flex h-full min-h-0 w-full min-w-0 shrink-0 flex-col overflow-clip border-y border-r border-border-subtle bg-background text-foreground ${
+                          expandedRight ? 'rounded-xl border-l' : 'rounded-r-xl'
+                        }`}
                         style={{ minWidth: rightInline ? undefined : `${sides.right ?? rightWidth}px` }}
                       >
                         {right}

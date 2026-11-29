@@ -69,6 +69,7 @@ function fakeHost(action: SlashAction, options: Options = {}) {
 		openPicker: (picker) => rec('openPicker', picker),
 		open: (view, args) => rec('open', view, args),
 		openSettings: (section) => rec('openSettings', section),
+		openSideQuestion: (question) => rec('openSideQuestion', question),
 		openAgent: (agentId) => rec('openAgent', agentId),
 		attachmentBlocks() {
 			rec('attachmentBlocks');
@@ -162,6 +163,10 @@ const PRESENT: Record<SlashPresent['view'], { present: SlashPresent; calls: Call
 	mcp: { present: { view: 'mcp' }, calls: [{ name: 'openSettings', args: ['extensions'] }] },
 	config: { present: { view: 'config' }, calls: [open('config')] },
 	help: { present: { view: 'help' }, calls: [open('help')] },
+	btw: {
+		present: { view: 'btw', question: 'quick check' },
+		calls: [{ name: 'openSideQuestion', args: ['quick check'] }]
+	},
 	quit: { present: { view: 'quit' }, calls: [{ name: 'quit', args: [] }] },
 	attach: {
 		present: { view: 'attach', kind: 'file', path: 'Mon dossier/é.txt' },

@@ -17,6 +17,7 @@ pub mod sessions;
 use crate::contract::{AppInfo, IpcErrorCode, IpcResult, ProviderInfo};
 use crate::i18n::{msg, tr};
 use crate::services::attachments as store;
+use crate::services::browser::BrowserService;
 use crate::services::changes::ChangeJournal;
 use crate::services::computer_use::ComputerUse;
 use crate::services::conversations::path_text;
@@ -74,6 +75,8 @@ pub struct AppState {
     /// What the desktop keeps of each finished run.
     pub(crate) run_records: Arc<RunRecordStore>,
     pub(crate) hub: Arc<Hub>,
+    /// The embedded Chromium browser tabs service.
+    pub(crate) browser: Arc<BrowserService>,
     /// The messages conversations send each other.
     pub(crate) mail: Arc<crate::services::mail::Mailbox>,
     /// The application, once it runs: the `Session` tool reaches the state
@@ -122,6 +125,8 @@ impl AppState {
         let journal = Arc::new(ChangeJournal::at(desktop.join("changes")));
         let catalog = DesktopCatalog::new(registry);
         let memory = Arc::new(bricks_config::MemoryService::in_home(&home));
+        let hub = Arc::new(Hub::new(journal));
+        let browser = BrowserService::new(Arc::clone(&hub), desktop.join("browser-profile"));
         Self {
             catalog,
             providers_path,
@@ -138,7 +143,8 @@ impl AppState {
             run_labels: Arc::new(RunLabelStore::at(desktop.join("run-labels"))),
             run_records: Arc::new(RunRecordStore::at(desktop.join("run-records"))),
             projects: Arc::new(projects),
-            hub: Arc::new(Hub::new(journal)),
+            hub,
+            browser,
             mail: Arc::new(crate::services::mail::Mailbox::at(desktop.join("messages"))),
             app: std::sync::OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
@@ -283,6 +289,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Computer Use starts in the background when it was left on.
     let computer_use = Arc::clone(&state.computer_use);
     tauri::async_runtime::spawn(async move { computer_use.resume().await });
+    state.browser.attach_app(app.handle().clone());
+    state.browser.apply_preferences(&state.prefs.get().browser);
     let _ = state.app.set(app.handle().clone());
     app.manage(state);
     Ok(())

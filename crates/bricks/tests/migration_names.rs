@@ -24,8 +24,8 @@ fn repo_root() -> PathBuf {
 }
 
 /// Every file under `dir` with one of `exts`, skipping build output, vcs,
-/// generated trees and the documentation folders.
-fn files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
+/// generated trees, the gitignored root `/output`, and the documentation folders.
+fn files(dir: &Path, root: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -34,12 +34,13 @@ fn files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
             let skip = name.starts_with('.')
+                || (dir == root && name == "output")
                 || matches!(
                     name.as_str(),
                     "target" | "node_modules" | "docs" | "wiki" | "dist" | "build"
                 );
             if !skip {
-                files(&p, exts, out);
+                files(&p, root, exts, out);
             }
         } else if p
             .extension()
@@ -87,7 +88,7 @@ fn old_paths(text: &str) -> Vec<String> {
 fn no_workspace_package_keeps_an_old_name() {
     let root = repo_root();
     let mut manifests = Vec::new();
-    files(&root, &["toml"], &mut manifests);
+    files(&root, &root, &["toml"], &mut manifests);
     let mut bad = Vec::new();
     for m in manifests
         .iter()
@@ -116,6 +117,7 @@ fn no_active_import_or_path_of_an_old_crate_name() {
     let root = repo_root();
     let mut sources = Vec::new();
     files(
+        &root,
         &root,
         &["rs", "toml", "py", "sh", "ts", "tsx"],
         &mut sources,

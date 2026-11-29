@@ -91,10 +91,14 @@ impl AppState {
             projects: Arc::clone(&self.projects),
             project_id: project.id.clone(),
         }));
-        // Computer Use lends its tools to every session, as they are when a
-        // run starts; so does `Session`, once the application runs.
-        let mut lenders: Vec<Arc<dyn bricks_agent::ToolLender>> =
-            vec![Arc::clone(&self.computer_use) as Arc<dyn bricks_agent::ToolLender>];
+        // Computer Use, the embedded browser, and `Session` lend their tools to
+        // every session once the application runs.
+        let mut lenders: Vec<Arc<dyn bricks_agent::ToolLender>> = vec![
+            Arc::clone(&self.computer_use) as Arc<dyn bricks_agent::ToolLender>,
+            Arc::new(crate::services::browser::tools::BrowserLender {
+                browser: Arc::clone(&self.browser),
+            }),
+        ];
         if let Some(app) = self.app.get() {
             lenders.push(Arc::new(super::session_tool::SessionLender {
                 app: app.clone(),
@@ -347,6 +351,9 @@ impl AppState {
         // Candidates: stored sessions (by folder), and open ones not stored yet.
         let mut candidates: Vec<(SessionItem, bool)> = Vec::new();
         for summary in &stored {
+            if summary.side_question {
+                continue;
+            }
             let owner = summary
                 .working_dir
                 .as_deref()
@@ -362,7 +369,10 @@ impl AppState {
         }
         for entry in &open {
             if !stored.iter().any(|s| s.id == entry.session_id) {
-                candidates.push((session_item(entry).await, false));
+                let item = session_item(entry).await;
+                if !item.side_question {
+                    candidates.push((item, false));
+                }
             }
         }
         candidates.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at));
@@ -548,6 +558,7 @@ impl AppState {
             open,
             running,
             parent_id: meta.parent.clone(),
+            side_question: meta.side_question,
         }
     }
 }

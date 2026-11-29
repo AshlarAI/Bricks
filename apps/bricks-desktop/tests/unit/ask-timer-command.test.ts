@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/api/core', () => {
 	}
 	return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) };
 });
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 
 let app: AppStore;
 /** The refusal the engine answers the next session_command with, if any. */

@@ -192,6 +192,7 @@ pub fn item_from_summary(
         open,
         running,
         parent_id: s.parent.clone(),
+        side_question: s.side_question,
     }
 }
 

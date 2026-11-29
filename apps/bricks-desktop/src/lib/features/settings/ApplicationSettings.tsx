@@ -1,6 +1,8 @@
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import { toast } from 'sonner'
 import { Button } from '$lib/components/ui/button'
 import { Spinner } from '$lib/components/ui/spinner'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { hasActionableUpdate, updateTooltipLabel } from '$lib/features/updates/updates'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { app, useApp } from '$lib/state/app'
@@ -79,16 +81,28 @@ export function ApplicationSettings() {
               <span className="text-ui text-muted-foreground" id="settings-bricks-home-label">
                 {t('settings.bricksFolder')}
               </span>
-              <div role="group" aria-labelledby="settings-bricks-home-label">
-                <CopyValue label={t('settings.bricksFolder')} value={info.bricks_home} />
+              <div className="flex min-w-0 items-center gap-2" role="group" aria-labelledby="settings-bricks-home-label">
+                <div className="min-w-0 flex-1">
+                  <CopyValue label={t('settings.bricksFolder')} value={info.bricks_home} />
+                </div>
+                <FileManagerButton
+                  targetName={t('settings.bricksFolder')}
+                  onClick={() => void revealItemInDir(info.bricks_home).catch(() => {})}
+                />
               </div>
             </div>
             <div className="flex flex-col gap-2 p-3">
               <span className="text-ui text-muted-foreground" id="settings-sessions-label">
                 {t('settings.conversationsFolder')}
               </span>
-              <div role="group" aria-labelledby="settings-sessions-label">
-                <CopyValue label={t('settings.conversationsFolder')} value={info.sessions_dir} />
+              <div className="flex min-w-0 items-center gap-2" role="group" aria-labelledby="settings-sessions-label">
+                <div className="min-w-0 flex-1">
+                  <CopyValue label={t('settings.conversationsFolder')} value={info.sessions_dir} />
+                </div>
+                <FileManagerButton
+                  targetName={t('settings.conversationsFolder')}
+                  onClick={() => void revealItemInDir(info.sessions_dir).catch(() => {})}
+                />
               </div>
             </div>
           </SettingsGroup>

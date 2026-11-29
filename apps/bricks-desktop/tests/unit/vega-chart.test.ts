@@ -415,12 +415,17 @@ describe('renderVegaLite', () => {
 		expect(clean).not.toMatch(/href\s*=\s*["']?\s*javascript:/i)
 	})
 
-	it('draws the example chart of the system prompt FIGURES section', async () => {
+	it('documents vega-lite in the system prompt FIGURES section and renders an inline-values chart', async () => {
 		// npm run test:unit runs from apps/bricks-desktop: the crates are two folders up.
 		const prompt = readFileSync(resolve(process.cwd(), '../../crates/bricks-agent/src/system_prompt.rs'), 'utf8')
-		const block = /```vega-lite\n([\s\S]*?)\n```/.exec(prompt)?.[1]
-		expect(block, 'the FIGURES example is in system_prompt.rs').toBeTruthy()
-		const svg = svgOf(await renderVegaLite(block ?? '', RENDER))
+		expect(prompt).toContain('## Figures')
+		expect(prompt).toContain('`vega-lite`')
+		const inlineSpec = JSON.stringify({
+			data: { values: [{ x: 'A', y: 12 }, { x: 'B', y: 24 }] },
+			mark: 'bar',
+			encoding: { x: { field: 'x', type: 'nominal' }, y: { field: 'y', type: 'quantitative' } },
+		})
+		const svg = svgOf(await renderVegaLite(inlineSpec, RENDER))
 		expect(svg).toMatch(/<svg[\s>]/)
 		expect(svg).toContain('<path')
 	})

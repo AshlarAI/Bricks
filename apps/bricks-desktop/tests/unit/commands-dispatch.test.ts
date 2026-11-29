@@ -62,6 +62,7 @@ function fakeHost(options: Options = {}) {
 		},
 		openPicker: (picker) => rec('openPicker', picker),
 		open: (view, args) => rec('open', view, args),
+		openSideQuestion: (question) => rec('openSideQuestion', question),
 		openAgent: (agentId) => rec('openAgent', agentId),
 		attachmentBlocks() {
 			rec('attachmentBlocks');

@@ -1,6 +1,6 @@
-//! `[bash] extra_path` through the controller and real processes: what is
-//! announced to the model is the `PATH` Bash really has, and a sub-agent's
-//! Bash has the directories too. Fake executables only.
+//! `[bash] extra_path` through the controller and real processes: both the
+//! main session's Bash and a sub-agent's Bash receive the extra directories on
+//! `PATH`, and `<environment>` does not emit a `Detected executables` line.
 
 #![cfg(unix)]
 
@@ -20,8 +20,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-const LISTED: &str = "Detected executables (excluding Bricks tools): ";
 
 /// The scripted models; each waits for the sub-agents it was given.
 struct Follow(
@@ -139,115 +137,31 @@ fn fake(dir: &Path, name: &str, says: &str) {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn listed(request: &CompletionRequest) -> Vec<String> {
-    let system = request.system.as_deref().unwrap_or("");
-    system
-        .lines()
-        .find_map(|l| l.strip_prefix(LISTED))
-        .map(|l| l.split(", ").map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-/// The list comes from the `PATH` of the session: with the extra directory
-/// before the first command, and whatever a command makes of it afterwards.
 #[tokio::test]
-async fn the_programs_announced_follow_the_path_of_the_session() {
-    // A program of the announced list this machine does not have.
-    let Some(missing) = [
-        "java", "docker", "go", "make", "python3", "npm", "node", "rg", "cargo", "git",
-    ]
-    .into_iter()
-    .find(|name| which::which(name).is_err()) else {
-        return;
-    };
+async fn the_session_bash_has_the_extra_directory_and_no_detected_executables_line() {
     let extra = tempfile::tempdir().unwrap();
-    fake(extra.path(), missing, "fake");
-    let only_cargo = tempfile::tempdir().unwrap();
-    fake(only_cargo.path(), "cargo", "fake");
-    let command = format!("export PATH={}", only_cargo.path().display());
+    fake(extra.path(), "bricks-main-tool", "MARK-MAIN-TOOL");
     let requests = run(
         extra.path(),
         vec![
-            Reply::tool("c1", "Bash", json!({ "command": command })),
+            Reply::tool("c1", "Bash", json!({ "command": "bricks-main-tool" })),
             Reply::text("done"),
         ],
     )
     .await;
     assert!(
-        listed(&requests[0]).iter().any(|e| e == missing),
-        "{:?}",
-        listed(&requests[0])
+        requests
+            .iter()
+            .any(|r| format!("{:?}", r.messages).contains("MARK-MAIN-TOOL")),
+        "the session's Bash did not find the tool"
     );
-    assert_eq!(listed(&requests[1]), ["cargo"]);
-}
-
-/// A relative entry of `PATH`, set in Bash, depends on where its `cd` left
-/// the session.
-#[tokio::test]
-async fn a_relative_entry_is_detected_from_the_directory_of_the_session() {
-    let extra = tempfile::tempdir().unwrap();
-    let setup = "mkdir -p a/rel && printf '#!/bin/sh\\n' > a/rel/cargo \
-                 && chmod +x a/rel/cargo && export PATH=rel";
-    let requests = run(
-        extra.path(),
-        vec![
-            Reply::tool("c1", "Bash", json!({ "command": setup })),
-            Reply::tool("c2", "Bash", json!({ "command": "cd a" })),
-            Reply::tool("c3", "Bash", json!({ "command": "cd .." })),
-            Reply::text("done"),
-        ],
-    )
-    .await;
-    assert!(
-        listed(&requests[1]).is_empty(),
-        "{:?}",
-        listed(&requests[1])
-    );
-    assert_eq!(listed(&requests[2]), ["cargo"]);
-    assert!(
-        listed(&requests[3]).is_empty(),
-        "{:?}",
-        listed(&requests[3])
-    );
-}
-
-/// A command that installs or removes a program in a directory of `PATH`
-/// changes what the next request announces.
-#[tokio::test]
-async fn a_program_installed_during_the_session_is_announced() {
-    let extra = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let bin = bin.path().display();
-    let install = format!("printf '#!/bin/sh\\n' > {bin}/cargo && /bin/chmod +x {bin}/cargo");
-    let requests = run(
-        extra.path(),
-        vec![
-            Reply::tool(
-                "c1",
-                "Bash",
-                json!({ "command": format!("export PATH={bin}") }),
-            ),
-            Reply::tool("c2", "Bash", json!({ "command": install })),
-            Reply::tool(
-                "c3",
-                "Bash",
-                json!({ "command": format!("/bin/rm {bin}/cargo") }),
-            ),
-            Reply::text("done"),
-        ],
-    )
-    .await;
-    assert!(
-        listed(&requests[1]).is_empty(),
-        "{:?}",
-        listed(&requests[1])
-    );
-    assert_eq!(listed(&requests[2]), ["cargo"]);
-    assert!(
-        listed(&requests[3]).is_empty(),
-        "{:?}",
-        listed(&requests[3])
-    );
+    for req in &requests {
+        let system = req.system.as_deref().unwrap_or("");
+        assert!(
+            !system.contains("Detected executables"),
+            "unexpected Detected executables line in system prompt: {system}"
+        );
+    }
 }
 
 #[tokio::test]

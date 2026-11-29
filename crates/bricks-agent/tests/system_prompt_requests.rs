@@ -46,13 +46,7 @@ impl ModelCatalog for Follow {
     }
 }
 
-const REFERENCE: &str = include_str!("fixtures/bricks_foundation.txt");
-
-fn reference() -> String {
-    REFERENCE.trim_end_matches('\n').to_string()
-}
-
-const INTRO: &str = "You are Bricks, an autonomous software engineering agent.";
+const INTRO: &str = bricks_agent::system_prompt::BRICKS_INTRODUCTION;
 
 /// Recalls a fixed marker.
 struct Recall;
@@ -202,6 +196,14 @@ fn is_child(r: &CompletionRequest) -> bool {
     system(r).contains("You are a sub-agent working on one task")
 }
 
+fn coding_foundation() -> String {
+    let tools: Vec<String> = bricks_tools::coding()
+        .iter()
+        .map(|t| t.name().to_string())
+        .collect();
+    bricks_agent::system_prompt::bricks_foundation(&tools)
+}
+
 #[tokio::test]
 async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() {
     let reqs = run(
@@ -225,12 +227,12 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
 
     // The session agent: the foundation first, whole, once.
     let p = system(parent);
-    assert!(p.starts_with(&reference()), "{p}");
-    // CodeStats is announced once, and so is its line; NotebookEdit is gone.
+    assert!(p.starts_with(&coding_foundation()), "{p}");
+    // CodeStats is announced once (no foundation bullet); NotebookEdit is gone.
     let announced: Vec<&str> = parent.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(announced.iter().filter(|n| **n == "CodeStats").count(), 1);
     assert!(!announced.contains(&"NotebookEdit"));
-    assert_eq!(p.matches("- Use CodeStats to").count(), 1);
+    assert!(!p.contains("Use CodeStats to"));
     assert!(!p.contains("NotebookEdit"));
     assert_eq!(p.matches(INTRO).count(), 1);
     assert_eq!(p.matches(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).count(), 1);
@@ -273,12 +275,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
         "{c}"
     );
     assert!(
-        c.replacen(
-            "\n- Use memory_search before asking the user to repeat relevant context.",
-            "",
-            1,
-        )
-        .starts_with(&reference()),
+        c.contains("- Use memory_search to recall prior context."),
         "{c}"
     );
     assert_eq!(c.matches(INTRO).count(), 1);
@@ -297,7 +294,7 @@ async fn without_delegation_tools_the_bullet_is_absent_from_the_request() {
     let r = &reqs[0];
     assert!(!r.tools.iter().any(|t| t.name == "Agent"));
     let s = system(r);
-    assert!(s.starts_with(&reference()), "{s}");
+    assert!(s.starts_with(&coding_foundation()), "{s}");
     assert!(!s.contains("## Delegation"));
     assert_eq!(s.matches("MARK-RECALL").count(), 1);
 }

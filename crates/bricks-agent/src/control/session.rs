@@ -32,6 +32,9 @@ pub struct SessionMeta {
     /// The conversation this one was forked from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Whether this session is a side question forked from another conversation.
+    #[serde(default)]
+    pub side_question: bool,
 }
 
 impl SessionMeta {
@@ -48,6 +51,7 @@ impl SessionMeta {
             reasoning,
             memory_space: None,
             parent: None,
+            side_question: false,
         }
     }
 
@@ -111,6 +115,9 @@ pub struct SessionSummary {
     /// The conversation this one was forked from.
     #[serde(default)]
     pub parent: Option<String>,
+    /// Whether this session is a side question forked from another conversation.
+    #[serde(default)]
+    pub side_question: bool,
 }
 
 /// Which stored sessions a listing shows.
@@ -166,5 +173,30 @@ mod tests {
         m.title_from("ignored: the title is set once");
         m.save(dir.path()).unwrap();
         assert_eq!(SessionMeta::load(dir.path()).unwrap(), Some(m));
+    }
+
+    #[test]
+    fn side_question_defaults_to_false_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = r#"{
+            "schema": 1,
+            "id": "s-legacy",
+            "title": "Old",
+            "created_at": 1,
+            "updated_at": 2,
+            "working_dir": "/tmp",
+            "model": "p/m"
+        }"#;
+        std::fs::write(SessionMeta::path(dir.path()), legacy).unwrap();
+        let loaded = SessionMeta::load(dir.path()).unwrap().unwrap();
+        assert!(!loaded.side_question);
+
+        let mut side = SessionMeta::new("s-side", Path::new("/tmp"), "p/m", None);
+        side.parent = Some("s-legacy".into());
+        side.side_question = true;
+        side.save(dir.path()).unwrap();
+        let back = SessionMeta::load(dir.path()).unwrap().unwrap();
+        assert!(back.side_question);
+        assert_eq!(back.parent.as_deref(), Some("s-legacy"));
     }
 }

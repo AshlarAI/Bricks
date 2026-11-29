@@ -2,7 +2,7 @@
 // (« Dossier de travail introuvable ») before its conversations open, « Choisir un dossier… »
 // relocates the project and runs the waiting action, cancelling keeps the drafts, and an open that
 // fails with `folder_missing` asks for the folder too. The IPC boundary is `invoke` of
-// `@tauri-apps/api/core` and the native picker is `open` of `@tauri-apps/plugin-dialog`.
+// `@tauri-apps/api/core` and the native picker is `open` of `@tauri-apps/api/dialog`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenedSession, OpenSessionRequest, Project, SessionItem } from '../../src/lib/ipc/client';
 import { openedSession, snapshot } from './fixtures';
@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => {
 	}
 	return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) };
 });
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: (options: unknown) => dialog.open(options) }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: (options: unknown) => dialog.open(options) }));
 
 const GONE = 'proj-gone';
 const OK = 'proj-ok';

@@ -523,6 +523,7 @@ pub async fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionSummary>, S
             model: meta.as_ref().map(|m| m.model.clone()),
             reasoning: meta.as_ref().and_then(|m| m.reasoning.clone()),
             parent: meta.as_ref().and_then(|m| m.parent.clone()),
+            side_question: meta.as_ref().is_some_and(|m| m.side_question),
             id: s.id,
         });
     }

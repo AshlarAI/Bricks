@@ -11,6 +11,7 @@ import AppShell from '$lib/layout/AppShell'
 import TopBar from '$lib/layout/TopBar'
 import EmptyState from '$lib/layout/EmptyState'
 import StartSplash from '$lib/layout/StartSplash'
+import { LAYOUT_DEFAULTS, LAYOUT_LIMITS } from '$lib/layout/constants'
 import type { ShellLayout } from '$lib/layout/types'
 import { blockReload } from '$lib/layout/reload'
 import { initTheme, setTheme, theme, useTheme } from '$lib/theme/theme'
@@ -18,6 +19,7 @@ import { appIconShow, errorMessage, keepAwakeSet } from '$lib/ipc/client'
 import { keepAwakeWanted } from '$lib/state/keepAwake'
 import { app, useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
+import { useBrowser } from '$lib/state/browser'
 import { useReader } from '$lib/state/reader'
 import { conversationHistory, useConversationHistory } from '$lib/state/history'
 import { ui, useUi } from '$lib/state/ui'
@@ -31,6 +33,10 @@ import PlusMenu from '$lib/features/context/PlusMenu'
 import AgentBranch from '$lib/features/agents/AgentBranch'
 import ChangesPanel from '$lib/features/changes/ChangesPanel'
 import ReaderPanel from '$lib/features/reader/ReaderPanel'
+import BrowserPanel from '$lib/features/browser/BrowserPanel'
+import SidePanelHome from '$lib/features/sidepanel/SidePanelHome'
+import SideQuestionPanel from '$lib/features/sidepanel/SideQuestionPanel'
+import SubagentSidePanel from '$lib/features/sidepanel/SubagentSidePanel'
 import SearchDialog from '$lib/features/navigation/SearchDialog'
 import TerminalPanel from '$lib/features/terminal/TerminalPanel'
 import SettingsPage from '$lib/features/settings/SettingsPage'
@@ -84,18 +90,15 @@ export function App() {
   ) ?? null
 
   const openRequests = useReader((s) => s.openRequests)
+  const browserOpenRequests = useBrowser((s) => s.openRequests)
   const canGoBack = useConversationHistory((s) => s.canGoBack)
   const canGoForward = useConversationHistory((s) => s.canGoForward)
 
   const [leftOpen, setLeftOpen] = useState(true)
   const [rightOpen, setRightOpen] = useState(true)
-  const [terminalOpen, setTerminalOpen] = useState(false)
-  const [leftWidth, setLeftWidth] = useState(320)
-  const [rightWidth, setRightWidth] = useState(280)
-  // Terminal share of the centre column. `legacyTerminalHeight` is the
-  // saved pixel height, read by AppShell once to derive the ratio when none is saved.
-  const [terminalRatio, setTerminalRatio] = useState<number | null>(null)
-  const [legacyTerminalHeight, setLegacyTerminalHeight] = useState<number | undefined>(undefined)
+  const [rightExpanded, setRightExpanded] = useState(false)
+  const [leftWidth, setLeftWidth] = useState<number>(LAYOUT_DEFAULTS.leftWidth)
+  const [rightWidth, setRightWidth] = useState<number>(LAYOUT_DEFAULTS.rightWidth)
   // macOS draws its window buttons over the top bar, except in full screen.
   const [fullscreen, setFullscreen] = useState(false)
   // Focus inside the composer pauses the welcome's typed line.
@@ -114,8 +117,6 @@ export function App() {
   const revealWindow = useCallback(() => {
     if (revealedRef.current) return
     revealedRef.current = true
-    // Wait two animation frames after the splash logo is decoded so WebKit
-    // commits the painted frame before AppKit orders the window front.
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         try {
@@ -136,11 +137,8 @@ export function App() {
       setTheme(p.theme)
       setLeftOpen(p.left_open)
       setRightOpen(p.right_open)
-      setTerminalOpen(p.terminal_open)
       setLeftWidth(p.left_width)
       setRightWidth(p.right_width)
-      setTerminalRatio(p.terminal_ratio)
-      setLegacyTerminalHeight(p.terminal_height)
     })
     return () => {
       window.clearTimeout(fallbackTimer)
@@ -154,13 +152,12 @@ export function App() {
     if (ready) revealWindow()
   }, [ready, revealWindow])
 
-  // Every conversation shown is a stop of the history (« Précédent » / « Suivant »).
+  // Every conversation shown is a stop of the history.
   useEffect(() => {
     conversationHistory.visit(currentSessionId)
   }, [currentSessionId])
 
-  // The Dock icon: the chosen one, or the one of the mode on screen. Once the
-  // preferences are loaded, so the default never flashes first.
+  // The Dock icon: the chosen one, or the one of the mode on screen.
   useEffect(() => {
     if (!ready) return
     const dark = appIcon === 'dark' || (appIcon === 'aligned' && resolvedTheme === 'dark')
@@ -194,13 +191,27 @@ export function App() {
     if (lastError) toast.error(lastError.message)
   }, [lastError])
 
-  // `/diff` (or any caller) sets app.rightView = 'changes': show the panel.
-  useEffect(() => {
-    if (rightView === 'changes' || rightView === 'reader') setRightOpen(true)
-  }, [rightView])
+  // Reveal the side panel automatically whenever an active view is selected.
+  const isActiveSideView =
+    rightView === 'changes' ||
+    rightView === 'reader' ||
+    rightView === 'terminal' ||
+    rightView === 'browser' ||
+    rightView === 'side-question' ||
+    rightView === 'subagent'
 
-  // Opening a file (from a summary or an edit) shows the reader, even when
-  // it already was the right view of a closed column.
+  useEffect(() => {
+    if (isActiveSideView) setRightOpen(true)
+  }, [isActiveSideView])
+
+  // Exit fullscreen when the side panel closes or returns to home/context.
+  useEffect(() => {
+    if (!rightOpen || !isActiveSideView) {
+      setRightExpanded(false)
+    }
+  }, [rightOpen, isActiveSideView])
+
+  // Opening a file (from a summary or an edit) shows the reader.
   useEffect(() => {
     if (openRequests > 0) {
       app.setRightView('reader')
@@ -208,11 +219,19 @@ export function App() {
     }
   }, [openRequests])
 
+  // Agent browser automation requests automatically reveal the Browser view.
+  useEffect(() => {
+    if (browserOpenRequests > 0) {
+      app.setRightView('browser')
+      setRightOpen(true)
+    }
+  }, [browserOpenRequests])
+
   const onLayoutChange = useCallback((l: ShellLayout) => {
     app.setPrefs({
       left_open: l.leftOpen,
       right_open: l.rightOpen,
-      terminal_open: l.terminalOpen,
+      terminal_open: false,
       left_width: Math.round(l.leftWidth),
       right_width: Math.round(l.rightWidth),
       terminal_ratio: l.terminalRatio,
@@ -237,23 +256,16 @@ export function App() {
     }
   }, [])
 
-  const toggleReader = useCallback(() => {
-    if (app.rightView === 'reader' && rightOpen) {
-      app.setRightView('context')
-    } else {
-      app.setRightView('reader')
-      setRightOpen(true)
-    }
-  }, [rightOpen])
+  const goSideHome = useCallback(() => {
+    setRightExpanded(false)
+    app.setRightView('home')
+  }, [])
 
-  const toggleChanges = useCallback(() => {
-    if (app.rightView === 'changes' && rightOpen) {
-      app.setRightView('context')
-    } else {
-      app.setRightView('changes')
-      setRightOpen(true)
-    }
-  }, [rightOpen])
+  const toggleSideExpand = useCallback(() => {
+    setRightExpanded((v) => !v)
+  }, [])
+
+  const canExpandSide = rightOpen && isActiveSideView
 
   return (
     <TooltipProvider>
@@ -271,28 +283,48 @@ export function App() {
             onLeftOpenChange={setLeftOpen}
             rightOpen={rightOpen}
             onRightOpenChange={setRightOpen}
-            terminalOpen={terminalOpen}
-            onTerminalOpenChange={setTerminalOpen}
+            rightExpanded={rightExpanded}
+            rightDivider={rightView !== 'context'}
             leftWidth={leftWidth}
             onLeftWidthChange={setLeftWidth}
             rightWidth={rightWidth}
             onRightWidthChange={setRightWidth}
-            terminalRatio={terminalRatio}
-            onTerminalRatioChange={setTerminalRatio}
-            legacyTerminalHeight={legacyTerminalHeight}
+            rightMaxWidth={LAYOUT_LIMITS.rightMax}
             onLayoutChange={onLayoutChange}
             topbar={(controls) => (
               <TopBar
-                {...controls}
+                leftPressed={controls.leftPressed}
+                onToggleLeft={controls.onToggleLeft}
                 systemButtons={systemButtons}
                 onBack={() => void conversationHistory.back()}
                 onForward={() => void conversationHistory.forward()}
                 canGoBack={canGoBack}
                 canGoForward={canGoForward}
-                changesPressed={rightView === 'changes' && rightOpen}
-                onToggleChanges={toggleChanges}
-                readerPressed={rightView === 'reader' && rightOpen}
-                onToggleReader={toggleReader}
+                contextPressed={controls.rightPressed && rightView === 'context'}
+                onToggleContext={() => {
+                  if (controls.rightPressed && app.rightView === 'context') {
+                    setRightExpanded(false)
+                    controls.onToggleRight?.()
+                  } else {
+                    app.setRightView('context')
+                    setRightExpanded(false)
+                    if (!controls.rightPressed) controls.onToggleRight?.()
+                  }
+                }}
+                sideExpanded={rightExpanded}
+                onToggleSideExpand={canExpandSide ? toggleSideExpand : undefined}
+                rightPressed={controls.rightPressed && rightView !== 'context'}
+                onToggleRight={() => {
+                  if (controls.rightPressed && app.rightView !== 'context') {
+                    setRightExpanded(false)
+                    controls.onToggleRight?.()
+                  } else {
+                    if (app.rightView === 'context') {
+                      app.setRightView(app.lastSidePanelView ?? 'home')
+                    }
+                    if (!controls.rightPressed) controls.onToggleRight?.()
+                  }
+                }}
                 search={<SearchDialog />}
                 title={<ConversationTitle conversation={current} />}
                 trailing={<PlusMenu />}
@@ -338,15 +370,24 @@ export function App() {
               </>
             }
             right={
-              rightView === 'changes' ? (
-                <ChangesPanel />
-              ) : rightView === 'reader' ? (
-                <ReaderPanel conversation={current} />
-              ) : (
+              rightView === 'context' ? (
                 <ContextPanel />
+              ) : rightView === 'changes' ? (
+                <ChangesPanel onHome={goSideHome} />
+              ) : rightView === 'reader' ? (
+                <ReaderPanel conversation={current} onHome={goSideHome} />
+              ) : rightView === 'terminal' ? (
+                <TerminalPanel onHide={() => setRightOpen(false)} onHome={goSideHome} />
+              ) : rightView === 'browser' ? (
+                <BrowserPanel onHome={goSideHome} />
+              ) : rightView === 'side-question' ? (
+                <SideQuestionPanel onHome={goSideHome} />
+              ) : rightView === 'subagent' ? (
+                <SubagentSidePanel onHome={goSideHome} />
+              ) : (
+                <SidePanelHome />
               )
             }
-            terminal={(hide) => <TerminalPanel onHide={hide} />}
           />
         </div>
       )}

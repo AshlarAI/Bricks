@@ -29,14 +29,12 @@ export const ADK_ACCESS_GROUPS: readonly AdkAccessGroup[] = [
 		items: [
 			{ view: 'session', get label() { return t('common.session') } },
 			{ view: 'tools', get label() { return t('common.tools') } },
-			{ view: 'mcp', get label() { return t('common.mcpServers') } },
-			{ view: 'config', get label() { return t('common.configuration') } }
+			{ view: 'mcp', get label() { return t('context.mcp') } }
 		]
 	},
 	{
 		get label() { return t('common.agents') },
 		items: [
-			{ view: 'agents', get label() { return t('common.agentProfiles') } },
 			{ view: 'jobs', get label() { return t('common.backgroundJobs') } }
 		]
 	},
@@ -45,8 +43,7 @@ export const ADK_ACCESS_GROUPS: readonly AdkAccessGroup[] = [
 		items: [
 			{ view: 'context', get label() { return t('common.context') } },
 			{ view: 'cost', get label() { return t('common.usage') } },
-			{ view: 'memory', get label() { return t('common.memory') } },
-			{ view: 'search', get label() { return t('common.codeSearch') } }
+			{ view: 'memory', get label() { return t('common.memory') } }
 		]
 	}
 ];

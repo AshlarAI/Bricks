@@ -24,7 +24,7 @@ vi.mock('@tauri-apps/api/core', () => {
 	}
 	return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) };
 });
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 
 // ─── IPC answers ─────────────────────────────────────────────────────────────
 
@@ -266,6 +266,7 @@ function appHost(action: SlashAction) {
 		resume: async () => null,
 		showChanges: () => {},
 		openSettings: () => {},
+		openSideQuestion: () => {},
 		attach: async () => null,
 		quit: async () => null
 	};

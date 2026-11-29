@@ -2,7 +2,7 @@
 // are saved when they change (a field leaves or Enter), then come its models: test, edit,
 // delete and the switch that offers each one in the model lists.
 import { Fragment, useEffect, useId, useState, type KeyboardEvent } from 'react'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/api/opener'
 import {
   EllipsisIcon,
   ExternalLinkIcon,

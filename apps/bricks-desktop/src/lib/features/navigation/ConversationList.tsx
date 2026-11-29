@@ -113,9 +113,9 @@ export function ConversationList({ projectId, sessions, label, limit, nested = f
   const pinnedSet = useMemo(() => new Set(pinnedIds ?? []), [pinnedIds])
 
   const sorted = useMemo(() => {
-    if (sessions) return sessions
+    if (sessions) return sessions.filter((s) => !s.side_question)
     return [...(projectSessions ?? [])]
-      .filter((s) => !pinnedSet.has(s.id))
+      .filter((s) => !s.side_question && !pinnedSet.has(s.id))
       .sort((a, b) => b.updated_at - a.updated_at)
   }, [sessions, projectSessions, pinnedSet])
 

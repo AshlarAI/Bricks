@@ -385,6 +385,13 @@ fn matrix() -> Vec<Case> {
             "/img photos/été.png",
             Pres(json!({"view": "attach", "kind": "image", "path": "photos/été.png"})),
         ),
+        // Side questions (/btw)
+        case("btw", "/btw", Pres(json!({"view": "btw", "question": ""}))),
+        case(
+            "btw",
+            "/btw quick question about this function",
+            Pres(json!({"view": "btw", "question": "quick question about this function"})),
+        ),
         // Help and quit
         case("help", "/help", Pres(json!({"view": "help"}))),
         case("?", "/?", Pres(json!({"view": "help"}))),

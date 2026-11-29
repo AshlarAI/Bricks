@@ -28,7 +28,7 @@ export const TOP_BAR = {
 /** Starting sizes used when the caller provides no saved preference. */
 export const LAYOUT_DEFAULTS = {
 	leftWidth: 320,
-	rightWidth: 280
+	rightWidth: 560
 } as const;
 
 /**
@@ -45,7 +45,8 @@ export const TERMINAL_RATIO = {
 export const LAYOUT_LIMITS = {
 	sideMin: 200,
 	sideMax: 480,
-	centerMin: 480,
+	rightMax: 960,
+	centerMin: 360,
 	terminalMin: 120,
 	conversationMin: 240
 } as const;

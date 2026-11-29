@@ -80,6 +80,16 @@ pub async fn session_fork(
     state.fork_session(&session_id).await
 }
 
+/// Forks the conversation into an isolated side-question thread.
+#[tauri::command]
+pub async fn session_fork_side_question(
+    state: State<'_, AppState>,
+    parent_id: String,
+    title: Option<String>,
+) -> IpcResult<SessionItem> {
+    state.fork_side_question(&parent_id, title).await
+}
+
 /// Closes the controller (cancelling a run) then deletes the stored
 /// session.
 #[tauri::command]

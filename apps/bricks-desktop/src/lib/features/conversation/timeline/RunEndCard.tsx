@@ -3,12 +3,13 @@
 // file opens its changes in the reader, or shows itself in the Finder. The time
 // worked is in the bar of its steps (WorkBlock.tsx).
 import { useState } from 'react'
-import { ChevronRightIcon, CircleAlertIcon, ExternalLinkIcon, EyeIcon, TriangleAlertIcon } from 'lucide-react'
+import { ChevronRightIcon, CircleAlertIcon, EyeIcon, TriangleAlertIcon } from 'lucide-react'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
 import FileIcon from '$lib/features/file-icons/FileIcon'
+import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import DiffStat from '$lib/layout/DiffStat'
 import { readerFileReveal } from '$lib/ipc/reader'
 import {
@@ -164,7 +165,7 @@ export function RunEndCard({ item, conversation }: RunEndCardProps) {
                       ) : (
                         <DiffStat additions={file.added} deletions={file.removed} className="shrink-0" />
                       )}
-                      <span className="ml-auto flex shrink-0 items-center gap-0.5">
+                      <span className="ml-auto flex shrink-0 items-center gap-1">
                         <Button
                           variant="ghost"
                           size="icon-xs"
@@ -174,15 +175,11 @@ export function RunEndCard({ item, conversation }: RunEndCardProps) {
                         >
                           <EyeIcon aria-hidden="true" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={t('conversation.showInTheFinder', { name: file.name })}
-                          title={t('conversation.showInTheFinder2')}
+                        <FileManagerButton
+                          compact
+                          targetName={file.name}
                           onClick={() => void reveal(file)}
-                        >
-                          <ExternalLinkIcon aria-hidden="true" />
-                        </Button>
+                        />
                       </span>
                     </li>
                   )

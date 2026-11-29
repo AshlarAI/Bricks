@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use tauri::State;
-use tauri_plugin_dialog::DialogExt;
+use tauri::dialog::DialogExt;
 
 /// Longest path accepted by `read_any_window`, matching the other path commands.
 const PATH_LIMIT: usize = 4096;

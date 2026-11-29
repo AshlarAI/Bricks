@@ -113,6 +113,7 @@ export function openedSession(overrides: Partial<OpenedSession> = {}): OpenedSes
 			open: true,
 			running: false,
 			parent_id: null,
+			side_question: false,
 		},
 		snapshot: snapshot(),
 		history: [],

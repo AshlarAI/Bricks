@@ -16,15 +16,17 @@ const CONTEXT_PANEL = 'lib/features/context/ContextPanel.tsx';
 const ENVIRONMENT = 'lib/features/context/ProjectEnvironment.tsx';
 const RUN_END = 'lib/features/conversation/timeline/RunEndCard.tsx';
 
-describe('top bar: the « Plus » menu comes after the panel toggles', () => {
-	it('renders the trailing slot after the « Affichage » group', () => {
+describe('top bar: the « Plus » menu sits to the left of Context and side panel toggles', () => {
+	it('renders trailing (PlusMenu), then Context, then right panel inside the « Affichage » group', () => {
 		const topbar = src(TOPBAR);
 		const group = topbar.indexOf(bound('aria-label', 'Affichage'));
-		const lastToggle = topbar.indexOf('{onToggleReader && (');
 		const trailing = topbar.indexOf('{trailing}');
+		const contextToggle = topbar.indexOf('{onToggleContext && (');
+		const rightToggle = topbar.indexOf('{onToggleRight && (');
 		expect(group).toBeGreaterThan(-1);
-		expect(lastToggle).toBeGreaterThan(group);
-		expect(trailing).toBeGreaterThan(lastToggle);
+		expect(trailing).toBeGreaterThan(group);
+		expect(contextToggle).toBeGreaterThan(trailing);
+		expect(rightToggle).toBeGreaterThan(contextToggle);
 	});
 
 	it('App passes PlusMenu as the trailing prop of the top bar', () => {

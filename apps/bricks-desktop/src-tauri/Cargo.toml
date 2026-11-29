@@ -10,13 +10,11 @@ name = "bricks_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri-build", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
+tauri = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri", features = ["unstable", "dialog", "opener", "single-instance", "window-state", "notification", "keep-awake", "updater"] }
+tauri-runtime-cef = { path = "/Users/maximebuffet/Documents/tauri/crates/tauri-runtime-cef", features = ["devtools", "unstable"] }
 bricks-config = { workspace = true }
 bricks-skills = { workspace = true }
 bricks-agent = { workspace = true }
@@ -45,5 +43,9 @@ tempfile = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSGeometry", "NSString"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+png = "0.18"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

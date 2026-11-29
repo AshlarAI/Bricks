@@ -4,7 +4,7 @@
 // never call the provider or recompute engine state themselves.
 
 import { currentLanguage, setLanguage, t } from '$lib/i18n/i18n'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { open as openDialog } from '@tauri-apps/api/dialog'
 import * as ipc from '$lib/ipc/client'
 import type {
   AppInfo,
@@ -27,6 +27,7 @@ import type {
 import { Conversation, type Draft, type TimelineItem, type UserItem } from './conversation'
 import { defaultDiagramSettings } from '$lib/features/diagrams/settings'
 import { ObservableStore, useStoreSelector, useStoreVersion } from './observable'
+import { browser } from './browser'
 import { reader } from './reader'
 
 /** How many conversations can be pinned (the same cap as the preferences file). */
@@ -39,7 +40,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   left_open: true,
   right_open: true,
   left_width: 320,
-  right_width: 280,
+  right_width: 560,
   terminal_open: false,
   terminal_height: 240,
   last_project_id: null,
@@ -54,6 +55,11 @@ export const DEFAULT_PREFERENCES: Preferences = {
   language: 'en',
   pinned_sessions: [],
   skipped_update_version: null,
+  browser: {
+    open_links_in: 'bricks_browser',
+    download_location: '',
+    keep_history: true,
+  },
 }
 
 /** An IPC refusal because a project's folder is missing. */
@@ -61,7 +67,15 @@ function isFolderMissing(e: unknown): boolean {
   return typeof e === 'object' && e !== null && 'code' in e && e.code === 'folder_missing'
 }
 
-export type RightView = 'context' | 'changes' | 'reader'
+export type RightView =
+  | 'home'
+  | 'context'
+  | 'changes'
+  | 'reader'
+  | 'terminal'
+  | 'browser'
+  | 'side-question'
+  | 'subagent'
 
 /**
  * How a conversation that has just opened takes the view: `always` (the user
@@ -101,8 +115,14 @@ class AppStore extends ObservableStore {
 
   currentProjectId: string | null = null
   currentSessionId: string | null = null
-  /** Right panel view requested from the top bar. */
-  rightView: RightView = 'context'
+  /** Active side panel view requested from the top bar or side panel home. */
+  rightView: RightView = 'home'
+  /** Last active view inside the side panel (excluding the standalone context view). */
+  lastSidePanelView: Exclude<RightView, 'context'> = 'home'
+  /** Active side-question session displayed in the side panel. */
+  activeSideQuestionId: string | null = null
+  /** Active sub-agent identifier displayed in the side panel. */
+  activeSubagentId: string | null = null
 
   /** Set while the folder of a project must be found again before an action goes on. */
   folderRequest: FolderRequest | null = null
@@ -158,7 +178,11 @@ class AppStore extends ObservableStore {
       return this.pinnedCache.list
     }
     const byId = new Map<string, SessionItem>()
-    for (const list of this.sessionsByProject.values()) for (const s of list) byId.set(s.id, s)
+    for (const list of this.sessionsByProject.values()) {
+      for (const s of list) {
+        if (!s.side_question) byId.set(s.id, s)
+      }
+    }
     const list = (this.prefs.pinned_sessions ?? []).flatMap((id) => byId.get(id) ?? [])
     this.pinnedCache = { version, list }
     return list
@@ -187,9 +211,97 @@ class AppStore extends ObservableStore {
   }
 
   setRightView(view: RightView) {
+    if (view !== 'context') {
+      this.lastSidePanelView = view
+    }
     if (this.rightView === view) return
     this.rightView = view
     this.emit()
+  }
+
+  /** Side-question forks belonging to the active conversation, newest first. */
+  sideQuestionsForCurrent(): SessionItem[] {
+    if (!this.currentProjectId || !this.currentSessionId) return EMPTY_SESSIONS
+    const list = this.sessionsByProject.get(this.currentProjectId) ?? EMPTY_SESSIONS
+    return list
+      .filter((s) => s.side_question && s.parent_id === this.currentSessionId)
+      .sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at))
+  }
+
+  /** Opens a side-question session in the side panel without changing the main conversation. */
+  async openSideQuestion(sessionId: string): Promise<void> {
+    await this.openSession(sessionId, { reveal: 'never' })
+    this.activeSideQuestionId = sessionId
+    this.rightView = 'side-question'
+    this.lastSidePanelView = 'side-question'
+    this.emit()
+  }
+
+  /** Forks the current conversation into a side question, opens it, and optionally submits a prompt. */
+  async createSideQuestion(initialPrompt?: string): Promise<string | null> {
+    if (!this.currentSessionId) return null
+    const trimmed = initialPrompt?.trim() ?? ''
+    const title = trimmed ? trimmed.replace(/\s+/g, ' ').slice(0, 80) : null
+    try {
+      const item = await ipc.sessionForkSideQuestion(this.currentSessionId, title)
+      const pid = item.project_id ?? this.currentProjectId
+      if (pid) this.upsertSession(pid, item)
+      await this.openSideQuestion(item.id)
+      if (trimmed) {
+        await this.command(item.id, {
+          type: 'submit',
+          prompt: { blocks: [{ kind: 'text', text: trimmed }] },
+        })
+      }
+      return item.id
+    } catch (e) {
+      this.fail(e)
+      return null
+    }
+  }
+
+  /** Deletes a side-question session and returns to side panel home if it was active. */
+  async deleteSideQuestion(sessionId: string): Promise<void> {
+    await this.deleteSession(sessionId)
+    if (this.activeSideQuestionId === sessionId) {
+      this.activeSideQuestionId = null
+      this.rightView = 'home'
+      this.lastSidePanelView = 'home'
+      this.emit()
+    }
+  }
+
+  /** Opens a sub-agent inside the side panel. */
+  openSubagentPanel(agentId: string): void {
+    this.activeSubagentId = agentId
+    this.rightView = 'subagent'
+    this.lastSidePanelView = 'subagent'
+    this.emit()
+  }
+
+  /** Opens the integrated browser inside the side panel, creating a tab if needed. */
+  async openSidePanelBrowser(url?: string): Promise<void> {
+    this.rightView = 'browser'
+    this.lastSidePanelView = 'browser'
+    this.emit()
+    const target = url?.trim()
+    if (target) {
+      await browser.createTab(target)
+    } else if (browser.state.tabs.length === 0) {
+      await browser.createTab('https://www.google.com')
+    }
+    this.emit()
+  }
+
+  private setCurrentSessionId(next: string | null) {
+    if (this.currentSessionId === next) return
+    this.currentSessionId = next
+    this.activeSideQuestionId = null
+    this.activeSubagentId = null
+    if (this.rightView === 'side-question' || this.rightView === 'subagent') {
+      this.rightView = 'home'
+      this.lastSidePanelView = 'home'
+    }
   }
 
   bumpComposerFocus() {
@@ -245,7 +357,14 @@ class AppStore extends ObservableStore {
         ipc.updateState().catch((): UpdateStatus => ({ phase: 'idle' })),
       ])
       this.info = info
-      this.prefs = prefs
+      this.prefs = {
+        ...DEFAULT_PREFERENCES,
+        ...prefs,
+        browser: {
+          ...DEFAULT_PREFERENCES.browser,
+          ...(prefs.browser ?? {}),
+        },
+      }
       this.updateStatus = updateStatus
       setLanguage(prefs.language)
       this.projects = projects
@@ -404,7 +523,7 @@ class AppStore extends ObservableStore {
       this.draftChoices.delete(projectId)
       if (this.currentProjectId === projectId) {
         this.currentProjectId = this.chatsProject?.id ?? null
-        this.currentSessionId = null
+        this.setCurrentSessionId(null)
       }
       this.emit()
       return true
@@ -487,7 +606,7 @@ class AppStore extends ObservableStore {
   async selectProject(projectId: string) {
     this.currentProjectId = projectId
     this.ensureDraft(projectId)
-    if (this.current && this.current.projectId !== projectId) this.currentSessionId = null
+    if (this.current && this.current.projectId !== projectId) this.setCurrentSessionId(null)
     this.setPrefs({ last_project_id: projectId })
     await this.refreshSessions(projectId)
   }
@@ -527,7 +646,7 @@ class AppStore extends ObservableStore {
       this.draftChoices.set(projectId, { model: leaving.model, reasoning: leaving.reasoning })
     }
     this.ensureDraft(projectId)
-    this.currentSessionId = null
+    this.setCurrentSessionId(null)
     this.setPrefs({ last_session_id: null })
     this.composerFocus += 1
     this.emit()
@@ -636,16 +755,17 @@ class AppStore extends ObservableStore {
   }
 
   /** Opens (or shows the already open) stored conversation. */
-  async openSession(sessionId: string): Promise<Conversation | null> {
+  async openSession(sessionId: string, options: { reveal?: Reveal } = {}): Promise<Conversation | null> {
+    const reveal = options.reveal ?? 'always'
     const existing = this.conversations.get(sessionId)
     if (existing) {
-      this.show(existing)
+      if (reveal === 'always') this.show(existing)
       return existing
     }
     const projectId = this.projectOf(sessionId) ?? this.currentProjectId
     if (!projectId) return null
-    if (this.requireFolder(projectId, () => this.openSession(sessionId))) return null
-    return this.open(projectId, sessionId)
+    if (this.requireFolder(projectId, () => this.openSession(sessionId, options))) return null
+    return this.open(projectId, sessionId, undefined, undefined, { reveal })
   }
 
   private async open(
@@ -714,7 +834,7 @@ class AppStore extends ObservableStore {
         this.collapsedProjects = nextCollapsed
       }
     }
-    this.currentSessionId = conv.sessionId
+    this.setCurrentSessionId(conv.sessionId)
     this.setPrefs({ last_project_id: conv.projectId, last_session_id: conv.sessionId })
   }
 
@@ -756,7 +876,7 @@ class AppStore extends ObservableStore {
       const nextConversations = new Map(this.conversations)
       nextConversations.delete(sessionId)
       this.conversations = nextConversations
-      if (this.currentSessionId === sessionId) this.currentSessionId = null
+      if (this.currentSessionId === sessionId) this.setCurrentSessionId(null)
       this.emit()
     } catch (e) {
       this.fail(e)
@@ -915,6 +1035,9 @@ class AppStore extends ObservableStore {
         this.updateStatus = e.state
         this.emit()
         break
+      case 'browser_state_changed':
+        browser.applyState(e.state)
+        break
     }
   }
 
@@ -962,7 +1085,14 @@ class AppStore extends ObservableStore {
       )
     }
     this.sessionsByProject = nextSessions
-    if (this.currentSessionId === sessionId) this.currentSessionId = null
+    if (this.currentSessionId === sessionId) this.setCurrentSessionId(null)
+    if (this.activeSideQuestionId === sessionId) {
+      this.activeSideQuestionId = null
+      if (this.rightView === 'side-question') {
+        this.rightView = 'home'
+        this.lastSidePanelView = 'home'
+      }
+    }
     this.emit()
   }
 

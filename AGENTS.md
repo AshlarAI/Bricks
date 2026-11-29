@@ -8,12 +8,17 @@
 
 - Run Rust tests with `cargo nextest` (for example `cargo nextest run --workspace`), not bare `cargo test`, unless running doc tests separately.
 - Keep changes tightly scoped to the request. Remove dead modules and unused code when refactoring rather than leaving legacy code behind.
+- There is no `bricks-cli` binary in the workspace (`apps/bricks-desktop` is the desktop application).
 - For substantial code or workflow changes, run a verification pass with a subagent before concluding.
 - Never run `git commit` or `git push` without explicit user approval.
 
 ## Frontend UI (`apps/bricks-desktop`)
 
+- `apps/bricks-desktop` runs on **CTauri v3 + CEF** by default (not Wry), using CTauri's built-in native modules (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `keep-awake`, `updater`) instead of external `tauri-plugin-*` or `@tauri-apps/plugin-*` packages.
 - Agents must use official React `shadcn/ui` components and consult the `shadcn` MCP server when adding or modifying desktop UI components.
+- For all development, debugging, and verification on `apps/bricks-desktop`, agents must use both of the following MCP servers in addition to `shadcn`:
+  - **`ctauri` MCP**: native CEF debug bridge (`ctauri_doctor`, `ctauri_list_sessions`, `ctauri_window_state`, `ctauri_screenshot`, `ctauri_dom_snapshot`, `ctauri_console_logs`, `ctauri_network_logs`, `ctauri_eval_js`, etc.).
+  - **`chrome-devtools` MCP**: Chrome DevTools Protocol inspection and debugging.
 - Use official `shadcn/ui` components (`$lib/components/ui/*`) and `lucide-react` icons strictly across the desktop UI, including buttons and animations. Do not introduce custom UI primitives when a `shadcn/ui` component exists.
 - Run `npm run check && npm run test:types && npm run test:unit` in `apps/bricks-desktop` to verify React, TypeScript, and unit tests.
 
@@ -51,7 +56,7 @@
 
 - Use CalVer `YYYY.M.D` (4-digit year, no leading zeroes so Cargo, npm, and Tauri SemVer checks pass, e.g. `2026.11.15`) for official release package versions and `YYYY.MM.DD-HHMM` for Nightly and On-Demand Release (ODR) tags.
 - Target desktop builds for Windows and macOS ARM64 only (`.dmg`, `.setup.exe`, and `.zip`).
-- Keep the in-app auto-updater (`tauri-plugin-updater`) pointed strictly at official GitHub Releases, never Nightly or ODR pre-releases.
+- Keep the in-app auto-updater (`tauri::updater`, built into CTauri) pointed strictly at official GitHub Releases, never Nightly or ODR pre-releases.
 - Preserve the open-source unsigned-binary transparency notice in release descriptions. Never commit secrets such as API keys into the repository or rule files.
 
 ## Bricks Internal Memory

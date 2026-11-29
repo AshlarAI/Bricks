@@ -19,7 +19,7 @@ use crate::services::{error, invalid, join_error, not_found};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::State;
-use tauri_plugin_opener::OpenerExt;
+use tauri::opener::OpenerExt;
 
 /// A window of a file read by the reader: the window of `project_file_read`,
 /// and the canonical absolute path of the file (every link followed). The

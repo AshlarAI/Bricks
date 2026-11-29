@@ -2,7 +2,7 @@
 // each, grouped by brand), then « Créer un fournisseur personnalisé » (the provider form).
 // A card opens its key form; « Ajouter » writes the provider with its current models.
 import { useId, useState, type FormEvent } from 'react'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/api/opener'
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
