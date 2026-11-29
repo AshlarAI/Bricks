@@ -281,15 +281,23 @@ fn extract_icon_data_url() -> Option<String> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_extracts_finder_png_data_url() {
-        let url = icon_data_url().expect("Finder icon data URL on macOS");
-        assert!(url.starts_with("data:image/png;base64,"), "got: {url}");
-        let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-            .expect("valid base64");
-        assert!(bytes.len() > 100, "PNG should be non-trivial");
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    fn icon_lookup_populates_cache() {
+        let first = icon_data_url();
+        assert_eq!(cached_icon_data_url(), Some(first.clone()));
+
+        #[cfg(target_os = "macos")]
+        {
+            let url = first.expect("Finder icon data URL on macOS");
+            assert!(url.starts_with("data:image/png;base64,"), "got: {url}");
+            let b64 = url.strip_prefix("data:image/png;base64,").unwrap();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                .expect("valid base64");
+            assert!(bytes.len() > 100, "PNG should be non-trivial");
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert!(first.is_none());
     }
 }

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 244 (2026/11/29)
+
+- Make the `file_manager_icon` unit test cross-platform so `use super::*` is always exercised on Linux and Windows under `-D warnings`.
+
 ### Commit 243 (2026/11/29)
 
 - Gate `tauri::Manager` import in `apps/bricks-desktop/src-tauri/src/commands/app.rs` to `#[cfg(target_os = "macos")]` (fixing Windows and Linux `-D warnings`) and update `Cargo.lock` to CTauri `c298703c` (enabling `rfd`'s `tokio` feature for Linux `zbus` builds).
