@@ -37,9 +37,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
-            libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file
+            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file
+
+      - name: Resolve CEF version
+        id: cef
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-linux-${{ steps.cef.outputs.version }}
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
@@ -104,6 +118,22 @@ jobs:
           npm run build
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve CEF version
+        id: cef
+        shell: bash
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${USERPROFILE:-$HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-windows-${{ steps.cef.outputs.version }}
 
       - name: Build the workspace
         run: cargo build --workspace --locked

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 242 (2026/11/29)
+
+- Update `.github/workflows/ci.yml` and `.github/workflows/release.yml` for CTauri v3 CEF builds (Ubuntu `libgtk-4-dev`, `CEF_PATH` caching, `cargo tauri` CLI caching/installation, and sandboxed Windows CEF portable `.zip` packaging), update `Cargo.lock` to CTauri `56dda78d` (fixing Windows `platform::windows` visibility), and bump workspace and desktop package versions to `2026.11.29`.
+
 ### Commit 241 (2026/11/29)
 
 - Replace local `/Users/.../tauri` paths in `apps/bricks-desktop/src-tauri/Cargo.toml` and `apps/bricks-desktop/package.json` with `https://github.com/AshlarAI/CTauri.git` (`ctauri` branch), a vendored `apps/bricks-desktop/vendor/tauri-apps-api.tgz` tarball, and `cargo tauri` scripts, and sync `Cargo.lock` and `package-lock.json`.
