@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 245 (2026/11/29)
+
+- Update `Cargo.lock` to CTauri `dc1d6c4b` so `cargo tauri build` accepts `bundle.cef.windowsSandbox` in `tauri.windows.conf.json`.
+
 ### Commit 244 (2026/11/29)
 
 - Make the `file_manager_icon` unit test cross-platform so `use super::*` is always exercised on Linux and Windows under `-D warnings`.
