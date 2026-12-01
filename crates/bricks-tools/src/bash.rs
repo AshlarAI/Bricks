@@ -28,16 +28,17 @@ use std::time::Duration;
 pub const STDERR_MARKER: &str = "--- stderr ---";
 
 /// The Bash tool. Built on a job registry ([`BashTool::with_jobs`], what
-/// [`crate::shell_with_jobs`] does), `background: true` starts jobs; without
-/// one ([`BashTool::default`]), foreground commands run and `background: true`
-/// is refused.
+/// [`crate::shell_with_jobs`] does), `background: true` starts jobs and
+/// `list`/`status`/`output`/`wait`/`stop` follow them; without one
+/// ([`BashTool::default`]), foreground commands run and job operations are
+/// refused.
 #[derive(Default, Clone)]
 pub struct BashTool {
     jobs: Option<Arc<crate::jobs::JobRegistry>>,
 }
 
 impl BashTool {
-    /// Bash on the session's job registry (the one `Job` reads).
+    /// Bash on the session's job registry.
     pub fn with_jobs(registry: Arc<crate::jobs::JobRegistry>) -> Self {
         Self {
             jobs: Some(registry),
@@ -55,21 +56,267 @@ impl BashTool {
 const NO_REGISTRY: &str = "this Bash has no job registry, so `background: true` cannot run \
     (nothing was started). Assemble the tools with shell_with_jobs(registry).";
 
+/// Why a job action cannot run here.
+#[cfg(unix)]
+const NO_REGISTRY_JOB: &str = "this Bash has no job registry, so background job actions \
+    cannot run. Assemble the tools with shell_with_jobs(registry).";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Run,
+    List,
+    Status,
+    Output,
+    Wait,
+    Stop,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::Run => "run",
+            Action::List => "list",
+            Action::Status => "status",
+            Action::Output => "output",
+            Action::Wait => "wait",
+            Action::Stop => "stop",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
-    command: String,
-    /// Milliseconds (foreground deadline, or readiness wait when
-    /// `background: true` and `ready_pattern` is set).
+struct RawInput {
+    action: Option<Action>,
+    command: Option<String>,
+    /// Milliseconds (`run`: foreground deadline or readiness wait; `wait`: max wait).
     timeout: Option<u64>,
-    #[serde(default)]
-    background: bool,
+    background: Option<bool>,
     /// Text given to the command's stdin (default: empty stdin).
-    #[cfg_attr(not(unix), allow(dead_code))]
     input: Option<String>,
     /// Background only: a regex on the task's output lines that means
     /// "ready" (e.g. a server's "listening on").
     ready_pattern: Option<String>,
+    job_id: Option<String>,
+    stream: Option<crate::jobs::JobStream>,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    tail: Option<bool>,
+}
+
+struct RunInput {
+    command: String,
+    timeout: Option<u64>,
+    background: bool,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    input: Option<String>,
+    ready_pattern: Option<String>,
+}
+
+enum Input {
+    Run(RunInput),
+    Job(crate::jobs::JobRequest),
+}
+
+impl<'de> Deserialize<'de> for Input {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        RawInput::deserialize(deserializer)?
+            .into_input()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn reject_fields(action: Action, disallowed: &[(&str, bool)]) -> std::result::Result<(), String> {
+    let bad: Vec<&str> = disallowed
+        .iter()
+        .filter_map(|(name, present)| present.then_some(*name))
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let list = bad
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let verb = if bad.len() == 1 { "is" } else { "are" };
+    Err(format!(
+        "{list} {verb} not allowed with `action: \"{}\"`.",
+        action.name()
+    ))
+}
+
+fn require_job_id(action: Action, job_id: Option<String>) -> std::result::Result<String, String> {
+    match job_id {
+        Some(id) if !id.trim().is_empty() => Ok(id.trim().to_string()),
+        _ => Err(format!(
+            "`{}` needs a non-empty `job_id`. Use `Bash` with `action: \"list\"` to see your jobs.",
+            action.name()
+        )),
+    }
+}
+
+fn check_timeout(timeout: Option<u64>) -> std::result::Result<(), String> {
+    if let Some(t) = timeout
+        && !(1..=crate::jobs::MAX_JOB_WAIT_MS).contains(&t)
+    {
+        return Err(format!(
+            "`timeout` must be between 1 and {} (got {t}).",
+            crate::jobs::MAX_JOB_WAIT_MS
+        ));
+    }
+    Ok(())
+}
+
+impl RawInput {
+    fn into_input(self) -> std::result::Result<Input, String> {
+        if self.action.is_none() && self.command.is_none() {
+            return Err(
+                "missing `command` (for `run`) or `action` (`list`, `status`, `output`, `wait`, `stop`)."
+                    .into(),
+            );
+        }
+        let action = self.action.unwrap_or(Action::Run);
+        match action {
+            Action::Run => {
+                reject_fields(
+                    action,
+                    &[
+                        ("job_id", self.job_id.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                let Some(command) = self.command else {
+                    return Err("`run` requires `command`.".into());
+                };
+                check_timeout(self.timeout)?;
+                Ok(Input::Run(RunInput {
+                    command,
+                    timeout: self.timeout,
+                    background: self.background.unwrap_or(false),
+                    input: self.input,
+                    ready_pattern: self.ready_pattern,
+                }))
+            }
+            Action::List => {
+                reject_fields(
+                    action,
+                    &[
+                        ("command", self.command.is_some()),
+                        ("timeout", self.timeout.is_some()),
+                        ("background", self.background.is_some()),
+                        ("input", self.input.is_some()),
+                        ("ready_pattern", self.ready_pattern.is_some()),
+                        ("job_id", self.job_id.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                Ok(Input::Job(crate::jobs::JobRequest::List))
+            }
+            Action::Status => {
+                reject_fields(
+                    action,
+                    &[
+                        ("command", self.command.is_some()),
+                        ("timeout", self.timeout.is_some()),
+                        ("background", self.background.is_some()),
+                        ("input", self.input.is_some()),
+                        ("ready_pattern", self.ready_pattern.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(Input::Job(crate::jobs::JobRequest::Status { job_id }))
+            }
+            Action::Output => {
+                reject_fields(
+                    action,
+                    &[
+                        ("command", self.command.is_some()),
+                        ("timeout", self.timeout.is_some()),
+                        ("background", self.background.is_some()),
+                        ("input", self.input.is_some()),
+                        ("ready_pattern", self.ready_pattern.is_some()),
+                    ],
+                )?;
+                if let Some(l) = self.limit
+                    && !(1..=crate::jobs::MAX_LIMIT).contains(&l)
+                {
+                    return Err(format!(
+                        "`limit` must be between 1 and {} (got {l}).",
+                        crate::jobs::MAX_LIMIT
+                    ));
+                }
+                let tail = self.tail.unwrap_or(false);
+                if tail && self.offset.is_some() {
+                    return Err(
+                        "`tail` returns the last `limit` lines: give `tail` or `offset`, not both."
+                            .into(),
+                    );
+                }
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(Input::Job(crate::jobs::JobRequest::Output {
+                    job_id,
+                    stream: self.stream.unwrap_or_default(),
+                    offset: self.offset,
+                    limit: self.limit,
+                    tail,
+                }))
+            }
+            Action::Wait => {
+                reject_fields(
+                    action,
+                    &[
+                        ("command", self.command.is_some()),
+                        ("background", self.background.is_some()),
+                        ("input", self.input.is_some()),
+                        ("ready_pattern", self.ready_pattern.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                check_timeout(self.timeout)?;
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(Input::Job(crate::jobs::JobRequest::Wait {
+                    job_id,
+                    timeout: self.timeout,
+                }))
+            }
+            Action::Stop => {
+                reject_fields(
+                    action,
+                    &[
+                        ("command", self.command.is_some()),
+                        ("timeout", self.timeout.is_some()),
+                        ("background", self.background.is_some()),
+                        ("input", self.input.is_some()),
+                        ("ready_pattern", self.ready_pattern.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(Input::Job(crate::jobs::JobRequest::Stop { job_id }))
+            }
+        }
+    }
 }
 
 pub(crate) fn shell_config(ctx: &ToolContext) -> ShellConfig {
@@ -104,6 +351,13 @@ fn invoked_names(command: &str) -> Vec<String> {
 
 fn classify_bash_permission(input: &Value, session_id: Option<&str>) -> PermissionLevel {
     use crate::tool_primitives::bash_safety::{BashRiskLevel, analyze_command};
+
+    match input.get("action").and_then(|v| v.as_str()) {
+        Some("list" | "status" | "output" | "wait") => return PermissionLevel::ReadOnly,
+        Some("stop") => return PermissionLevel::Execute,
+        Some("run") | None => {}
+        Some(_) => return PermissionLevel::Execute,
+    }
 
     let Some(command) = input.get("command").and_then(|v| v.as_str()) else {
         return PermissionLevel::Execute;
@@ -146,14 +400,19 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Run a bash command in this session. Each call is its own process, so calls run side by \
-         side; working directory, exported variables, PATH, functions and aliases persist between \
-         calls (plain shell variables do not). stdin is empty unless `input` is given. `timeout` \
-         (ms, default 120000, max 600000) ends a foreground command and returns partial output. For \
-         servers, watchers and long-running processes, use `background: true` (optionally \
-         `ready_pattern`, with `timeout` as ready wait in ms, default 10000) instead of `&`. \
-         Follow background jobs with Job (list, status, output, wait, stop); use Job `wait` \
-         instead of `sleep` polling."
+        "Execute a bash command or manage background jobs in this session. \
+         `run` (default, requires `command`): run a command in its own process with persistent \
+         working directory, exported variables, PATH, functions and aliases, optional `input` on \
+         stdin, `timeout` (ms, default 120000, max 600000), or `background: true` (optionally \
+         with `ready_pattern` and `timeout` in ms, default 10000) to return a `job_id`. \
+         `list`: list your background jobs. \
+         `status`: show one job (`job_id`) and its raw log paths (running is not ready, and ready \
+         is not proof that a service works). \
+         `output`: read `stdout` or `stderr` lines of `job_id` from `offset` (0-based, up to \
+         `limit` 1..=2000, default 200) or the last `limit` lines with `tail`. \
+         `wait`: wait for `job_id` to end up to `timeout` (ms, default 60000, max 600000; a timeout \
+         stops nothing); use wait instead of sleep polling. \
+         `stop`: terminate `job_id` (TERM then KILL, idempotent)."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -192,17 +451,48 @@ impl Tool for BashTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "The bash command to execute" },
-                "timeout": { "type": "integer", "description": "Timeout in milliseconds (default 120000, max 600000). With background: true and ready_pattern, milliseconds to wait for readiness (default 10000)" },
-                "background": { "type": "boolean", "description": "Start as a background job and return its job_id" },
-                "input": { "type": "string", "description": "Text to give the command on stdin (default: empty stdin)" },
-                "ready_pattern": { "type": "string", "description": "Background only: regex on output lines meaning the task is ready" }
+                "action": {
+                    "type": "string",
+                    "enum": ["run", "list", "status", "output", "wait", "stop"],
+                    "default": "run",
+                    "description": "Action to perform (default: run)"
+                },
+                "command": { "type": "string", "description": "For run: the bash command to execute (required for run)" },
+                "timeout": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::jobs::MAX_JOB_WAIT_MS,
+                    "description": "Timeout in milliseconds (run: default 120000, max 600000; run with background and ready_pattern: default 10000; wait: default 60000, max 600000)"
+                },
+                "background": { "type": "boolean", "description": "For run: start as a background job and return its job_id" },
+                "input": { "type": "string", "description": "For run: text to give the command on stdin (default: empty stdin)" },
+                "ready_pattern": { "type": "string", "description": "For run with background: regex on output lines meaning the task is ready" },
+                "job_id": { "type": "string", "minLength": 1, "description": "Job id returned by a background run (for status, output, wait, stop)" },
+                "stream": { "type": "string", "enum": ["stdout", "stderr"], "default": "stdout", "description": "For output: stream to read" },
+                "offset": { "type": "integer", "minimum": 0, "description": "For output: 0-based line offset (incompatible with tail)" },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": crate::jobs::MAX_LIMIT,
+                    "default": crate::jobs::DEFAULT_LIMIT,
+                    "description": "For output: lines to return"
+                },
+                "tail": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "For output: return the last limit lines (incompatible with offset)"
+                }
             },
-            "required": ["command"]
+            "additionalProperties": false
         })
     }
 
     async fn permission_details(&self, input: &Value, ctx: &ToolContext) -> Option<String> {
+        if let Some(action) = input.get("action").and_then(|v| v.as_str())
+            && action != "run"
+        {
+            return None;
+        }
         let command = input.get("command")?.as_str()?;
         #[cfg(unix)]
         {
@@ -230,9 +520,38 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: Input = match crate::tool_feedback::parse_input(self, &input) {
+        let parsed: Input = match crate::tool_feedback::parse_input(self, &input) {
             Ok(i) => i,
             Err(e) => return e,
+        };
+        let input = match parsed {
+            Input::Run(run) => run,
+            Input::Job(req) => {
+                #[cfg(feature = "vms")]
+                if ctx
+                    .extensions
+                    .get::<std::sync::Arc<dyn bricks_vms::Sandbox>>()
+                    .is_some()
+                {
+                    return ToolResult::error(
+                        "background job actions are not available in a sandbox.",
+                    );
+                }
+                #[cfg(unix)]
+                {
+                    let Some(registry) = &self.jobs else {
+                        return ToolResult::error(NO_REGISTRY_JOB);
+                    };
+                    return crate::jobs::job_action(registry, req, ctx).await;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = req;
+                    return ToolResult::error(
+                        "The Bash tool needs a Unix shell; on this platform use the PowerShell tool.",
+                    );
+                }
+            }
         };
         let config = shell_config(ctx);
         let timeout = input
@@ -306,7 +625,7 @@ impl Tool for BashTool {
 /// A foreground command: runs until completion or `timeout`.
 #[cfg(unix)]
 async fn run_foreground(
-    input: &Input,
+    input: &RunInput,
     ctx: &ToolContext,
     config: &ShellConfig,
     timeout: Duration,
@@ -444,7 +763,7 @@ const START_TAIL_LINES: usize = 50;
 
 #[cfg(unix)]
 async fn start_background(
-    input: &Input,
+    input: &RunInput,
     ctx: &ToolContext,
     config: &ShellConfig,
     (registry, owner): (Arc<crate::jobs::JobRegistry>, crate::jobs::JobOwner),
@@ -534,7 +853,7 @@ async fn start_background(
         )),
     }
     lines.push(format!(
-        "Follow it with Job (job_id \"{job_id}\"): status, output, wait, stop."
+        "Follow it with Bash (job_id \"{job_id}\"): action \"status\", \"output\", \"wait\", or \"stop\"."
     ));
     // What it wrote, when that tells why it ended or is not ready yet.
     if status != ToolStatus::Running || matches!(st.readiness, Readiness::Waiting) {

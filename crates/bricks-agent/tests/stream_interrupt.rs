@@ -170,6 +170,7 @@ impl Provider for Interrupted {
                     let _ = tx
                         .send(StreamEvent::Error {
                             message: "overloaded".into(),
+                            kind: StreamErrorKind::Overloaded,
                         })
                         .await;
                 }

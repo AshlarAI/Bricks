@@ -15,6 +15,14 @@ pub enum AgentEvent {
     // Streaming content
     TextDelta(String),
     ThinkingDelta(String),
+    /// A streaming response was interrupted mid-stream before any tool ran and
+    /// is being retried from the start.
+    StreamRetry {
+        attempt: u32,
+        max: u32,
+        reason: String,
+        delay_ms: u64,
+    },
 
     // Tool lifecycle
     ToolStart {

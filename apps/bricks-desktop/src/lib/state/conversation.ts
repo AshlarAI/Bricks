@@ -36,7 +36,7 @@ import type {
   WrittenFile,
 } from '$lib/ipc/engine'
 import { TERMINAL_AGENT_STATES } from '$lib/ipc/engine'
-import { commandKey, fileKey, isShellTool, operationKey } from '$lib/features/conversation/operations'
+import { commandKey, fileKey, isShellCommand, operationKey } from '$lib/features/conversation/operations'
 import { responseByAnchor, responseGroups, type ResponseGroup } from '$lib/features/conversation/responses'
 import { ObservableStore } from './observable'
 
@@ -325,6 +325,63 @@ function closeAgentLog(agent: AgentInfo, result: AgentResult, at: number) {
     agent.log.push({ event: { type: 'text_delta', text: result.summary }, at, execution })
   }
   agent.log.push({ event: agentRunFinished(result), at, execution })
+}
+
+/** Concatenates a sub-agent delta onto the last log entry of the same type and execution. */
+function appendAgentDelta(
+  agent: AgentInfo,
+  type: 'text_delta' | 'thinking_delta',
+  text: string,
+  at: number,
+): AgentStep[] {
+  const last = agent.log.at(-1)
+  if (
+    last &&
+    last.execution === agent.execution &&
+    last.event.type === type &&
+    (last.event.type === 'text_delta' || last.event.type === 'thinking_delta')
+  ) {
+    const next = [...agent.log]
+    next[next.length - 1] = {
+      ...last,
+      event: { type, text: last.event.text + text },
+      at,
+    }
+    return next
+  }
+  return [...agent.log, { event: { type, text }, at, execution: agent.execution }]
+}
+
+/** Truncates interrupted text/thinking deltas since the last tool or run boundary and appends a retry step. */
+function retryAgentLog(
+  agent: AgentInfo,
+  env: Extract<Envelope, { type: 'agent_stream_retry' }>,
+): AgentStep[] {
+  let cut = agent.log.length
+  while (cut > 0) {
+    const prev = agent.log[cut - 1]
+    if (
+      prev.execution !== agent.execution ||
+      (prev.event.type !== 'text_delta' && prev.event.type !== 'thinking_delta')
+    ) {
+      break
+    }
+    cut -= 1
+  }
+  return [
+    ...agent.log.slice(0, cut),
+    {
+      event: {
+        type: 'stream_retry',
+        attempt: env.attempt,
+        max: env.max,
+        reason: env.reason,
+        delay_ms: env.delay_ms,
+      },
+      at: env.at,
+      execution: agent.execution,
+    },
+  ]
 }
 
 export interface DraftAttachment {
@@ -1087,6 +1144,7 @@ export class Conversation extends ObservableStore {
       switch (env.type) {
         case 'text_delta':
         case 'thinking_delta':
+        case 'stream_retry':
         case 'tool_started':
         case 'tool_progress':
         case 'tool_finished':
@@ -1147,6 +1205,19 @@ export class Conversation extends ObservableStore {
         a.thinkingStartedAt ??= Date.now()
         a.thinking += env.text
         this.replaceLastItem(a)
+        itemsMutated = true
+        break
+      }
+      case 'stream_retry': {
+        for (let i = this.items.length - 1; i >= 0; i -= 1) {
+          const item = this.items[i]
+          if (item.kind === 'tool' || item.kind === 'user' || item.kind === 'run_end') break
+          if (runId !== undefined && item.runId !== runId) break
+          if (item.kind === 'assistant') {
+            this.items.splice(i, 1)
+          }
+        }
+        this.notice('info', t('app.streamRetry', { attempt: env.attempt, max: env.max }), runId)
         itemsMutated = true
         break
       }
@@ -1370,7 +1441,7 @@ export class Conversation extends ObservableStore {
           if (item.kind !== 'tool' || item.status !== 'running' || item.runId !== id) continue
           // A shell call that never reported an end is a command of unknown outcome.
           const live = this.liveRun(id)
-          if (live && isShellTool(item.name)) {
+          if (live && isShellCommand(item.name, item.input)) {
             this.putCommand(live, {
               key: commandKey(live.runId, null, item.toolCallId),
               rootRunId: live.runId,
@@ -1436,12 +1507,32 @@ export class Conversation extends ObservableStore {
         }
         break
       }
-      case 'agent_text': {
+      case 'agent_text_delta': {
         const a = this.agents.get(env.agent_id)
         if (a) {
           this.agents.set(a.id, {
             ...a,
-            log: [...a.log, { event: { type: 'text_delta', text: env.text }, at: env.at, execution: a.execution }],
+            log: appendAgentDelta(a, 'text_delta', env.text, env.at),
+          })
+        }
+        break
+      }
+      case 'agent_thinking_delta': {
+        const a = this.agents.get(env.agent_id)
+        if (a) {
+          this.agents.set(a.id, {
+            ...a,
+            log: appendAgentDelta(a, 'thinking_delta', env.text, env.at),
+          })
+        }
+        break
+      }
+      case 'agent_stream_retry': {
+        const a = this.agents.get(env.agent_id)
+        if (a) {
+          this.agents.set(a.id, {
+            ...a,
+            log: retryAgentLog(a, env),
           })
         }
         break
@@ -1792,10 +1883,12 @@ export class Conversation extends ObservableStore {
    * ran and is not a command. A running one stays `running` until its job ends.
    */
   private recordCommand(env: Extract<Envelope, { type: 'tool_finished' }>) {
-    if (!isShellTool(env.name) || env.executed === false) return
+    if (env.executed === false) return
+    const toolInput = this.findTool(env.tool_call_id, env.name)?.input
+    if (!isShellCommand(env.name, toolInput)) return
     const run = this.liveRun(env.run_id)
     if (!run) return
-    const command = commandText(this.findTool(env.tool_call_id, env.name)?.input)
+    const command = commandText(toolInput)
     this.putCommand(run, {
       key: commandKey(run.runId, null, env.tool_call_id),
       rootRunId: run.runId,
@@ -1816,7 +1909,7 @@ export class Conversation extends ObservableStore {
     agent: AgentInfo,
     input: unknown,
   ) {
-    if (!isShellTool(env.name) || env.executed === false) return
+    if (!isShellCommand(env.name, input) || env.executed === false) return
     const rootRunId = agent.spawn.root_run_id
     const run = this.liveRun(rootRunId)
     if (!run) return

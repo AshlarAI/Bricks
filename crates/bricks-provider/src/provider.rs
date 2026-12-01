@@ -21,7 +21,7 @@ use crate::reasoning;
 use crate::registry::ResolvedModel;
 use crate::{CompletionRequest, CompletionStream, Provider};
 use async_trait::async_trait;
-use bricks_types::{BricksError, Modality, Result, StreamEvent, Usage};
+use bricks_types::{BricksError, Modality, Result, StreamErrorKind, StreamEvent, Usage};
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use std::sync::Arc;
@@ -618,31 +618,65 @@ impl Provider for ConfiguredProvider {
         let protocol = m.protocol;
 
         if !stream {
-            let json: serde_json::Value = response.json().await.map_err(|e| {
-                BricksError::Provider(format!(
-                    "response is not valid JSON: {}",
-                    this.redact(&e.without_url().to_string())
-                ))
-            })?;
-            let events = match protocol {
-                crate::config::Protocol::ChatCompletions => {
-                    protocol::chat_completions::response_to_events(&json)?
-                }
-                crate::config::Protocol::Responses => {
-                    protocol::responses::response_to_events(&json)?
-                }
-                crate::config::Protocol::AnthropicMessages => {
-                    protocol::anthropic_messages::response_to_events(&json)?
-                }
-            };
             tokio::spawn(async move {
-                for ev in events {
-                    if tx.send(relay.map(ev)).await.is_err() {
-                        return;
+                let json: serde_json::Value = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    res = response.json() => match res {
+                        Ok(j) => j,
+                        Err(e) => {
+                            let kind = if e.is_decode() {
+                                StreamErrorKind::Protocol
+                            } else {
+                                StreamErrorKind::Network
+                            };
+                            let message = format!(
+                                "response is not valid JSON: {}",
+                                this.redact(&e.without_url().to_string())
+                            );
+                            let _ = tx.send(StreamEvent::Error { message, kind }).await;
+                            return;
+                        }
+                    },
+                };
+                let events = match protocol {
+                    crate::config::Protocol::ChatCompletions => {
+                        protocol::chat_completions::response_to_events(&json)
+                    }
+                    crate::config::Protocol::Responses => {
+                        protocol::responses::response_to_events(&json)
+                    }
+                    crate::config::Protocol::AnthropicMessages => {
+                        protocol::anthropic_messages::response_to_events(&json)
+                    }
+                };
+                match events {
+                    Ok(events) => {
+                        for ev in events {
+                            if tx.send(relay.map(ev)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let (kind, message) = match e {
+                            BricksError::StreamInterrupted { kind, message } => (kind, message),
+                            other => {
+                                let msg = other.to_string();
+                                let kind = protocol::classify_stream_error(
+                                    None,
+                                    None,
+                                    &msg,
+                                    StreamErrorKind::Other,
+                                );
+                                (kind, msg)
+                            }
+                        };
+                        let _ = tx.send(StreamEvent::Error { message, kind }).await;
                     }
                 }
             });
-            return Ok(CompletionStream::new(rx));
+            return Ok(CompletionStream::non_streaming(rx));
         }
 
         tokio::spawn(async move {
@@ -653,7 +687,15 @@ impl Provider for ConfiguredProvider {
                 crate::config::Protocol::AnthropicMessages => Decoder::Anthropic,
             };
             let mut bytes = response.bytes_stream();
-            'read: while let Some(chunk) = bytes.next().await {
+            'read: loop {
+                let chunk = tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    chunk = bytes.next() => match chunk {
+                        Some(chunk) => chunk,
+                        None => break 'read,
+                    },
+                };
                 match chunk {
                     Ok(b) => {
                         // An event over the decoder's bound ends the response
@@ -662,7 +704,12 @@ impl Provider for ConfiguredProvider {
                             Ok(events) => events,
                             Err(overflow) => {
                                 let message = overflow.to_string();
-                                let _ = tx.send(StreamEvent::Error { message }).await;
+                                let _ = tx
+                                    .send(StreamEvent::Error {
+                                        message,
+                                        kind: StreamErrorKind::Protocol,
+                                    })
+                                    .await;
                                 return;
                             }
                         };
@@ -680,7 +727,12 @@ impl Provider for ConfiguredProvider {
                     }
                     Err(e) => {
                         let message = this.redact(&e.without_url().to_string());
-                        let _ = tx.send(StreamEvent::Error { message }).await;
+                        let _ = tx
+                            .send(StreamEvent::Error {
+                                message,
+                                kind: StreamErrorKind::Network,
+                            })
+                            .await;
                         return;
                     }
                 }

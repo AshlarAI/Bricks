@@ -112,7 +112,7 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// The job registry this tool records or reads jobs in (`Bash`, `Job`).
+    /// The job registry this tool records or reads jobs in (`Bash`).
     fn job_registry(&self) -> Option<Arc<jobs::JobRegistry>> {
         None
     }
@@ -539,9 +539,9 @@ mod tool_image_tests {
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
 /// All built-in tools: the standard coding tools plus `TodoWrite`. On Unix,
-/// `Bash` and `Job` are on a registry of their own (an agent built with a
-/// session's registry puts them on it). Worktree isolation is managed by the
-/// sub-agent runtime, independently of `all()`.
+/// `Bash` is on a registry of its own (an agent built with a session's
+/// registry puts it on it). Worktree isolation is managed by the sub-agent
+/// runtime, independently of `all()`.
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools = coding();
     tools.extend(planning());
@@ -549,8 +549,8 @@ pub fn all() -> Vec<Box<dyn Tool>> {
 }
 
 /// All coding-oriented tools (filesystem + shell with jobs + web). On Unix,
-/// `Bash` and `Job` are on a registry of their own (an agent built with a
-/// session's registry puts them on it).
+/// `Bash` is on a registry of its own (an agent built with a session's
+/// registry puts it on it).
 pub fn coding() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
@@ -589,15 +589,12 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     }
 }
 
-/// Native shell tools on one job registry: `Bash` and `Job` on Unix,
+/// Native shell tools on one job registry: `Bash` on Unix,
 /// `PowerShell` on non-Unix. What a session uses.
 pub fn shell_with_jobs(registry: Arc<jobs::JobRegistry>) -> Vec<Box<dyn Tool>> {
     #[cfg(unix)]
     {
-        vec![
-            Box::new(bash::BashTool::with_jobs(Arc::clone(&registry))),
-            Box::new(jobs::JobTool::new(registry)),
-        ]
+        vec![Box::new(bash::BashTool::with_jobs(registry))]
     }
     #[cfg(not(unix))]
     {
@@ -616,20 +613,16 @@ pub fn powershell_available() -> bool {
     *AVAILABLE.get_or_init(|| cfg!(windows) || which::which("pwsh").is_ok())
 }
 
-/// `tools` with every tool that works with jobs put on `registry`, and Job
-/// added when Bash is there without it: one registry for the agent.
+/// `tools` with every tool that works with jobs put on `registry`: one
+/// registry for the agent.
 pub fn on_job_registry(
     tools: Vec<Box<dyn Tool>>,
     registry: &Arc<jobs::JobRegistry>,
 ) -> Vec<Box<dyn Tool>> {
-    let mut out: Vec<Box<dyn Tool>> = tools
+    tools
         .into_iter()
         .map(|t| t.on_job_registry(registry).unwrap_or(t))
-        .collect();
-    if out.iter().any(|t| t.name() == "Bash") && !out.iter().any(|t| t.name() == "Job") {
-        out.push(Box::new(jobs::JobTool::new(Arc::clone(registry))));
-    }
-    out
+        .collect()
 }
 
 /// Web tools: WebFetch, WebSearch (providers, including Exa, are configured
@@ -715,7 +708,7 @@ mod unknown_parameter_policy {
 
     /// The built-in tools with no required parameter, in `all()` order.
     #[cfg(unix)]
-    const UNPROBED: &[&str] = &["CodeStats", "Job", "WebFetch"];
+    const UNPROBED: &[&str] = &["CodeStats", "Bash", "WebFetch"];
     #[cfg(not(unix))]
     const UNPROBED: &[&str] = &["CodeStats", "WebFetch"];
 
@@ -725,7 +718,7 @@ mod unknown_parameter_policy {
     /// makes running this against the real registry safe: every tool covered
     /// here has at least one required parameter, so the call can never
     /// deserialize into a runnable request and no tool body executes — not
-    /// `Bash`, not `Write`, not `Job`. The assertion is only about which
+    /// `Write`, not `Edit`. The assertion is only about which
     /// *error* comes back.
     ///
     /// Before `deny_unknown_fields`, the unknown key was discarded during
@@ -773,7 +766,7 @@ mod unknown_parameter_policy {
         }
 
         // Every built-in tool is probed but the ones with no required
-        // parameter, named here (Job is probed by tests/jobs_surface.rs).
+        // parameter, named here (Bash is probed by `bash_rejects_an_unknown_parameter`).
         let unprobed: Vec<String> = all()
             .iter()
             .filter(|t| required_params(t.as_ref()).is_empty())
@@ -795,6 +788,27 @@ mod unknown_parameter_policy {
             covered,
             failures.join("\n  ")
         );
+    }
+
+    #[tokio::test]
+    async fn bash_rejects_an_unknown_parameter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx_in(tmp.path());
+        let bash = bash::BashTool::default();
+
+        for payload in [
+            serde_json::json!({ UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "command": "true", UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "action": "list", UNKNOWN_KEY: "x" }),
+        ] {
+            let res = bash.execute(payload.clone(), &ctx).await;
+            assert!(res.is_error, "{payload}: accepted unknown parameter");
+            assert!(
+                res.content.contains(REJECTION) && res.content.contains(UNKNOWN_KEY),
+                "{payload}: {}",
+                res.content
+            );
+        }
     }
 
     /// F-10's exact scenario: the model reads a file with `file_path`, then

@@ -249,8 +249,16 @@ export function summarizeInput(name: string, input: unknown): string {
   if (input === undefined || input === null) return ''
   if (typeof input === 'string') return truncate(oneLine(input), 160)
   if (!isRecord(input)) return truncate(oneLine(safeJson(input)), 160)
-  if (SHELL_TOOLS.has(name) && typeof input.command === 'string') {
-    return truncate(oneLine(input.command), 160)
+  if (SHELL_TOOLS.has(name)) {
+    if (typeof input.command === 'string') {
+      return truncate(oneLine(input.command), 160)
+    }
+    const action = typeof input.action === 'string' ? input.action : null
+    if (action === 'list') return 'list'
+    if (action === 'status' || action === 'output' || action === 'wait' || action === 'stop') {
+      const jobId = firstString(input, ['job_id'])
+      return truncate(jobId ? `${action} ${jobId}` : action, 160)
+    }
   }
   if (PATH_TOOLS.has(name)) {
     const path = firstString(input, ['file_path', 'path', 'notebook_path'])

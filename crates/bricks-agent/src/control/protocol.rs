@@ -209,6 +209,14 @@ pub enum Event {
     ThinkingDelta {
         text: String,
     },
+    /// A streaming response failed mid-stream before any tool ran and is being
+    /// retried from the start.
+    StreamRetry {
+        attempt: u32,
+        max: u32,
+        reason: String,
+        delay_ms: u64,
+    },
     ToolStarted {
         tool_call_id: String,
         name: String,
@@ -418,10 +426,24 @@ pub enum Event {
         #[serde(default = "crate::agents::spawn::first_execution")]
         execution: u32,
     },
-    /// What a sub-agent wrote in one turn, whole (not streamed delta by delta).
-    AgentText {
+    /// A text delta streamed by a sub-agent.
+    AgentTextDelta {
         agent_id: String,
         text: String,
+    },
+    /// A reasoning delta streamed by a sub-agent.
+    AgentThinkingDelta {
+        agent_id: String,
+        text: String,
+    },
+    /// A sub-agent's streaming response failed mid-stream before any tool ran
+    /// and is being retried from the start.
+    AgentStreamRetry {
+        agent_id: String,
+        attempt: u32,
+        max: u32,
+        reason: String,
+        delay_ms: u64,
     },
     /// A sub-agent's tool call started.
     AgentToolStarted {
@@ -489,7 +511,7 @@ pub enum Event {
         cwd: String,
         pid: u32,
     },
-    /// Output so far (throttled; read the output with `Job output`).
+    /// Output so far (throttled; read the output with `Bash` `output`).
     JobOutput {
         job_id: String,
         stdout_bytes: u64,
@@ -573,6 +595,7 @@ impl Event {
             Event::RunStarted { .. } => "run_started",
             Event::TextDelta { .. } => "text_delta",
             Event::ThinkingDelta { .. } => "thinking_delta",
+            Event::StreamRetry { .. } => "stream_retry",
             Event::ToolStarted { .. } => "tool_started",
             Event::ToolProgress { .. } => "tool_progress",
             Event::ToolFinished { .. } => "tool_finished",
@@ -601,7 +624,9 @@ impl Event {
             Event::SearchResults { .. } => "search_results",
             Event::AgentSpawned { .. } => "agent_spawned",
             Event::AgentState { .. } => "agent_state",
-            Event::AgentText { .. } => "agent_text",
+            Event::AgentTextDelta { .. } => "agent_text_delta",
+            Event::AgentThinkingDelta { .. } => "agent_thinking_delta",
+            Event::AgentStreamRetry { .. } => "agent_stream_retry",
             Event::AgentToolStarted { .. } => "agent_tool_started",
             Event::AgentToolFinished { .. } => "agent_tool_finished",
             Event::AgentFinished { .. } => "agent_finished",
@@ -626,7 +651,13 @@ impl Event {
     /// text is concatenated, nothing is lost). Every other event is
     /// delivered as is.
     pub fn is_delta(&self) -> bool {
-        matches!(self, Event::TextDelta { .. } | Event::ThinkingDelta { .. })
+        matches!(
+            self,
+            Event::TextDelta { .. }
+                | Event::ThinkingDelta { .. }
+                | Event::AgentTextDelta { .. }
+                | Event::AgentThinkingDelta { .. }
+        )
     }
 }
 

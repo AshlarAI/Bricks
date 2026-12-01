@@ -74,34 +74,42 @@ pub(super) async fn keep_interrupted_answer(
             _ => None,
         })
         .collect();
-    if calls.is_empty() {
+    if blocks.is_empty() {
         return;
     }
-    push_message(agent, Message::assistant_blocks(blocks));
+    let mut msg = Message::assistant_blocks(blocks);
+    msg.metadata = Some(MessageMetadata {
+        stop_reason: None,
+        interrupted: true,
+        ..Default::default()
+    });
+    push_message(agent, msg);
     agent
         .context
         .lock()
         .invalidate("an interrupted answer was kept");
-    let mut active = Vec::new();
-    let mut raw = Vec::new();
-    for id in calls {
-        match done.iter().position(|c| c.id == id) {
-            Some(at) => {
-                let call = done.swap_remove(at);
-                let p = publish_call(agent, event_tx, tool_ctx, call, false).await;
-                let (capped, full) = p.render();
-                active.push(tool_result_block(&p.id, capped, p.result.is_error));
-                raw.push(tool_result_block(&p.id, full, p.result.is_error));
-            }
-            None => {
-                let text = interrupted_text(why);
-                active.push(tool_result_block(&id, text.clone(), true));
-                raw.push(tool_result_block(&id, text, true));
+    if !calls.is_empty() {
+        let mut active = Vec::new();
+        let mut raw = Vec::new();
+        for id in calls {
+            match done.iter().position(|c| c.id == id) {
+                Some(at) => {
+                    let call = done.swap_remove(at);
+                    let p = publish_call(agent, event_tx, tool_ctx, call, false).await;
+                    let (capped, full) = p.render();
+                    active.push(tool_result_block(&p.id, capped, p.result.is_error));
+                    raw.push(tool_result_block(&p.id, full, p.result.is_error));
+                }
+                None => {
+                    let text = interrupted_text(why);
+                    active.push(tool_result_block(&id, text.clone(), true));
+                    raw.push(tool_result_block(&id, text, true));
+                }
             }
         }
+        agent.raw_history.lock().push(Message::user_blocks(raw));
+        agent.messages.lock().push(Message::user_blocks(active));
     }
-    agent.raw_history.lock().push(Message::user_blocks(raw));
-    agent.messages.lock().push(Message::user_blocks(active));
 }
 
 /// The result of a tool call stopped by the end of its run.

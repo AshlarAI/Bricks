@@ -78,6 +78,7 @@ fn serve(answers: Vec<Answer>) -> Server {
             };
             let Some(head_end) = head_end else { continue };
             let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+            let is_anthropic = head.lines().next().is_some_and(|l| l.contains("/messages"));
             let len = head
                 .lines()
                 .find_map(|l| l.strip_prefix("content-length:"))
@@ -127,10 +128,27 @@ fn serve(answers: Vec<Answer>) -> Server {
                     let _ = sock.shutdown(std::net::Shutdown::Write);
                 }
                 Answer::Text => {
-                    let body = sse(&[
-                        serde_json::json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}}]}),
-                        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}),
-                    ]);
+                    let body = if is_anthropic {
+                        format!(
+                            "event: message_start\ndata: {}\n\n\
+                             event: content_block_start\ndata: {}\n\n\
+                             event: content_block_delta\ndata: {}\n\n\
+                             event: content_block_stop\ndata: {}\n\n\
+                             event: message_delta\ndata: {}\n\n\
+                             event: message_stop\ndata: {}\n\n",
+                            serde_json::json!({"type": "message_start", "message": {"id": "m", "model": "model-c", "usage": {"input_tokens": 1000, "output_tokens": 0}}}),
+                            serde_json::json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                            serde_json::json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+                            serde_json::json!({"type": "content_block_stop", "index": 0}),
+                            serde_json::json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 10}}),
+                            serde_json::json!({"type": "message_stop"}),
+                        )
+                    } else {
+                        sse(&[
+                            serde_json::json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}}]}),
+                            serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}),
+                        ])
+                    };
                     let _ = sock.write_all(
                         format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

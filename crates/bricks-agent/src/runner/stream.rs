@@ -45,6 +45,7 @@ pub(super) async fn receive<'a>(
     cancel: &tokio_util::sync::CancellationToken,
     turn: u32,
     early_start: bool,
+    streaming: bool,
     rx: &mut mpsc::Receiver<StreamEvent>,
     accumulator: &mut StreamAccumulator,
 ) -> (EarlyCalls<'a>, Received) {
@@ -56,7 +57,10 @@ pub(super) async fn receive<'a>(
     // (`Skill`) call arrives in the stream so wave ordering is preserved.
     let mut early_blocked = false;
 
-    // Process stream events (with cancellation support)
+    let idle_sleep = tokio::time::sleep(agent.stream_idle_timeout);
+    tokio::pin!(idle_sleep);
+
+    // Process stream events (with cancellation and idle timeout support)
     let mut received = Received::Ended;
     loop {
         tokio::select! {
@@ -69,9 +73,24 @@ pub(super) async fn receive<'a>(
             Some(call) = futures::StreamExt::next(&mut early), if !early.is_empty() => {
                 early_done.push(call);
             }
+            _ = &mut idle_sleep, if streaming => {
+                received = Received::Failed(BricksError::StreamInterrupted {
+                    kind: StreamErrorKind::IdleTimeout,
+                    message: format!(
+                        "stream idle for {} ms with no events",
+                        agent.stream_idle_timeout.as_millis()
+                    ),
+                });
+                break;
+            }
             event = rx.recv() => {
                 match event {
                     Some(event) => {
+                        if streaming {
+                            idle_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + agent.stream_idle_timeout);
+                        }
                         let closed = match &event {
                             StreamEvent::ContentBlockStop { index } if early_start => Some(*index),
                             _ => None,
@@ -87,8 +106,11 @@ pub(super) async fn receive<'a>(
                                     .await;
                                 agent.emit(AgentEvent::ThinkingDelta(thinking.clone()));
                             }
-                            StreamEvent::Error { message } => {
-                                received = Received::Failed(BricksError::Provider(message.clone()));
+                            StreamEvent::Error { message, kind } => {
+                                received = Received::Failed(BricksError::StreamInterrupted {
+                                    kind: *kind,
+                                    message: message.clone(),
+                                });
                                 break;
                             }
                             _ => {}

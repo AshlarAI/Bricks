@@ -39,7 +39,7 @@ export function toolLineState(call: ToolCallFacts, interrupted: boolean): ToolLi
 	return 'failed';
 }
 
-type Verb = 'read' | 'edit' | 'search' | 'run' | 'fetch';
+type Verb = 'read' | 'edit' | 'search' | 'run' | 'fetch' | 'inspect' | 'stop';
 
 const VERB_OF: Record<string, Verb> = {
 	Read: 'read', ViewImage: 'read',
@@ -54,7 +54,9 @@ const VERB_KEY: Record<Verb, { now: MessageKey; past: MessageKey }> = {
 	edit: { now: 'conversation.toolEditing', past: 'conversation.toolEdited' },
 	search: { now: 'conversation.toolSearching', past: 'conversation.toolSearched' },
 	run: { now: 'conversation.toolRunning', past: 'conversation.toolRan' },
-	fetch: { now: 'conversation.toolFetching', past: 'conversation.toolFetched' }
+	fetch: { now: 'conversation.toolFetching', past: 'conversation.toolFetched' },
+	inspect: { now: 'conversation.toolInspecting', past: 'conversation.toolInspected' },
+	stop: { now: 'conversation.toolStopping', past: 'conversation.toolStopped' }
 };
 
 function field(input: unknown, keys: string[]): string | null {
@@ -67,7 +69,18 @@ function field(input: unknown, keys: string[]): string | null {
 	return null;
 }
 
-/** What the call works on: a file name, a pattern, a command, an address. */
+function verbFor(name: string, input: unknown): Verb | null {
+	const base = VERB_OF[name] ?? null;
+	if (base !== 'run') return base;
+	const action = field(input, ['action']);
+	if (action === 'list' || action === 'status' || action === 'output' || action === 'wait') {
+		return 'inspect';
+	}
+	if (action === 'stop') return 'stop';
+	return 'run';
+}
+
+/** What the call works on: a file name, a pattern, a command, an address, or a job. */
 function target(verb: Verb, input: unknown): string | null {
 	switch (verb) {
 		case 'read':
@@ -81,6 +94,12 @@ function target(verb: Verb, input: unknown): string | null {
 			return field(input, ['command']);
 		case 'fetch':
 			return field(input, ['url', 'query']);
+		case 'inspect':
+			return field(input, ['action']) === 'list'
+				? t('conversation.toolJobsTarget')
+				: field(input, ['job_id']);
+		case 'stop':
+			return field(input, ['job_id']);
 	}
 }
 
@@ -90,7 +109,7 @@ function target(verb: Verb, input: unknown): string | null {
  * target, is named by the tool.
  */
 export function toolTitle(name: string, input: unknown, state: ToolLineState): string {
-	const verb = VERB_OF[name];
+	const verb = verbFor(name, input);
 	const what = verb ? target(verb, input) : null;
 	if (!verb || !what) return formatToolName(name);
 	const key = VERB_KEY[verb][state === 'running' ? 'now' : 'past'];

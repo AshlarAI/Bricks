@@ -2492,6 +2492,20 @@ async fn translate(
                 Event::TextDelta { text: t }
             }
             AgentEvent::ThinkingDelta(t) => Event::ThinkingDelta { text: t },
+            AgentEvent::StreamRetry {
+                attempt,
+                max,
+                reason,
+                delay_ms,
+            } => {
+                text.clear();
+                Event::StreamRetry {
+                    attempt,
+                    max,
+                    reason,
+                    delay_ms,
+                }
+            }
             AgentEvent::ToolStart { name, id, input } => {
                 // A new answer follows the tools: the partial text is the
                 // text after the last tool call.
@@ -2823,7 +2837,21 @@ pub(crate) fn sub_agent_event(e: crate::agents::SubAgentEvent) -> Event {
             reason,
         },
         S::Spawned(info) => Event::AgentSpawned { agent: info },
-        S::Text { agent_id, text } => Event::AgentText { agent_id, text },
+        S::TextDelta { agent_id, text } => Event::AgentTextDelta { agent_id, text },
+        S::ThinkingDelta { agent_id, text } => Event::AgentThinkingDelta { agent_id, text },
+        S::StreamRetry {
+            agent_id,
+            attempt,
+            max,
+            reason,
+            delay_ms,
+        } => Event::AgentStreamRetry {
+            agent_id,
+            attempt,
+            max,
+            reason,
+            delay_ms,
+        },
         S::State {
             agent_id,
             state,

@@ -8,11 +8,11 @@ Each set is a function in `bricks::tools`:
 
 | Function | Contents |
 |---|---|
-| `all()` | `coding()` plus `planning()`: 14 tools (13 when `PowerShell` is unavailable) |
+| `all()` | `coding()` plus `planning()`: 11 tools (when `CodeScout` is added separately) |
 | `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()` |
-| `filesystem()` | `Read` (text and images), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `Glob`, `Grep`, `CodeScout`, `CodeStats` |
+| `filesystem()` | `Read` (text and images), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `Glob`, `Grep`, `CodeStats` |
 | `shell()` | `Bash` (commands that finish in the call) and `PowerShell` (when available) |
-| `shell_with_jobs(registry)` | `Bash`, `Job`, and `PowerShell` (when available) on one job registry |
+| `shell_with_jobs(registry)` | `Bash` and `PowerShell` (when available) on one job registry |
 | `web()` | `WebFetch`, `WebSearch` |
 | `planning()` | `TodoWrite` |
 | `none()` | No tools |

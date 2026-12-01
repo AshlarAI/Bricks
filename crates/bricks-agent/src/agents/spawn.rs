@@ -419,10 +419,24 @@ pub enum SubAgentEvent {
         #[serde(default = "first_execution")]
         execution: u32,
     },
-    /// What the child wrote in one turn, whole (before its tool calls).
-    Text {
+    /// A text delta streamed by the child.
+    TextDelta {
         agent_id: String,
         text: String,
+    },
+    /// A thinking delta streamed by the child.
+    ThinkingDelta {
+        agent_id: String,
+        text: String,
+    },
+    /// A child's streaming response failed mid-stream before any tool ran and
+    /// is being retried from the start.
+    StreamRetry {
+        agent_id: String,
+        attempt: u32,
+        max: u32,
+        reason: String,
+        delay_ms: u64,
     },
     ToolStarted {
         agent_id: String,
@@ -1869,131 +1883,17 @@ impl AgentSpawner {
     ) -> AgentResult {
         let agent_id = info.agent_id.clone();
         self.set_state(&sink, &agent_id, InstanceState::Running, None);
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
-        let fwd_id = agent_id.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
         // Writes of a child in the session's workspace are changes of that
         // workspace; a worktree's count only once applied (its ChangeSet).
         let shared = info.isolation == "shared";
-        let rt = Arc::clone(&self.runtime);
-        let fwd_sink = sink.clone();
-        let forward = tokio::spawn(async move {
-            let mut files: Vec<String> = Vec::new();
-            // The text of the turn in progress, sent whole before what follows it.
-            let mut text = String::new();
-            let send = |e: SubAgentEvent| {
-                if rt.has_session_sink() {
-                    rt.emit(AgentEvent::SubAgent(e));
-                } else if let Some(s) = &fwd_sink {
-                    (s.0)(AgentEvent::SubAgent(e));
-                }
-            };
-            let flush = |text: &mut String| {
-                let t = std::mem::take(text);
-                (!t.trim().is_empty()).then(|| SubAgentEvent::Text {
-                    agent_id: fwd_id.clone(),
-                    text: t,
-                })
-            };
-            while let Some(ev) = rx.recv().await {
-                if let AgentEvent::TextDelta(t) = &ev {
-                    text.push_str(t);
-                    continue;
-                }
-                if matches!(
-                    ev,
-                    AgentEvent::ToolStart { .. } | AgentEvent::TurnComplete { .. }
-                ) && let Some(e) = flush(&mut text)
-                {
-                    send(e);
-                }
-                let out = match ev {
-                    AgentEvent::ToolStart { name, id, input } => {
-                        rt.record_last_action(&fwd_id, format!("{name}..."));
-                        Some(SubAgentEvent::ToolStarted {
-                            agent_id: fwd_id.clone(),
-                            tool_call_id: id,
-                            name,
-                            input,
-                        })
-                    }
-                    AgentEvent::ToolEnd {
-                        name,
-                        id,
-                        result,
-                        is_error,
-                        duration,
-                        executed,
-                        status,
-                        ..
-                    } => {
-                        let (output, output_truncated) = crate::control::cap_text(
-                            &result,
-                            crate::control::MAX_SUBAGENT_OUTPUT_BYTES,
-                        );
-                        Some(SubAgentEvent::ToolFinished {
-                            agent_id: fwd_id.clone(),
-                            tool_call_id: id,
-                            name,
-                            is_error,
-                            duration_ms: duration.as_millis() as u64,
-                            executed: Some(executed),
-                            status: Some(crate::control::tool_status_name(status).into()),
-                            output: Some(output),
-                            output_truncated,
-                        })
-                    }
-                    AgentEvent::SkillActivated {
-                        name,
-                        source,
-                        revision,
-                        origin,
-                        ..
-                    } => Some(SubAgentEvent::SkillActivated {
-                        agent_id: fwd_id.clone(),
-                        name,
-                        source,
-                        revision,
-                        origin,
-                    }),
-                    AgentEvent::SkillNotActivated { name, reason, .. } => {
-                        Some(SubAgentEvent::SkillNotActivated {
-                            agent_id: fwd_id.clone(),
-                            name,
-                            reason,
-                        })
-                    }
-                    AgentEvent::EditApplied {
-                        tool_call_id,
-                        tool,
-                        files: f,
-                    } => {
-                        for w in &f {
-                            if !files.contains(&w.path) {
-                                files.push(w.path.clone());
-                            }
-                        }
-                        shared.then(|| SubAgentEvent::EditApplied {
-                            agent_id: fwd_id.clone(),
-                            tool_call_id,
-                            tool,
-                            changeset_id: None,
-                            files: f
-                                .iter()
-                                .map(crate::control::WrittenFile::from_change)
-                                .collect(),
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(e) = out {
-                    send(e);
-                }
-            }
-            if let Some(e) = flush(&mut text) {
-                send(e);
-            }
-            files
-        });
+        let forward = tokio::spawn(forward_child_events(
+            rx,
+            agent_id.clone(),
+            shared,
+            Arc::clone(&self.runtime),
+            sink.clone(),
+        ));
         let cancel_watch = {
             let token = cancel.clone();
             let rt = Arc::clone(&self.runtime);
@@ -2308,7 +2208,13 @@ pub struct SkillLoad {
 fn commands_of(out: &AgentOutput) -> Vec<CommandRun> {
     out.tool_calls
         .iter()
-        .filter(|c| matches!(c.name.as_str(), "Bash" | "PowerShell"))
+        .filter(|c| {
+            matches!(c.name.as_str(), "Bash" | "PowerShell")
+                && c.input
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|a| a == "run")
+        })
         .map(|c| CommandRun {
             tool: c.name.clone(),
             command: shorten(c.input["command"].as_str().unwrap_or(""), 200).0,
@@ -2512,6 +2418,127 @@ impl AgentSpawner {
         tools.retain(|t| profile.allows_tool(t.name()));
         (tools, child_memory)
     }
+}
+
+/// Forward a child agent's stream events as `SubAgentEvent`s immediately.
+async fn forward_child_events(
+    mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
+    agent_id: String,
+    shared: bool,
+    rt: Arc<super::runtime::AgentRuntime>,
+    sink: Option<SubAgentSink>,
+) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    let send = |e: SubAgentEvent| {
+        if rt.has_session_sink() {
+            rt.emit(AgentEvent::SubAgent(e));
+        } else if let Some(s) = &sink {
+            (s.0)(AgentEvent::SubAgent(e));
+        }
+    };
+    while let Some(ev) = rx.recv().await {
+        let out = match ev {
+            AgentEvent::TextDelta(text) => Some(SubAgentEvent::TextDelta {
+                agent_id: agent_id.clone(),
+                text,
+            }),
+            AgentEvent::ThinkingDelta(text) => Some(SubAgentEvent::ThinkingDelta {
+                agent_id: agent_id.clone(),
+                text,
+            }),
+            AgentEvent::StreamRetry {
+                attempt,
+                max,
+                reason,
+                delay_ms,
+            } => Some(SubAgentEvent::StreamRetry {
+                agent_id: agent_id.clone(),
+                attempt,
+                max,
+                reason,
+                delay_ms,
+            }),
+            AgentEvent::ToolStart { name, id, input } => {
+                rt.record_last_action(&agent_id, format!("{name}..."));
+                Some(SubAgentEvent::ToolStarted {
+                    agent_id: agent_id.clone(),
+                    tool_call_id: id,
+                    name,
+                    input,
+                })
+            }
+            AgentEvent::ToolEnd {
+                name,
+                id,
+                result,
+                is_error,
+                duration,
+                executed,
+                status,
+                ..
+            } => {
+                let (output, output_truncated) =
+                    crate::control::cap_text(&result, crate::control::MAX_SUBAGENT_OUTPUT_BYTES);
+                Some(SubAgentEvent::ToolFinished {
+                    agent_id: agent_id.clone(),
+                    tool_call_id: id,
+                    name,
+                    is_error,
+                    duration_ms: duration.as_millis() as u64,
+                    executed: Some(executed),
+                    status: Some(crate::control::tool_status_name(status).into()),
+                    output: Some(output),
+                    output_truncated,
+                })
+            }
+            AgentEvent::SkillActivated {
+                name,
+                source,
+                revision,
+                origin,
+                ..
+            } => Some(SubAgentEvent::SkillActivated {
+                agent_id: agent_id.clone(),
+                name,
+                source,
+                revision,
+                origin,
+            }),
+            AgentEvent::SkillNotActivated { name, reason, .. } => {
+                Some(SubAgentEvent::SkillNotActivated {
+                    agent_id: agent_id.clone(),
+                    name,
+                    reason,
+                })
+            }
+            AgentEvent::EditApplied {
+                tool_call_id,
+                tool,
+                files: f,
+            } => {
+                for w in &f {
+                    if !files.contains(&w.path) {
+                        files.push(w.path.clone());
+                    }
+                }
+                shared.then(|| SubAgentEvent::EditApplied {
+                    agent_id: agent_id.clone(),
+                    tool_call_id,
+                    tool,
+                    changeset_id: None,
+                    files: f
+                        .iter()
+                        .map(crate::control::WrittenFile::from_change)
+                        .collect(),
+                })
+            }
+            _ => None,
+        };
+        if let Some(e) = out {
+            send(e);
+        }
+    }
+    files
 }
 
 #[cfg(test)]
@@ -2890,6 +2917,105 @@ mod tests {
                 "memory_write",
                 "memory_update",
                 "memory_delete",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn forward_relays_text_thinking_deltas_and_stream_retry_in_order() {
+        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
+            None,
+            Default::default(),
+        ));
+        let rt = super::super::runtime::AgentRuntime::new(
+            super::super::runtime::Limits {
+                max_concurrent: 2,
+                max_depth: 2,
+                max_queued: 10,
+                admission_timeout: std::time::Duration::from_secs(1),
+                background_drain: std::time::Duration::from_secs(1),
+            },
+            ws,
+            None,
+        );
+        let events = Arc::new(parking_lot::Mutex::new(Vec::<SubAgentEvent>::new()));
+        let captured = Arc::clone(&events);
+        let sink = SubAgentSink(Arc::new(move |ev| {
+            if let AgentEvent::SubAgent(sub) = ev {
+                captured.lock().push(sub);
+            }
+        }));
+
+        let (tx, rx) = tokio::sync::mpsc::channel(32);
+        let handle = tokio::spawn(forward_child_events(
+            rx,
+            "ag-1".into(),
+            false,
+            rt,
+            Some(sink),
+        ));
+
+        tx.send(AgentEvent::ThinkingDelta("plan ".into()))
+            .await
+            .unwrap();
+        tx.send(AgentEvent::ThinkingDelta("step".into()))
+            .await
+            .unwrap();
+        tx.send(AgentEvent::TextDelta("bad ".into())).await.unwrap();
+        tx.send(AgentEvent::StreamRetry {
+            attempt: 1,
+            max: 5,
+            reason: "Stream interrupted: network".into(),
+            delay_ms: 250,
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::TextDelta("good".into())).await.unwrap();
+        tx.send(AgentEvent::ToolStart {
+            name: "Read".into(),
+            id: "tc-1".into(),
+            input: serde_json::json!({ "file_path": "a.rs" }),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+
+        let files = handle.await.unwrap();
+        assert!(files.is_empty());
+
+        let got = events.lock().clone();
+        assert_eq!(
+            got,
+            vec![
+                SubAgentEvent::ThinkingDelta {
+                    agent_id: "ag-1".into(),
+                    text: "plan ".into(),
+                },
+                SubAgentEvent::ThinkingDelta {
+                    agent_id: "ag-1".into(),
+                    text: "step".into(),
+                },
+                SubAgentEvent::TextDelta {
+                    agent_id: "ag-1".into(),
+                    text: "bad ".into(),
+                },
+                SubAgentEvent::StreamRetry {
+                    agent_id: "ag-1".into(),
+                    attempt: 1,
+                    max: 5,
+                    reason: "Stream interrupted: network".into(),
+                    delay_ms: 250,
+                },
+                SubAgentEvent::TextDelta {
+                    agent_id: "ag-1".into(),
+                    text: "good".into(),
+                },
+                SubAgentEvent::ToolStarted {
+                    agent_id: "ag-1".into(),
+                    tool_call_id: "tc-1".into(),
+                    name: "Read".into(),
+                    input: serde_json::json!({ "file_path": "a.rs" }),
+                },
             ]
         );
     }

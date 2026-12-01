@@ -404,6 +404,7 @@ export type Event =
     }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
+  | { type: 'stream_retry'; attempt: number; max: number; reason: string; delay_ms: number }
   | { type: 'tool_started'; tool_call_id: string; name: string; input: unknown }
   | { type: 'tool_progress'; tool_call_id?: string; name: string; message: string }
   | {
@@ -503,8 +504,19 @@ export type Event =
       /** The execution this state belongs to (absent: 1). */
       execution?: number
     }
-  /** What a sub-agent wrote in one turn, whole. */
-  | { type: 'agent_text'; agent_id: string; text: string }
+  /** A text delta streamed by a sub-agent. */
+  | { type: 'agent_text_delta'; agent_id: string; text: string }
+  /** A reasoning delta streamed by a sub-agent. */
+  | { type: 'agent_thinking_delta'; agent_id: string; text: string }
+  /** A sub-agent's streaming response failed mid-stream and is being retried. */
+  | {
+      type: 'agent_stream_retry'
+      agent_id: string
+      attempt: number
+      max: number
+      reason: string
+      delay_ms: number
+    }
   | {
       type: 'agent_tool_started'
       agent_id: string

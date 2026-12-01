@@ -223,6 +223,9 @@ pub struct MessageMetadata {
     /// Provider-specific metadata (cache tokens, etc.)
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub provider_data: Value,
+    /// True when the response was cut short before completing (error or cancel).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
 }
 
 impl Message {
@@ -638,8 +641,21 @@ pub enum StreamEvent {
     MessageStop,
     Error {
         message: String,
+        kind: StreamErrorKind,
     },
     Ping,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamErrorKind {
+    Network,
+    IdleTimeout,
+    Server,
+    RateLimited,
+    Overloaded,
+    Protocol,
+    ContextOverflow,
+    Other,
 }
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
@@ -650,6 +666,12 @@ pub enum StreamEvent {
 pub enum BricksError {
     #[error("Provider error: {0}")]
     Provider(String),
+
+    #[error("Stream interrupted: {message}")]
+    StreamInterrupted {
+        kind: StreamErrorKind,
+        message: String,
+    },
 
     #[error("Provider error {status}: {message}")]
     ProviderStatus {
@@ -756,9 +778,16 @@ impl BricksError {
         }
     }
 
-    /// A transport failure that timed out (no HTTP status).
+    /// A transport failure or idle timeout (no HTTP status).
     pub fn is_timeout(&self) -> bool {
         matches!(self, BricksError::Http(e) if e.is_timeout())
+            || matches!(
+                self,
+                BricksError::StreamInterrupted {
+                    kind: StreamErrorKind::IdleTimeout,
+                    ..
+                }
+            )
     }
 
     /// The server refused the request because the prompt does not fit the
@@ -769,6 +798,10 @@ impl BricksError {
     pub fn is_context_overflow(&self) -> bool {
         let message = match self {
             BricksError::ContextOverflow { .. } => return true,
+            BricksError::StreamInterrupted {
+                kind: StreamErrorKind::ContextOverflow,
+                ..
+            } => return true,
             BricksError::ProviderStatus {
                 status, message, ..
             } => {
@@ -777,7 +810,9 @@ impl BricksError {
                 }
                 message
             }
-            BricksError::Provider(message) => message,
+            BricksError::Provider(message) | BricksError::StreamInterrupted { message, .. } => {
+                message
+            }
             _ => return false,
         };
         let m = message.to_ascii_lowercase();
@@ -815,6 +850,16 @@ impl BricksError {
             // reqwest classes that are unambiguously transient; malformed-URL
             // and builder errors stay fatal.
             BricksError::Http(e) => e.is_connect() || e.is_timeout(),
+            BricksError::StreamInterrupted { kind, message } => {
+                matches!(
+                    kind,
+                    StreamErrorKind::Network
+                        | StreamErrorKind::IdleTimeout
+                        | StreamErrorKind::Server
+                        | StreamErrorKind::RateLimited
+                        | StreamErrorKind::Overloaded
+                ) && !Self::quota_exhausted(message)
+            }
             _ => false,
         }
     }

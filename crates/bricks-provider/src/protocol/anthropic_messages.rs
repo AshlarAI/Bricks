@@ -346,12 +346,20 @@ pub(crate) fn parse_sse_event(event: Option<&str>, data: &str) -> Option<StreamE
         }),
         "message_stop" => Some(StreamEvent::MessageStop),
         "ping" => Some(StreamEvent::Ping),
-        "error" => Some(StreamEvent::Error {
-            message: json["error"]["message"]
+        "error" => {
+            let err = &json["error"];
+            let message = err["message"]
                 .as_str()
                 .unwrap_or("Unknown error")
-                .to_string(),
-        }),
+                .to_string();
+            let kind = super::classify_stream_error(
+                err["type"].as_str(),
+                err["code"].as_str(),
+                &message,
+                StreamErrorKind::Other,
+            );
+            Some(StreamEvent::Error { message, kind })
+        }
         _ => None,
     }
 }

@@ -1,6 +1,6 @@
 # Shell, file tools and tool results
 
-How `Bash`, `PowerShell` and `Job` work, how `Read`, `Edit` and `ApplyPatch` behave, and what a tool result looks like.
+How `Bash` and `PowerShell` work, how `Read`, `Edit` and `ApplyPatch` behave, and what a tool result looks like.
 
 ## 1. Bash
 
@@ -49,11 +49,12 @@ The session's permission policy decides before the command runs, from the comman
 
 | `Bash` input | Default | Meaning |
 |---|---|---|
-| `command` | required | The command. |
-| `timeout` | 120000 ms (max 600000) | Foreground deadline from the start. With `background: true` and `ready_pattern`, how long to wait for readiness (default 10000 ms). |
-| `input` | none | Text for stdin. Prompts are never answered for you. |
-| `background` | `false` | Start a job at once (section 3). |
-| `ready_pattern` | none | Background only. A regex on output lines that means "ready". |
+| `action` | `run` | `run`, `list`, `status`, `output`, `wait` or `stop`. |
+| `command` | required for `run` | The command (`run` only). |
+| `timeout` | `120000` (`run`) / `60000` (`wait`) | 1 to 600000 ms. Foreground deadline from the start, ready wait with `background: true` and `ready_pattern` (default 10000 ms), or max wait for `wait`. |
+| `input` | none | Text for stdin (`run` only). Prompts are never answered for you. |
+| `background` | `false` | Start a job at once (`run` only, section 3). |
+| `ready_pattern` | none | Background `run` only. A regex on output lines that means "ready". |
 
 A background command (`background: true`) needs the session's job registry. Without one (for example `bricks_tools::shell()` alone), `background: true` is refused before it starts, while foreground commands still run.
 
@@ -93,28 +94,28 @@ Each job is a separate `bash` that starts from a snapshot of the session state. 
 * **Lifetime:** a background job survives its turn and ends with the session. A sub-agent's jobs stop when it ends.
 * **Kept output:** per stream, 1 MiB in memory (`output_buffer_bytes`) and at most 5000 lines. A line over 64 KiB (`max_line_bytes`) is cut and marked. Raw logs are capped at 50 MiB per stream (`raw_log_bytes`) and copied to the session's files when the job ends.
 
-### The `Job` tool
+### Managing jobs with `Bash`
 
 | Input | Default | Rule |
 |---|---|---|
-| `action` | `list` | `list`, `status`, `output`, `wait` or `stop`. |
-| `job_id` | none | Required for every action except `list`. |
+| `action` | `run` | `list`, `status`, `output`, `wait` or `stop` (default `run` when `command` is given). |
+| `job_id` | none | Required and non-empty for `status`, `output`, `wait` and `stop`. |
 | `stream` | `stdout` | `stdout` or `stderr`, for `output`. |
 | `offset` | `0` | First line to read (from 0), for `output`. |
 | `limit` | `200` | 1 to 2000 lines, for `output`. |
 | `tail` | `false` | Read the last `limit` lines, for `output`. Not with `offset`. |
-| `timeout_ms` | `60000` | 1 to 600000, for `wait`. |
+| `timeout` | `60000` | 1 to 600000 ms, for `wait`. |
 
-Unknown fields and out-of-range values are refused, never adjusted. `stop` needs Execute permission. The other actions are read-only.
+Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, never adjusted. `stop` needs Execute permission. `list`, `status`, `output` and `wait` are ReadOnly.
 
 * `list`: one line per job (id, state, pid, duration, readiness, output sizes, directory, command).
 * `status`: the same line, then the raw log paths.
 * `output`: a header (stream, range, totals, next offset), then the lines. Pages are at most `max_page_bytes` (64 KiB).
-* `wait`: returns when the job ends or after `timeout_ms`. A timeout stops nothing. When the job has ended, the last 100 lines of each stream follow.
+* `wait`: returns when the job ends or after `timeout`. A timeout stops nothing. When the job has ended, the last 100 lines of each stream follow.
 * `stop`: TERM to the group and its tree, a grace period (`stop_grace_ms`, 2 s), then KILL. Stopping an ended job is a success.
 * An unknown id, or another agent's, gets: `No accessible job with this id.`
 
-Prefer `background: true` to `cmd &` in a foreground command, and use `Job` `wait` instead of `sleep` polling.
+Prefer `background: true` to `cmd &` in a foreground command, and use `Bash` `wait` instead of `sleep` polling.
 
 ## 4. PowerShell
 

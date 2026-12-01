@@ -41,7 +41,7 @@ pub struct BricksConfig {
     pub agent: crate::control::AgentSettings,
     /// `agents`: sub-agents (the `Agent` tool) and their runtime limits (user configuration only).
     pub agents: crate::agents::DelegationSettings,
-    /// `background`: background jobs (`Bash` with `background: true`, the `Job` tool; user configuration only).
+    /// `background`: background jobs (`Bash` with `background: true`, `list`, `status`, `output`, `wait`, `stop`; user configuration only).
     pub background: bricks_tools::jobs::JobSettings,
     /// `bash`: directories added to `PATH` (`extra_path`; user configuration only).
     pub bash: bricks_tools::shell::BashSettings,
@@ -239,8 +239,13 @@ impl BricksConfig {
                 .diagnostics
                 .push(format!("{name}: {e} (compression defaults used)")),
         }
-        match crate::control::settings::from_json_doc(&doc) {
-            Ok(agent) => self.agent = agent,
+        match crate::control::settings::from_json_doc_with_diagnostics(&doc) {
+            Ok((agent, problems)) => {
+                for problem in problems {
+                    self.diagnostics.push(format!("{name}: {problem}"));
+                }
+                self.agent = agent;
+            }
             Err(e) => self
                 .diagnostics
                 .push(format!("{name}: {e} (agent defaults used)")),
@@ -770,5 +775,106 @@ mod tests {
         assert!(c.diagnostics.is_empty(), "{:#?}", c.diagnostics);
         assert_eq!(c.bash.extra_path, vec!["~/.cargo/bin"]);
         assert_eq!(c.raw_output_dir, Some(PathBuf::from("/tmp/raw")));
+    }
+
+    #[test]
+    fn timeout_keys_default_override_and_fallback_per_key_without_losing_model_or_reasoning() {
+        use crate::control::settings::{RESPONSE_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS};
+
+        // Defaults when omitted
+        let defaults = BricksConfig::from_texts(Some("{}"), &[]);
+        assert!(
+            defaults.diagnostics.is_empty(),
+            "{:?}",
+            defaults.diagnostics
+        );
+        assert_eq!(
+            defaults.agent.stream_idle_timeout_ms,
+            STREAM_IDLE_TIMEOUT_MS
+        );
+        assert_eq!(defaults.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+
+        // Valid overrides
+        let overrides = BricksConfig::from_texts(
+            Some(
+                r#"{
+                    "agent": {
+                        "model": "p/m",
+                        "reasoning": "high",
+                        "stream_idle_timeout_ms": 120000,
+                        "response_timeout_ms": 45000
+                    }
+                }"#,
+            ),
+            &[],
+        );
+        assert!(
+            overrides.diagnostics.is_empty(),
+            "{:?}",
+            overrides.diagnostics
+        );
+        assert_eq!(overrides.agent.model.as_deref(), Some("p/m"));
+        assert_eq!(overrides.agent.reasoning.as_deref(), Some("high"));
+        assert_eq!(overrides.agent.stream_idle_timeout_ms, 120_000);
+        assert_eq!(overrides.agent.response_timeout_ms, 45_000);
+
+        // Out-of-bounds values fall back per key with diagnostics while keeping model/reasoning
+        // and the other valid timeout key intact.
+        let out_of_bounds = BricksConfig::from_texts(
+            Some(
+                r#"{
+                    "agent": {
+                        "model": "p/m",
+                        "reasoning": "medium",
+                        "stream_idle_timeout_ms": 500,
+                        "response_timeout_ms": 2000000
+                    }
+                }"#,
+            ),
+            &[],
+        );
+        assert_eq!(out_of_bounds.agent.model.as_deref(), Some("p/m"));
+        assert_eq!(out_of_bounds.agent.reasoning.as_deref(), Some("medium"));
+        assert_eq!(
+            out_of_bounds.agent.stream_idle_timeout_ms,
+            STREAM_IDLE_TIMEOUT_MS
+        );
+        assert_eq!(out_of_bounds.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+        assert!(
+            out_of_bounds
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("stream_idle_timeout_ms")),
+            "{:?}",
+            out_of_bounds.diagnostics
+        );
+        assert!(
+            out_of_bounds
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("response_timeout_ms")),
+            "{:?}",
+            out_of_bounds.diagnostics
+        );
+
+        // Partial out-of-bounds: valid sibling timeout key still applies.
+        let mixed = BricksConfig::from_texts(
+            Some(
+                r#"{
+                    "agent": {
+                        "model": "p/m",
+                        "reasoning": "low",
+                        "stream_idle_timeout_ms": 15000,
+                        "response_timeout_ms": -10
+                    }
+                }"#,
+            ),
+            &[],
+        );
+        assert_eq!(mixed.agent.model.as_deref(), Some("p/m"));
+        assert_eq!(mixed.agent.reasoning.as_deref(), Some("low"));
+        assert_eq!(mixed.agent.stream_idle_timeout_ms, 15_000);
+        assert_eq!(mixed.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+        assert_eq!(mixed.diagnostics.len(), 1, "{:?}", mixed.diagnostics);
     }
 }

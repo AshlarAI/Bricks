@@ -79,6 +79,8 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
   const hasText = part !== 'reasoning'
   /** The model is still reasoning: the message streams and no answer text has come yet. */
   const thinkingNow = currentItem.streaming && currentItem.text.trim().length === 0
+  /** Sub-agent branches keep reasoning collapsed by default while allowing manual open. */
+  const isSubAgentBranch = conversation?.ownAgentId != null
   /** « Réfléchit » while it lasts, then « A réfléchi pendant 5s » when it was followed live. */
   const thinkingLabel = (() => {
     if (thinkingNow) return t('conversation.thinking')
@@ -106,8 +108,11 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
     <article className="flex min-w-0 flex-col gap-1.5" aria-busy={currentItem.streaming}>
       {hasReasoning && (
         <Trace.Root>
-          {/* Open while the model reasons, folded once it answers; the person's own toggle wins. */}
-          <Trace.Collapsible open={reasoningOpen ?? thinkingNow} onOpenChange={setReasoningOpen}>
+          {/* Open while the model reasons in the main thread, folded by default in sub-agent branches; the person's own toggle wins. */}
+          <Trace.Collapsible
+            open={reasoningOpen ?? (isSubAgentBranch ? false : thinkingNow)}
+            onOpenChange={setReasoningOpen}
+          >
             <Trace.CollapsibleTrigger>
               <Trace.Line status={thinkingNow ? 'running' : undefined}>
                 <Trace.Icon>

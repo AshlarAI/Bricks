@@ -19,6 +19,14 @@ use serde::{Deserialize, Serialize};
 
 /// Default for [`AgentSettings::retry_after_max_wait_ms`].
 pub const RETRY_AFTER_MAX_WAIT_MS: u64 = 60_000;
+/// Default for [`AgentSettings::stream_idle_timeout_ms`] (240 seconds).
+pub const STREAM_IDLE_TIMEOUT_MS: u64 = 240_000;
+/// Default for [`AgentSettings::response_timeout_ms`] (90 seconds).
+pub const RESPONSE_TIMEOUT_MS: u64 = 90_000;
+/// Minimum allowed timeout in milliseconds (1 second).
+pub const MIN_AGENT_TIMEOUT_MS: u64 = 1_000;
+/// Maximum allowed timeout in milliseconds (30 minutes).
+pub const MAX_AGENT_TIMEOUT_MS: u64 = 1_800_000;
 
 /// `[agent]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,6 +40,10 @@ pub struct AgentSettings {
     /// longer one is not waited for: no retry is sent, and the error says
     /// why. `0`: no server-asked wait at all.
     pub retry_after_max_wait_ms: u64,
+    /// Maximum time with no stream event before considering a stream stalled.
+    pub stream_idle_timeout_ms: u64,
+    /// Maximum time waiting for initial response headers from a provider.
+    pub response_timeout_ms: u64,
 }
 
 impl Default for AgentSettings {
@@ -41,6 +53,8 @@ impl Default for AgentSettings {
             reasoning: None,
             max_tokens: None,
             retry_after_max_wait_ms: RETRY_AFTER_MAX_WAIT_MS,
+            stream_idle_timeout_ms: STREAM_IDLE_TIMEOUT_MS,
+            response_timeout_ms: RESPONSE_TIMEOUT_MS,
         }
     }
 }
@@ -54,6 +68,8 @@ pub(crate) struct FileAgent {
     reasoning: Option<String>,
     max_tokens: Option<u32>,
     retry_after_max_wait_ms: Option<u64>,
+    stream_idle_timeout_ms: Option<serde_json::Value>,
+    response_timeout_ms: Option<serde_json::Value>,
 }
 
 /// The diagnostic of a config file that still has a `permissions` section:
@@ -72,10 +88,20 @@ pub fn from_config_json(text: &str) -> Result<AgentSettings, String> {
 
 /// Parse `agent` from an already-parsed JSON document.
 pub fn from_json_doc(value: &serde_json::Value) -> Result<AgentSettings, String> {
+    from_json_doc_with_diagnostics(value).map(|(agent, _)| agent)
+}
+
+/// Parse `agent` from an already-parsed JSON document, validating timeout
+/// bounds per field so an out-of-range timeout falls back to its default with
+/// a diagnostic without discarding other keys in `[agent]`.
+pub(crate) fn from_json_doc_with_diagnostics(
+    value: &serde_json::Value,
+) -> Result<(AgentSettings, Vec<String>), String> {
     let Some(obj) = value.as_object() else {
         return Err("configuration must be a JSON object".into());
     };
     let mut agent = AgentSettings::default();
+    let mut diagnostics = Vec::new();
     if let Some(section) = obj.get("agent")
         && !section.is_null()
     {
@@ -88,14 +114,56 @@ pub fn from_json_doc(value: &serde_json::Value) -> Result<AgentSettings, String>
                 "agent: model `{m}` must be `provider_id/model_id` as in ~/.bricks/config.json"
             ));
         }
+        let stream_idle_timeout_ms = parse_timeout_ms(
+            "stream_idle_timeout_ms",
+            f.stream_idle_timeout_ms,
+            STREAM_IDLE_TIMEOUT_MS,
+            &mut diagnostics,
+        );
+        let response_timeout_ms = parse_timeout_ms(
+            "response_timeout_ms",
+            f.response_timeout_ms,
+            RESPONSE_TIMEOUT_MS,
+            &mut diagnostics,
+        );
         agent = AgentSettings {
             model: f.model,
             reasoning: f.reasoning,
             max_tokens: f.max_tokens,
             retry_after_max_wait_ms: f.retry_after_max_wait_ms.unwrap_or(RETRY_AFTER_MAX_WAIT_MS),
+            stream_idle_timeout_ms,
+            response_timeout_ms,
         };
     }
-    Ok(agent)
+    Ok((agent, diagnostics))
+}
+
+fn parse_timeout_ms(
+    key: &str,
+    raw: Option<serde_json::Value>,
+    default_ms: u64,
+    diagnostics: &mut Vec<String>,
+) -> u64 {
+    let Some(val) = raw.filter(|v| !v.is_null()) else {
+        return default_ms;
+    };
+    match val.as_u64() {
+        Some(ms) if (MIN_AGENT_TIMEOUT_MS..=MAX_AGENT_TIMEOUT_MS).contains(&ms) => ms,
+        Some(ms) => {
+            diagnostics.push(format!(
+                "agent.{key} must be between {MIN_AGENT_TIMEOUT_MS} and {MAX_AGENT_TIMEOUT_MS} ms \
+                 (got {ms}; default {default_ms} ms used)"
+            ));
+            default_ms
+        }
+        None => {
+            diagnostics.push(format!(
+                "agent.{key} must be an integer between {MIN_AGENT_TIMEOUT_MS} and \
+                 {MAX_AGENT_TIMEOUT_MS} ms (default {default_ms} ms used)"
+            ));
+            default_ms
+        }
+    }
 }
 
 #[cfg(test)]

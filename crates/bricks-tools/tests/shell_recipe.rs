@@ -9,7 +9,7 @@
 #![cfg(unix)]
 
 use bricks_tools::bash::BashTool;
-use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle};
+use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobsHandle};
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::shell::bash::RunStatus;
 use bricks_tools::shell::{self, ShellConfig, procs};
@@ -161,7 +161,7 @@ async fn job_output_pages_follow_the_cursor_without_omission() {
         .unwrap()
         .to_string();
     let task = reg.view(&id, None).unwrap().task;
-    let job = JobTool::new(Arc::clone(&reg));
+    let job = BashTool::with_jobs(Arc::clone(&reg));
 
     let mut offset = 0u64;
     let mut seen: Vec<(u64, String)> = Vec::new();

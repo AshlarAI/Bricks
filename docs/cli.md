@@ -64,7 +64,7 @@ bricks --workspace ./my-project run "Describe this project."
 
 A session of the `bricks` command or of Bricks Desktop has these tools:
 
-* **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `Glob`, `Grep`, `CodeScout`, `CodeStats`, `Bash`, `Job`, `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
+* **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `Glob`, `Grep`, `CodeScout`, `CodeStats`, `Bash`, `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
 * **`CodeSearch`**: added when semantic search is set up (see `docs/semantic.md`).
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
@@ -212,7 +212,9 @@ Events (`type`):
 | `search_results` | `query, status, hits[{path, line, column, text}], omitted, notes?, elapsed_ms` | answer to `search`; `line`/`column` 1-based, column in characters; `status`: `complete`, `partial` (a limit was reached: absence proves nothing), `cancelled`, `error` |
 | `agent_spawned` | `agent{agent_id, parent_id?, root_run_id, tool_call_id?, batch_index?, background, depth, profile, profile_source, profile_revision, model{requested, applied, reason?}, reasoning{…}, workspace, isolation, branch?, task, created_at}` | a sub-agent was created (see `docs/agents.md`); `tool_call_id` is the parent's call |
 | `agent_state` | `agent_id, state, reason?, execution` | `queued`, `waiting_admission`, `starting`, `running`, `cancelling`, then one of `completed`, `incomplete`, `failed`, `cancelled`, `interrupted` (found unfinished when the session reopened) |
-| `agent_text` | `agent_id, text` | what a sub-agent wrote in one turn, whole (not streamed) |
+| `agent_text_delta` | `agent_id, text` | a text delta streamed by a sub-agent |
+| `agent_thinking_delta` | `agent_id, text` | a reasoning delta streamed by a sub-agent |
+| `agent_stream_retry` | `agent_id, attempt, max, reason, delay_ms` | a sub-agent's streaming response failed mid-stream and is being retried |
 | `agent_tool_started` / `agent_tool_finished` | `agent_id, tool_call_id, name, input` / `…, is_error, duration_ms, executed?, status?, output?, output_truncated?` | the sub-agent's tool calls ; `output` is cut to 96 KiB |
 | `agent_finished` | `result{agent_id, execution, profile, status, termination?, error?, summary, files_changed, commands, warnings, turns, usage, duration_ms, model, reasoning?, workspace, transcript?, changeset?, branch?, skills?}` | the compact result; its usage is not in the run's `usage` events (see `run_usage`) |
 | `agent_profiles` | `profiles[{name, description, scope, source, valid, error?, shadows}], total, page, diagnostics?` | answer to `list_agent_profiles` / `reload_agent_profiles` |

@@ -5,12 +5,13 @@ use crate::context::{ContextBreakdown, ContextChars, ModelView, RequestView};
 use crate::events::{AgentEvent, CompactReason};
 use crate::{Agent, AgentOutput, ToolCallRecord, UserInput};
 use bricks_hooks::{HookAction, HookContext, HookEvent};
-use bricks_provider::{CompletionRequest, ProviderOptions, StreamAccumulator};
+use bricks_provider::{CompletionRequest, ProviderOptions};
 use bricks_tools::{ToolContext, ToolResult};
 use bricks_types::*;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+mod attempt;
 mod context;
 mod dispatch;
 mod history;
@@ -36,7 +37,7 @@ use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
 use tools::MAX_TOOL_ERRORS_PER_TOOL;
 use tools::{
     CallSlot, FinishedCall, UNPLACED, call_future, error_budget_note, interrupted_text,
-    keep_interrupted_answer, publish_call, tool_result_block, tool_result_with_media,
+    publish_call, tool_result_block, tool_result_with_media,
 };
 
 // ─── Retry jitter ────────────────────────────────────────────────────────────
@@ -68,7 +69,7 @@ fn append_user_context_note(agent: &Agent, note: String, reason: &'static str) {
 }
 
 /// Simple pseudo-random jitter for retry delays (no external crate needed).
-fn rand_jitter() -> u64 {
+pub(super) fn rand_jitter() -> u64 {
     use std::time::SystemTime;
     let seed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -701,6 +702,7 @@ async fn run_loop(
         push_message(agent, Message::user_blocks(blocks));
     }
     let mut overflow_recoveries: u32 = 0;
+    let mut stream_recoveries: u32 = 0;
 
     capture.start_idx = agent.messages.lock().len();
     let mut turn: u32 = 0;
@@ -725,22 +727,8 @@ async fn run_loop(
     // Progress of long tool calls (shell commands) reaches the event stream.
     // Weak: the agent's extensions outlive the run, the stream must not.
     {
-        let tx = event_tx.downgrade();
-        let reporters_emit = agent.emit_handle();
-        agent
-            .extensions
-            .insert(bricks_tools::shell::ProgressSink(Arc::new(
-                move |tool: &str, message: &str| {
-                    let event = AgentEvent::ToolProgress {
-                        name: tool.to_string(),
-                        message: message.to_string(),
-                    };
-                    if let Some(tx) = tx.upgrade() {
-                        let _ = tx.try_send(event.clone());
-                    }
-                    reporters_emit(event);
-                },
-            )));
+        let sink = make_progress_sink(&event_tx, agent.emit_handle());
+        agent.extensions.insert(sink);
     }
     // Sub-agents started by this run are cancelled with it.
     agent
@@ -1007,203 +995,28 @@ async fn run_loop(
             })
             .await;
 
-        // Send to provider with automatic retry on transient errors
-        let mut retry_count = 0u32;
-        const MAX_RETRIES: u32 = 3;
-
-        let (mut rx, mut accumulator) = loop {
-            let req_clone = request.clone();
-            // `complete()` now awaits the provider's response headers before it
-            // returns (F-02) — that is what lets a 429 come back as a retryable
-            // `Err` instead of a stream event the retry loop can't see. But it
-            // also means this loop, not the stream loop below, is where the
-            // request spends its time-to-first-byte, and this loop is outside
-            // the `select!` that watches `cancel_token`. No provider configures
-            // a client timeout, so without this branch a cancel is ignored
-            // until the first byte arrives — forever, against a server that
-            // accepts the connection and then goes quiet.
-            let outcome = tokio::select! {
-                result = provider.complete(req_clone) => result,
-                _ = cancel.cancelled() => return Err(BricksError::Cancelled),
-            };
-            match outcome {
-                Ok(stream) => {
-                    break (stream.into_receiver(), StreamAccumulator::new());
-                }
-                Err(e)
-                    if e.is_context_overflow()
-                        && overflow_recoveries
-                            < agent.context.lock().policy().max_overflow_recoveries =>
-                {
-                    // The server says it does not fit: shrink, then resend.
-                    // Nothing ran yet for this turn, so no tool effect repeats.
-                    overflow_recoveries += 1;
-                    send(
-                        agent,
-                        Some(&event_tx),
-                        AgentEvent::Status(format!(
-                            "The server refused the request as too long ({e}); compacting."
-                        )),
-                    )
-                    .await;
-                    let outcome = run_compaction(
-                        agent,
-                        CompactReason::ContextOverflow,
-                        true,
-                        Some(&event_tx),
-                        cancel,
-                    )
-                    .await;
-                    if outcome == crate::compact::CompactionOutcome::Cancelled {
-                        return Err(BricksError::Cancelled);
-                    }
-                    if !outcome.is_compacted() {
-                        return Err(e);
-                    }
-                    request.messages = agent.messages.lock().clone();
-                    record_breakdown(agent, &request, turn);
-                    sent_version = agent.context.lock().version();
-                    continue;
-                }
-                Err(e) if e.is_retryable() && retry_count < MAX_RETRIES => {
-                    // MAX_RETRIES retries after the first call: four calls at
-                    // most. The delay follows the server's Retry-After when
-                    // provided, or local backoff (250, 500, 1000 ms + jitter).
-                    retry_count += 1;
-                    let server = e.retry_after();
-                    // A server's Retry-After beyond the budget is not waited
-                    // for, and no retry is sent: the run says why, at once.
-                    if let Some(asked) = server
-                        && asked > agent.retry_after_max_wait
-                    {
-                        let refusal = retry_budget_refusal(&e, asked, agent.retry_after_max_wait);
-                        tracing::warn!("{refusal}");
-                        return Err(refusal);
-                    }
-                    let delay = retry_delay(retry_count, rand_jitter(), server);
-                    let notice = retry_notice(&e, retry_count, MAX_RETRIES, delay);
-                    tracing::warn!(
-                        "{}: retry {}/{} in {} ms",
-                        retry_label(&e),
-                        retry_count,
-                        MAX_RETRIES,
-                        delay.as_millis()
-                    );
-                    let _ = event_tx.send(AgentEvent::Status(notice.clone())).await;
-                    agent.emit(AgentEvent::Status(notice));
-                    // Same reasoning as the `complete()` await above, and newly
-                    // load-bearing: until F-02 this sleep was unreachable, so
-                    // its uncancellability never showed. Three local retries
-                    // are up to ~2.2 s of it; a server's Retry-After may be more.
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = cancel.cancelled() => return Err(BricksError::Cancelled),
-                    }
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        };
-
-        let _ = event_tx
-            .send(AgentEvent::ModelResponseStart {
-                turn,
-                model: model.clone(),
-            })
-            .await;
-
-        let ((mut early, mut early_done, early_ids), received) = stream::receive(
+        let (response, (mut early, mut early_done, early_ids)) = match attempt::run_turn_attempt(
             agent,
+            &provider,
+            &model,
+            &mut request,
+            turn,
+            &mut sent_version,
+            &mut overflow_recoveries,
+            &mut stream_recoveries,
             &event_tx,
             &tool_ctx,
             &permissions,
             cancel,
-            turn,
-            provider.async_tool_calls(),
-            &mut rx,
-            &mut accumulator,
         )
-        .await;
-
-        if let stream::Received::Cancelled = received {
-            keep_interrupted_answer(
-                agent,
-                &event_tx,
-                &tool_ctx,
-                accumulator.finished_blocks(),
-                early,
-                early_done,
-                &early_ids,
-                "cancelled by the user",
-            )
-            .await;
-            crate::agents::spawn::settle_children(
-                &agent.extensions,
-                std::time::Duration::from_secs(10),
-            )
-            .await;
-            return Err(BricksError::Cancelled);
-        }
-
-        if let stream::Received::Failed(e) = received {
-            let allowed = agent.context.lock().policy().max_overflow_recoveries;
-            // A call already started may have had effects: the turn is not
-            // redone behind it.
-            if e.is_context_overflow() && overflow_recoveries < allowed && early_ids.is_empty() {
-                // Refused mid-stream before any tool ran: compact and redo the turn.
-                overflow_recoveries += 1;
-                let outcome = run_compaction(
-                    agent,
-                    CompactReason::ContextOverflow,
-                    true,
-                    Some(&event_tx),
-                    cancel,
-                )
-                .await;
-                if outcome == crate::compact::CompactionOutcome::Cancelled {
-                    return Err(BricksError::Cancelled);
-                }
-                if outcome.is_compacted() {
-                    // The same turn again: it produced nothing.
-                    turn = turn.saturating_sub(1);
-                    continue;
-                }
-            }
-            keep_interrupted_answer(
-                agent,
-                &event_tx,
-                &tool_ctx,
-                accumulator.finished_blocks(),
-                early,
-                early_done,
-                &early_ids,
-                "interrupted by an error",
-            )
-            .await;
-            return Err(e);
-        }
-
-        // Convert accumulated response (a stream closed before its end is
-        // an error, after which the calls started are kept as above).
-        let finished = (!early_ids.is_empty()).then(|| accumulator.finished_blocks());
-        let response = match accumulator.into_response() {
-            Ok(response) => response,
-            Err(e) => {
-                keep_interrupted_answer(
-                    agent,
-                    &event_tx,
-                    &tool_ctx,
-                    finished.unwrap_or_default(),
-                    early,
-                    early_done,
-                    &early_ids,
-                    "interrupted by an error",
-                )
-                .await;
-                return Err(e);
+        .await?
+        {
+            attempt::AttemptOutcome::Response { response, early } => (*response, early),
+            attempt::AttemptOutcome::CompactRedo => {
+                turn = turn.saturating_sub(1);
+                continue;
             }
         };
-        overflow_recoveries = 0;
         last_stop_reason = response.stop_reason.clone();
         _last_usage = response.usage.clone();
 
@@ -1921,11 +1734,94 @@ pub(crate) fn model_label(agent: &Agent) -> String {
     agent.selection().model_label()
 }
 
-async fn send(agent: &Agent, tx: Option<&mpsc::Sender<AgentEvent>>, event: AgentEvent) {
+pub(super) async fn send(agent: &Agent, tx: Option<&mpsc::Sender<AgentEvent>>, event: AgentEvent) {
     if let Some(tx) = tx {
         let _ = tx.send(event.clone()).await;
     }
     agent.emit(event);
+}
+
+struct ProgressSlot {
+    pending: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+    flushing: std::sync::atomic::AtomicBool,
+}
+
+/// Build a [`bricks_tools::shell::ProgressSink`] that retains the latest pending
+/// progress message per tool whenever `try_send` hits a full channel, flushing
+/// it as soon as capacity opens.
+pub fn make_progress_sink(
+    event_tx: &mpsc::Sender<AgentEvent>,
+    reporters_emit: impl Fn(AgentEvent) + Send + Sync + 'static,
+) -> bricks_tools::shell::ProgressSink {
+    use std::sync::atomic::Ordering;
+
+    let weak_tx = event_tx.downgrade();
+    let slot = Arc::new(ProgressSlot {
+        pending: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        flushing: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    bricks_tools::shell::ProgressSink(Arc::new(move |tool: &str, message: &str| {
+        let event = AgentEvent::ToolProgress {
+            name: tool.to_string(),
+            message: message.to_string(),
+        };
+        if let Some(tx) = weak_tx.upgrade() {
+            let mut pending = slot.pending.lock();
+            if pending.contains_key(tool) {
+                pending.insert(tool.to_string(), message.to_string());
+            } else if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(event.clone()) {
+                pending.insert(tool.to_string(), message.to_string());
+                if slot
+                    .flushing
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let weak_tx = weak_tx.clone();
+                    let slot = Arc::clone(&slot);
+                    tokio::spawn(async move {
+                        loop {
+                            let is_empty = slot.pending.lock().is_empty();
+                            if is_empty {
+                                slot.flushing.store(false, Ordering::Release);
+                                if slot.pending.lock().is_empty() {
+                                    return;
+                                }
+                                if slot
+                                    .flushing
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    )
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                continue;
+                            }
+                            let Some(tx) = weak_tx.upgrade() else {
+                                return;
+                            };
+                            let Ok(permit) = tx.reserve().await else {
+                                return;
+                            };
+                            let mut map = slot.pending.lock();
+                            if let Some(key) = map.keys().next().cloned() {
+                                let msg = map.remove(&key).unwrap();
+                                permit.send(AgentEvent::ToolProgress {
+                                    name: key,
+                                    message: msg,
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        reporters_emit(event);
+    }))
 }
 
 // ─── Progress check ──────────────────────────────────────────────────────────
@@ -2166,7 +2062,7 @@ fn benchmark_check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification
 
 /// The text of the request about to be sent, by source, kept with the
 /// context it describes (counts only, never the content).
-fn record_breakdown(agent: &Agent, request: &CompletionRequest, turn: u32) {
+pub(super) fn record_breakdown(agent: &Agent, request: &CompletionRequest, turn: u32) {
     let chars = ContextChars::of(request, model_view(agent).reasoning_resent);
     agent
         .context
@@ -2802,5 +2698,55 @@ mod wave_b_integration_tests {
             "after clear_context, full AGENTS.md must re-inject cleanly: {:?}",
             t4[0]
         );
+    }
+
+    #[tokio::test]
+    async fn progress_sink_retains_latest_message_when_channel_is_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let sink = make_progress_sink(&tx, |_| {});
+
+        // Fill the single slot before emitting progress events.
+        tx.send(AgentEvent::Status("busy".into())).await.unwrap();
+
+        (sink.0)("Bash", "step 1");
+        (sink.0)("Bash", "step 2");
+        (sink.0)("Bash", "step 3 final");
+        (sink.0)("McpTool", "mcp 1");
+        (sink.0)("McpTool", "mcp final");
+
+        // Drain the blocking item and let the background flusher deliver the retained updates.
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Status(_))));
+
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .expect("latest progress should flush promptly")
+                .expect("channel still open");
+            if let AgentEvent::ToolProgress { name, message } = ev {
+                received.push((name, message));
+            } else {
+                panic!("expected ToolProgress, got {ev:?}");
+            }
+        }
+        received.sort();
+        assert_eq!(
+            received,
+            vec![
+                ("Bash".to_string(), "step 3 final".to_string()),
+                ("McpTool".to_string(), "mcp final".to_string()),
+            ]
+        );
+
+        // Subsequent progress events after the backlog drained deliver directly in order.
+        (sink.0)("Bash", "step 4");
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            ev,
+            AgentEvent::ToolProgress { name, message } if name == "Bash" && message == "step 4"
+        ));
     }
 }

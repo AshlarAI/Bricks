@@ -38,7 +38,7 @@ pub trait Tool: Send + Sync {
     /// Category for grouping
     fn category(&self) -> ToolCategory { ToolCategory::Custom }
 
-    /// The job registry this tool records or reads jobs in (`Bash`, `Job`)
+    /// The job registry this tool records or reads jobs in (`Bash`)
     fn job_registry(&self) -> Option<Arc<JobRegistry>> { None }
 
     /// The same tool on `registry`, for a tool that works with jobs
@@ -110,11 +110,11 @@ Convenience functions that return pre-configured tool collections:
 
 | Function | Count | Tools Included |
 |----------|-------|----------------|
-| `bricks::tools::all()` | 13 on Unix, 12 on Windows | `coding()` plus `TodoWrite` |
-| `bricks::tools::coding()` | 12 on Unix, 11 on Windows | filesystem + shell_with_jobs (on a fresh registry) + web |
-| `bricks::tools::filesystem()` | 8 | Read (text and images), Write, Edit, ApplyPatch, Glob, Grep, CodeScout, CodeStats |
-| `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` is refused), `PowerShell` on Windows |
-| `bricks::tools::shell_with_jobs(registry)` | 2 on Unix, 1 on Windows | `Bash` and `Job` on `registry` on Unix, `PowerShell` on Windows |
+| `bricks::tools::all()` | 11 | `coding()` plus `TodoWrite` |
+| `bricks::tools::coding()` | 10 | filesystem + shell_with_jobs (on a fresh registry) + web |
+| `bricks::tools::filesystem()` | 7 | Read (text and images), Write, Edit, ApplyPatch, Glob, Grep, CodeStats |
+| `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` and job actions are refused), `PowerShell` on Windows |
+| `bricks::tools::shell_with_jobs(registry)` | 1 | `Bash` on `registry` on Unix, `PowerShell` on Windows |
 | `bricks::tools::web()` | 2 | WebFetch, WebSearch |
 | `bricks::tools::planning()` | 1 | TodoWrite |
 | `bricks::tools::none()` | 0 | Empty (for chat-only agents) |
@@ -138,15 +138,14 @@ The permission level is the one each tool declares in code (`permission_level()`
 
 `CodeSearchTool` (`CodeSearchTool::with_embeddings`) is not included in `filesystem()`: add it separately when an embedding provider is set up.
 
-**Shell (3 tools)**
+**Shell (2 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `BashTool` | Execute | Run a command as its own process, started from the session's state. Timeout, output bounded. Foreground commands run until completion or `timeout`; `background: true` starts a job at once. With `BashTool::default()` (no registry), `background: true` is refused before it starts. |
-| `JobTool` | Execute (`stop`) / ReadOnly (`list`, `status`, `output`, `wait`) | List, inspect, read, wait for and stop the jobs of the calling agent. Needs the `JobOwner` identity in the tool context, which the runner sets. |
+| `BashTool` | Execute (`run` unsafe, `stop`) / ReadOnly (`run` safe, `list`, `status`, `output`, `wait`) | Run a command as its own process (`action: "run"`), or list, inspect, read, wait for and stop the calling agent's background jobs. With `BashTool::default()` (no registry), `background: true` and job actions are refused before anything starts. |
 | `PowerShellTool` | Execute | Windows PowerShell execution, with one interpreter per session. |
 
-`BashTaskStatus`, `BashTaskOutput` and `BashTaskStop` are removed. A call to one of them is an unknown tool.
+`BashTaskStatus`, `BashTaskOutput`, `BashTaskStop` and `Job` are removed. A call to one of them is an unknown tool.
 
 **Web (2 tools)**
 
@@ -444,10 +443,10 @@ A job is a command started with `background: true` that keeps running after its 
 
 | Function | Tools |
 |---|---|
-| `shell()` | `BashTool::default()` on Unix (no registry: `background: true` is refused before it starts), `PowerShellTool` on Windows |
-| `shell_with_jobs(registry)` | `BashTool` and `JobTool` on `registry` on Unix, `PowerShellTool` on Windows |
+| `shell()` | `BashTool::default()` on Unix (no registry: `background: true` and job actions are refused before anything starts), `PowerShellTool` on Windows |
+| `shell_with_jobs(registry)` | `BashTool` on `registry` on Unix, `PowerShellTool` on Windows |
 | `coding()`, `all()` | `shell_with_jobs` on a fresh registry |
-| `on_job_registry(tools, &registry)` | Each tool whose `job_registry()` is set moves to `registry` (`on_job_registry()`); `JobTool` is added when Bash is present without it |
+| `on_job_registry(tools, &registry)` | Each tool whose `job_registry()` is set moves to `registry` (`on_job_registry()`) |
 
 ```rust
 use std::sync::Arc;
@@ -458,6 +457,6 @@ let tools = bricks_tools::shell_with_jobs(Arc::clone(&registry));
 
 When an agent is built, `AgentBuilder::build` looks at its job tools. If its extensions hold a `JobsHandle` (sessions and sub-agents get one), the tools are put on that registry. Otherwise the registry of the tools becomes the agent's `JobsHandle`. Tools on two different registries are refused with `BricksError::Config` before any model call.
 
-A job belongs to the agent that started it: `JobTool` and `Bash` read the `JobOwner` in the tool context, which the runner sets for each agent. Without an owner, `Bash` refuses `background: true`, and `Job` answers with an error.
+A job belongs to the agent that started it: `Bash` reads the `JobOwner` in the tool context, which the runner sets for each agent. Without an owner, `Bash` refuses `background: true` and job actions with an error.
 
 Code that reads a job's output uses `Task::read(stream, OutputPosition::Offset(n) | OutputPosition::Tail, limit)` (`bricks_tools::shell::background`). It returns a `Page`: its lines with their absolute line numbers, its totals, and `evicted`, the number of lines no longer in memory.

@@ -1,6 +1,6 @@
 ---
 title: Background Tasks
-description: Background shell commands and the Job tool, parallel sub-agents, and sub-agent worktree isolation.
+description: Background shell commands through Bash, parallel sub-agents, and sub-agent worktree isolation.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
@@ -8,7 +8,7 @@ import { TypeTable } from 'fumadocs-ui/components/type-table';
 
 # Background Tasks
 
-Bricks keeps long work running without holding the conversation. A shell command can be started in the background with `Bash` (`background: true`), and the model follows it with `Job`. Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
+Bricks keeps long work running without holding the conversation. A shell command can be started in the background with `Bash` (`background: true`), and the model follows it through `Bash` job actions (`list`, `status`, `output`, `wait`, `stop`). Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
 
 ---
 
@@ -43,21 +43,19 @@ With `background: true`, `Bash` starts the command in the background and returns
 * **Running is not ready.** With `ready_pattern`, readiness is reported when a line matches. Without it, the result says readiness was not checked.
 * **Ready is not proof.** Readiness does not show that a service works. Check it with a request of its own.
 
-### Tools
+### Job Actions on `Bash`
 
-#### Job
-
-The calling agent's jobs, with one action per call. `action` defaults to `list`. Every other action needs the `job_id` that `Bash` returned.
+The calling agent's jobs are managed on `Bash` with `action`. Every action except `list` and `run` needs the `job_id` that `Bash` returned.
 
 | action | effect |
 |---|---|
 | `list` | your jobs: state, exit code or signal, pid, duration, readiness, lines and bytes per stream, working directory, command |
 | `status` | the same line, then the raw log paths: live while the job runs, durable copies once kept |
 | `output` | `stdout` or `stderr`, from line `offset` (0-based) for `limit` lines (200 by default, 2000 at most), or the last `limit` lines with `tail`. A header gives the range, the totals, what is no longer in memory and the next offset. Output is bounded in bytes: a line longer than the page is cut and marked |
-| `wait` | until the job ends or `timeout_ms` (60000 by default, 600000 at most). A timeout stops nothing |
+| `wait` | until the job ends or `timeout` (60000 ms by default, 600000 at most). A timeout stops nothing |
 | `stop` | TERM to the process group and its tree, a grace period (2 s), then KILL. Idempotent: a job that already ended is a success |
 
-Unknown fields and out-of-range values are refused, not corrected. A job that is not yours, or an unknown id, gets `No accessible job with this id`: the same answer in both cases.
+Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, not corrected. A job that is not yours, or an unknown id, gets `No accessible job with this id`: the same answer in both cases.
 
 **Permission:** Execute for `stop`; ReadOnly for `list`, `status`, `output` and `wait`.
 
@@ -69,13 +67,13 @@ The full input and output of each action are in `docs/shell.md` in the repositor
 Bash { command: "npm run dev", background: true, ready_pattern: "ready in \\d+", timeout: 30000 }
    → Started job job_… (pid …); state running; readiness is reported when a line matches
 
-Job { action: "output", job_id: "job_…", stream: "stdout", offset: 0, limit: 50 }
+Bash { action: "output", job_id: "job_…", stream: "stdout", offset: 0, limit: 50 }
    → the first lines of output, and the next offset to read on from
 
 Bash { command: "curl -fsS http://localhost:3000/health" }
    → checks the service itself: readiness alone is not proof
 
-Job { action: "stop", job_id: "job_…" }
+Bash { action: "stop", job_id: "job_…" }
 ```
 
 ### Limits and Lifetime
@@ -85,10 +83,10 @@ Job { action: "stop", job_id: "job_…" }
 * **Lifetime.** A background job survives the turn that started it and ends with the session. A sub-agent's jobs stop when it ends, and no job outlives Bricks.
 * **Bounded capture.** Per stream, 5 000 lines and 1 MiB (`[background] output_buffer_bytes`) are kept in memory; a line longer than 64 KiB is cut and marked. Raw logs are kept up to 50 MiB per stream in the session's directory, and copied there when the job ends.
 * **Events.** `job_started`, `job_output` (throttled counts, never the text) and `job_finished`.
-* **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` is refused before it starts, while foreground commands still run. See [Built-in Tools](/docs/built-in-tools) for the sets.
+* **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` and job actions are refused before anything starts, while foreground commands still run. See [Built-in Tools](/docs/built-in-tools) for the sets.
 
 <Callout>
-Prefer `background: true` to `cmd &` inside a foreground command, and use `Job` `wait` instead of `sleep` polling. The leftovers of `cmd &` are stopped when that command ends.
+Prefer `background: true` to `cmd &` inside a foreground command, and use `Bash` `wait` instead of `sleep` polling. The leftovers of `cmd &` are stopped when that command ends.
 </Callout>
 
 ---

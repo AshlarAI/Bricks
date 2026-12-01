@@ -43,6 +43,13 @@ pub fn is_shell_tool(name: &str) -> bool {
     SHELL_TOOLS.contains(&name)
 }
 
+fn is_job_action(input: &serde_json::Value) -> bool {
+    input
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|a| a != "run")
+}
+
 pub struct RunRecordStore {
     dir: PathBuf,
     /// Serialises appends and deletions; sessions deleted by this process.
@@ -241,6 +248,8 @@ pub struct RunBuilder {
     command_at: HashMap<(Option<String>, String), usize>,
     /// Command text of the shell calls started and not finished yet.
     started: HashMap<(Option<String>, String), String>,
+    /// Shell calls that are background job actions (not commands).
+    ignored_shell: HashSet<(Option<String>, String)>,
     jobs: Vec<JobSeen>,
     /// Text segments of the answer, in order.
     segments: Vec<String>,
@@ -264,6 +273,7 @@ impl RunBuilder {
             commands: Vec::new(),
             command_at: HashMap::new(),
             started: HashMap::new(),
+            ignored_shell: HashSet::new(),
             jobs: Vec::new(),
             segments: Vec::new(),
             current: String::new(),
@@ -353,7 +363,11 @@ impl RunBuilder {
         self.cut();
         if is_shell_tool(name) {
             let key = (agent.map(String::from), tool_call_id.to_string());
-            self.started.insert(key, command_of(input));
+            if is_job_action(input) {
+                self.ignored_shell.insert(key);
+            } else {
+                self.started.insert(key, command_of(input));
+            }
         }
     }
 
@@ -375,6 +389,9 @@ impl RunBuilder {
         }
         let owner = agent.map(String::from);
         let key = (owner.clone(), tool_call_id.to_string());
+        if self.ignored_shell.remove(&key) {
+            return false;
+        }
         let command = self.started.remove(&key).unwrap_or_default();
         if executed == Some(false) {
             return false;
@@ -1585,5 +1602,35 @@ mod revision_tests {
             "deleting the session removes its set-aside records"
         );
         assert!(store.list("s1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn bash_job_actions_are_not_recorded_as_commands() {
+        let mut run = RunBuilder::new("r1".into(), Some(0), "go".into(), 0);
+        for (id, input) in [
+            ("c1", serde_json::json!({ "action": "list" })),
+            (
+                "c2",
+                serde_json::json!({ "action": "output", "job_id": "job_1" }),
+            ),
+            (
+                "c3",
+                serde_json::json!({ "action": "stop", "job_id": "job_1" }),
+            ),
+        ] {
+            run.tool_started(None, id, "Bash", &input);
+            assert!(!run.tool_finished(
+                None,
+                id,
+                "Bash",
+                false,
+                1,
+                Some("ok"),
+                Some(true),
+                Some("success")
+            ));
+        }
+        run.finish("succeeded", 10);
+        assert!(run.to_record(Some(0)).commands.is_empty());
     }
 }

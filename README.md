@@ -79,7 +79,7 @@ It runs natively, without Electron, so it opens in a blink and stays light on me
   |---|---|
   | Files | `Read` (text and images), `Write`, `Edit`, `ApplyPatch` |
   | Search and code | `Glob`, `Grep`, `CodeSearch`, `CodeScout`, `CodeStats` |
-  | Commands | `Bash`, `PowerShell`, `Job` |
+  | Commands | `Bash`, `PowerShell` |
   | Web | `WebFetch`, `WebSearch` |
   | Planning and skills | `TodoWrite`, `Skill`, `Ask` (interactive sessions) |
   | Sub-agents | `Agent`, `Managent`, `Messagent` |

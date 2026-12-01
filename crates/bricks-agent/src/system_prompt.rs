@@ -361,21 +361,15 @@ fn english_list(items: &[&str]) -> String {
 }
 
 /// Exploration, editing, and shell guidance naming only the announced tools
-/// among `Glob`, `Grep`, `Read`, `Edit`, `Write`, `Bash` (and `Job` only when
-/// both `Bash` and `Job` are announced).
+/// among `Glob`, `Grep`, `Read`, `Edit`, `Write`, and `Bash`.
 fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     let explore: Vec<&str> = ["Glob", "Grep", "Read"]
         .into_iter()
         .filter(|t| has(t))
         .collect();
     let edit: Vec<&str> = ["Edit", "Write"].into_iter().filter(|t| has(t)).collect();
-    let shell = has("Bash").then(|| {
-        if has("Job") {
-            "Bash (with Job for background work) when dedicated tools do not fit"
-        } else {
-            "Bash when dedicated tools do not fit"
-        }
-    });
+    let shell =
+        has("Bash").then_some("Bash (including background work) when dedicated tools do not fit");
 
     let explore_part = (!explore.is_empty()).then(|| {
         format!(
@@ -714,7 +708,6 @@ mod tests {
         "Edit",
         "Write",
         "Bash",
-        "Job",
         "browser_read_page",
         "memory_search",
         "memory_write",
@@ -757,7 +750,6 @@ mod tests {
                     "Edit",
                     "Write",
                     "Bash",
-                    "Job",
                     "memory_search",
                     "memory_write",
                     "memory_update",
@@ -801,18 +793,13 @@ mod tests {
     }
 
     #[test]
-    fn the_bash_bullet_names_job_only_when_both_are_announced() {
+    fn the_bash_bullet_includes_background_work_without_naming_job() {
         let alone = bricks_foundation(&tools(&["Bash"]));
         assert!(
-            alone.contains("- Use Bash when dedicated tools do not fit.") && !alone.contains("Job"),
+            alone.contains(
+                "- Use Bash (including background work) when dedicated tools do not fit."
+            ) && !alone.contains("Job"),
             "{alone}"
-        );
-        let with_job = bricks_foundation(&tools(&["Bash", "Job"]));
-        assert!(
-            with_job.contains(
-                "- Use Bash (with Job for background work) when dedicated tools do not fit."
-            ),
-            "{with_job}"
         );
         let job_only = bricks_foundation(&tools(&["Job"]));
         assert!(
@@ -879,15 +866,15 @@ mod tests {
         let f = bricks_foundation(&tools(&["Read", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with Read, batching independent lookups; use Bash when dedicated tools do not fit."
+                "- Explore with Read, batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
             ),
             "{f}"
         );
 
-        let f = bricks_foundation(&tools(&["Edit", "Bash", "Job"]));
+        let f = bricks_foundation(&tools(&["Edit", "Bash"]));
         assert!(
             f.contains(
-                "- Use Edit after reading the relevant context, and Bash (with Job for background work) when dedicated tools do not fit."
+                "- Use Edit after reading the relevant context, and Bash (including background work) when dedicated tools do not fit."
             ),
             "{f}"
         );

@@ -386,19 +386,42 @@ pub struct CompletionResponse {
 /// A streaming response from a provider. Wraps a channel of StreamEvents.
 pub struct CompletionStream {
     rx: mpsc::Receiver<StreamEvent>,
+    streaming: bool,
 }
 
 impl CompletionStream {
     pub fn new(rx: mpsc::Receiver<StreamEvent>) -> Self {
-        Self { rx }
+        Self {
+            rx,
+            streaming: true,
+        }
+    }
+
+    pub fn non_streaming(rx: mpsc::Receiver<StreamEvent>) -> Self {
+        Self {
+            rx,
+            streaming: false,
+        }
+    }
+
+    pub fn with_streaming(mut self, streaming: bool) -> Self {
+        self.streaming = streaming;
+        self
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.streaming
     }
 
     /// Consume the stream and collect into a complete response.
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
         while let Some(event) = self.rx.recv().await {
-            if let StreamEvent::Error { message } = &event {
-                return Err(BricksError::Provider(message.clone()));
+            if let StreamEvent::Error { message, kind } = &event {
+                return Err(BricksError::StreamInterrupted {
+                    kind: *kind,
+                    message: message.clone(),
+                });
             }
             acc.process_event(event);
         }

@@ -8,7 +8,8 @@ mod common;
 
 use bricks_agent::Agent;
 use bricks_tools::Extensions;
-use bricks_tools::jobs::{JobRegistry, JobSettings, JobTool, JobsHandle, NO_ACCESSIBLE_JOB};
+use bricks_tools::bash::BashTool;
+use bricks_tools::jobs::{JobRegistry, JobSettings, JobsHandle, NO_ACCESSIBLE_JOB};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -142,10 +143,10 @@ fn registry() -> Arc<JobRegistry> {
 fn tools_on_two_registries_without_a_handle_are_refused_at_build() {
     let work = tempfile::tempdir().unwrap();
     let mut tools = bricks_tools::shell_with_jobs(registry());
-    tools.push(Box::new(JobTool::new(registry())));
+    tools.push(Box::new(BashTool::with_jobs(registry())));
     match builder(UNUSED, work.path()).tools(tools).build() {
         Err(BricksError::Config(msg)) => {
-            assert!(msg.contains("`Job`"), "{msg}");
+            assert!(msg.contains("`Bash`"), "{msg}");
             assert!(msg.contains("another job registry"), "{msg}");
         }
         Err(e) => panic!("wrong error: {e:?}"),
@@ -239,9 +240,9 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
                 "Bash",
                 json!({ "command": "sleep 30", "background": true }),
             ),
-            2 => tool_call("a3", "Job", json!({})),
-            3 => tool_call("a4", "Job", json!({ "action": "stop", "job_id": ids[0] })),
-            4 => tool_call("a5", "Job", json!({ "action": "stop", "job_id": ids[1] })),
+            2 => tool_call("a3", "Bash", json!({ "action": "list" })),
+            3 => tool_call("a4", "Bash", json!({ "action": "stop", "job_id": ids[0] })),
+            4 => tool_call("a5", "Bash", json!({ "action": "stop", "job_id": ids[1] })),
             _ => text("ok"),
         };
         step += 1;
@@ -276,25 +277,25 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
         let reply = match step_b {
             0 => tool_call(
                 "b1",
-                "Job",
+                "Bash",
                 json!({ "action": "status", "job_id": parent_ids[0] }),
             ),
             1 => tool_call(
                 "b2",
-                "Job",
+                "Bash",
                 json!({ "action": "output", "job_id": parent_ids[1] }),
             ),
             2 => tool_call(
                 "b3",
-                "Job",
-                json!({ "action": "wait", "job_id": parent_ids[0], "timeout_ms": 50 }),
+                "Bash",
+                json!({ "action": "wait", "job_id": parent_ids[0], "timeout": 50 }),
             ),
             3 => tool_call(
                 "b4",
-                "Job",
+                "Bash",
                 json!({ "action": "stop", "job_id": "job_000000000000" }),
             ),
-            4 => tool_call("b5", "Job", json!({})),
+            4 => tool_call("b5", "Bash", json!({ "action": "list" })),
             _ => text("ok"),
         };
         step_b += 1;
@@ -308,7 +309,7 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
     b.run("look").await.unwrap();
     let rb = tool_results(&b);
     for (i, r) in rb.iter().take(4).enumerate() {
-        assert!(r.starts_with("✗ [Job] Failed"), "{i}: {r}");
+        assert!(r.starts_with("✗ [Bash] Failed"), "{i}: {r}");
         assert!(r.contains(NO_ACCESSIBLE_JOB), "{i}: {r}");
     }
     assert!(rb[4].contains("You have no jobs"), "{}", rb[4]);
@@ -323,6 +324,7 @@ async fn the_removed_task_tools_are_unknown_to_an_agent() {
         tool_call("u1", "BashTaskOutput", json!({ "task_id": "bg-1" })),
         tool_call("u2", "BashTaskStatus", json!({})),
         tool_call("u3", "BashTaskStop", json!({ "task_id": "bg-1" })),
+        tool_call("u4", "Job", json!({ "action": "list" })),
         text("ok"),
     ]);
     let agent = builder(&url, work.path())
@@ -331,8 +333,8 @@ async fn the_removed_task_tools_are_unknown_to_an_agent() {
         .unwrap();
     agent.run("go").await.unwrap();
     let r = tool_results(&agent);
-    assert_eq!(r.len(), 3, "{r:?}");
-    for (name, result) in ["BashTaskOutput", "BashTaskStatus", "BashTaskStop"]
+    assert_eq!(r.len(), 4, "{r:?}");
+    for (name, result) in ["BashTaskOutput", "BashTaskStatus", "BashTaskStop", "Job"]
         .iter()
         .zip(&r)
     {
@@ -438,8 +440,8 @@ async fn waited_background_job_does_not_emit_duplicate_push_notification() {
             ),
             1 => tool_call(
                 "w2",
-                "Job",
-                json!({ "action": "wait", "job_id": ids[0], "timeout_ms": 5000 }),
+                "Bash",
+                json!({ "action": "wait", "job_id": ids[0], "timeout": 5000 }),
             ),
             _ => text("done"),
         };

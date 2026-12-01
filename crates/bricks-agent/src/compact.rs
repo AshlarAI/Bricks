@@ -849,7 +849,7 @@ pub async fn compact_history_with(
                 let mut acc = bricks_provider::StreamAccumulator::new();
                 let mut stream_error = None;
                 while let Some(event) = rx.recv().await {
-                    if let StreamEvent::Error { message } = &event {
+                    if let StreamEvent::Error { message, .. } = &event {
                         stream_error = Some(message.clone());
                     }
                     acc.process_event(event);

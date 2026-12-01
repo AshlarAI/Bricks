@@ -7,7 +7,7 @@ A Bricks agent can delegate a self-contained task to a **sub-agent** using the `
 | `Agent` | Starts one sub-agent (`prompt`) or several (`missions`, up to 16). |
 | `Managent` | Lists and inspects sub-agents, waits (`any` or `all`), reads results, resumes or cancels sub-agents, and manages ChangeSets. |
 | `Messagent` | Internal mail between the agents of one session. |
-| `Job` | Reads and stops background shell commands (`Bash` with `background: true`). |
+| `Bash` | Runs shell commands (`run`) and manages background jobs (`list`, `status`, `output`, `wait`, `stop`). |
 
 Available profiles (built-in and custom) are loaded dynamically and embedded directly into the `Agent` tool description.
 

@@ -1,12 +1,15 @@
 // Unit tests for the one-line tool call (timeline ToolRow / ToolLine) and the resolved
 // approval trace: state, interruption, duration in ms. Reducer cases use hand-built envelopes.
 import { describe, expect, it } from 'vitest';
+import { setLanguage } from '../../src/lib/i18n/i18n';
+import { summarizeInput } from '../../src/lib/features/conversation/format';
 import { Conversation, type ToolItem } from '../../src/lib/state/conversation';
 import {
 	TOOL_LINE_LABEL,
 	approvalTrace,
 	formatToolDuration,
-	toolLineState
+	toolLineState,
+	toolTitle
 } from '../../src/lib/features/conversation/timeline/toolLine';
 import { EnvelopeFeed, PROJECT_ID, T0, openedSession } from './fixtures';
 
@@ -161,5 +164,42 @@ describe('tool calls in a reducer-built timeline', () => {
 		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-5', name: 'Edit', input: {} }));
 		conv.apply(feed.next({ type: 'run_finished', outcome: 'failed', failure: 'error', error: 'Quota', text: '', turns: 1 }));
 		expect(stateOf(conv, onlyTool(conv))).toBe('failed');
+	});
+});
+
+describe('Bash unified actions in summarizeInput and toolTitle', () => {
+	it('summarizes command and job actions in format.ts', () => {
+		expect(summarizeInput('Bash', { command: 'cargo test' })).toBe('cargo test');
+		expect(summarizeInput('Bash', { action: 'run', command: 'echo hi' })).toBe('echo hi');
+		expect(summarizeInput('Bash', { action: 'list' })).toBe('list');
+		expect(summarizeInput('Bash', { action: 'status', job_id: 'job_abc123' })).toBe('status job_abc123');
+		expect(summarizeInput('Bash', { action: 'output', job_id: 'job_abc123', tail: true })).toBe('output job_abc123');
+		expect(summarizeInput('Bash', { action: 'wait', job_id: 'job_abc123', timeout: 5000 })).toBe('wait job_abc123');
+		expect(summarizeInput('Bash', { action: 'stop', job_id: 'job_abc123' })).toBe('stop job_abc123');
+	});
+
+	it('picks the verb and label per Bash action in French and English', () => {
+		setLanguage('fr');
+		expect(toolTitle('Bash', { command: 'cargo test' }, 'running')).toBe('Exécute cargo test');
+		expect(toolTitle('Bash', { action: 'run', command: 'cargo test' }, 'done')).toBe('A exécuté cargo test');
+		expect(toolTitle('Bash', { action: 'list' }, 'running')).toBe('Consulte les tâches de fond');
+		expect(toolTitle('Bash', { action: 'list' }, 'done')).toBe('A consulté les tâches de fond');
+		expect(toolTitle('Bash', { action: 'status', job_id: 'job_1' }, 'running')).toBe('Consulte job_1');
+		expect(toolTitle('Bash', { action: 'output', job_id: 'job_1' }, 'done')).toBe('A consulté job_1');
+		expect(toolTitle('Bash', { action: 'wait', job_id: 'job_1' }, 'running')).toBe('Consulte job_1');
+		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'running')).toBe('Arrête job_1');
+		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'done')).toBe('A arrêté job_1');
+
+		setLanguage('en');
+		expect(toolTitle('Bash', { command: 'cargo test' }, 'running')).toBe('Running cargo test');
+		expect(toolTitle('Bash', { action: 'run', command: 'cargo test' }, 'done')).toBe('Ran cargo test');
+		expect(toolTitle('Bash', { action: 'list' }, 'running')).toBe('Checking background jobs');
+		expect(toolTitle('Bash', { action: 'list' }, 'done')).toBe('Checked background jobs');
+		expect(toolTitle('Bash', { action: 'status', job_id: 'job_1' }, 'running')).toBe('Checking job_1');
+		expect(toolTitle('Bash', { action: 'output', job_id: 'job_1' }, 'done')).toBe('Checked job_1');
+		expect(toolTitle('Bash', { action: 'wait', job_id: 'job_1' }, 'running')).toBe('Checking job_1');
+		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'running')).toBe('Stopping job_1');
+		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'done')).toBe('Stopped job_1');
+		setLanguage('fr');
 	});
 });

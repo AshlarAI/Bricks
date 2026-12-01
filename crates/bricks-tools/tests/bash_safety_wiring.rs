@@ -85,6 +85,50 @@ fn bash_permission_level_for_classifies_readonly_forbidden_and_execute() {
     );
 }
 
+#[test]
+fn bash_job_actions_classify_permissions_and_concurrency() {
+    let tool = BashTool::default();
+
+    for action in ["list", "status", "output", "wait"] {
+        let input = json!({ "action": action, "job_id": "job_123" });
+        assert_eq!(
+            tool.permission_level_for(&input),
+            PermissionLevel::ReadOnly,
+            "{action} must be ReadOnly"
+        );
+        assert!(
+            tool.is_concurrent_safe(&input),
+            "{action} must be concurrent-safe"
+        );
+        // `action` is inspected before `command` (even if an unsafe command field is present).
+        let with_cmd = json!({ "action": action, "command": "rm -rf /" });
+        assert_eq!(
+            tool.permission_level_for(&with_cmd),
+            PermissionLevel::ReadOnly
+        );
+        assert!(tool.is_concurrent_safe(&with_cmd));
+    }
+
+    let stop = json!({ "action": "stop", "job_id": "job_123" });
+    assert_eq!(tool.permission_level_for(&stop), PermissionLevel::Execute);
+    assert!(!tool.is_concurrent_safe(&stop));
+
+    // Explicit `action: "run"` follows standard command classification.
+    let safe_run = json!({ "action": "run", "command": "ls -la" });
+    assert_eq!(
+        tool.permission_level_for(&safe_run),
+        PermissionLevel::ReadOnly
+    );
+    assert!(tool.is_concurrent_safe(&safe_run));
+
+    let unsafe_run = json!({ "action": "run", "command": "rm file.txt" });
+    assert_eq!(
+        tool.permission_level_for(&unsafe_run),
+        PermissionLevel::Execute
+    );
+    assert!(!tool.is_concurrent_safe(&unsafe_run));
+}
+
 #[tokio::test]
 async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
     let dir = tempfile::tempdir().unwrap();

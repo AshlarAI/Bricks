@@ -211,8 +211,7 @@ async fn run() {
     println!("  3. Shell Tools");
     println!("  ──────────────");
     {
-        // Bash on a job registry: a call with the default yield (10 s) and
-        // timeout (120 s) may hand its command over as a job, so it needs one.
+        // Bash on a job registry: background jobs need one.
         let tools = bricks_tools::shell_with_jobs(bricks_tools::jobs::JobRegistry::new(
             Default::default(),
             None,

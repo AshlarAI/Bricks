@@ -78,7 +78,8 @@ impl Provider for Spy {
             Some(Step::TextThenError) => {
                 let mut ev = text_events("partial ");
                 ev.push(StreamEvent::Error {
-                    message: "overloaded_error: please retry".into(),
+                    message: "protocol_error: malformed frame".into(),
+                    kind: bricks_types::StreamErrorKind::Protocol,
                 });
                 Ok(stream(ev))
             }

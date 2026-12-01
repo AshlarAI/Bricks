@@ -155,12 +155,18 @@ describe('commands of a run', () => {
 		]);
 	});
 
-	it('a non-shell tool is not a command', () => {
+	it('a non-shell tool and Bash job actions are not commands', () => {
 		const conv = openConversation();
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
 		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-j', name: 'Job', input: { action: 'output', job_id: 'job_1' } }));
 		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-j', name: 'Job', is_error: false, duration_ms: 1, output: '', executed: true, status: 'success' }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-b1', name: 'Bash', input: { action: 'list' } }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-b1', name: 'Bash', is_error: false, duration_ms: 1, output: '', executed: true, status: 'success' }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-b2', name: 'Bash', input: { action: 'output', job_id: 'job_1' } }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-b2', name: 'Bash', is_error: false, duration_ms: 1, output: '', executed: true, status: 'success' }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-b3', name: 'Bash', input: { action: 'stop', job_id: 'job_1' } }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-b3', name: 'Bash', is_error: false, duration_ms: 1, output: '', executed: true, status: 'success' }));
 		endRun(conv, feed);
 		expect(commands(conv)).toEqual([]);
 	});

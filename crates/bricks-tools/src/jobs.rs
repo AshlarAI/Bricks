@@ -1,12 +1,12 @@
 //! Commands as jobs: one registry per session over the shell's supervised
 //! tasks (`Bash` with `background: true`), with an owner, a
-//! quota, events, durable logs, and the `Job` tool (`list`, `status`,
+//! quota, events, durable logs, and the `Bash` job actions (`list`, `status`,
 //! `output`, `wait`, `stop`).
 //!
 //! * Every job is a background command (`background: true`), seen through
-//!   `Job` by the agent that started it.
+//!   `Bash` by the agent that started it.
 //! * A job belongs to the agent that started it (recorded with its root run
-//!   and workspace); only that agent sees it through `Job` (an id guessed
+//!   and workspace); only that agent sees it through `Bash` (an id guessed
 //!   from another agent or session gives nothing). Frontends see the
 //!   session's jobs.
 //! * It runs from a snapshot of its owner's shell (working directory,
@@ -196,7 +196,7 @@ impl JobRegistry {
         let n = running + table.reserved;
         if n >= self.settings.max_jobs {
             return Err(format!(
-                "{n} background job(s) already run or are starting in this session; the limit is {} ([background] max_jobs). Stop one first (Job stop).",
+                "{n} background job(s) already run or are starting in this session; the limit is {} ([background] max_jobs). Stop one first (Bash action \"stop\").",
                 self.settings.max_jobs
             ));
         }
@@ -330,7 +330,7 @@ impl JobRegistry {
             })
     }
 
-    /// The jobs `viewer` may see, with what `Job` shows of them.
+    /// The jobs `viewer` may see, with what `Bash` shows of them.
     pub fn views(&self, viewer: Option<&str>) -> Vec<JobView> {
         self.table
             .lock()
@@ -444,7 +444,7 @@ impl JobRegistry {
     }
 }
 
-/// A job as `Job` shows it.
+/// A job as `Bash` shows it.
 #[derive(Clone)]
 pub struct JobView {
     pub id: String,
@@ -523,7 +523,7 @@ impl JobView {
 /// What a job id the caller cannot see gets: the same answer whether it does
 /// not exist or belongs to another agent.
 pub const NO_ACCESSIBLE_JOB: &str = "No accessible job with this id. A job is visible only to the \
-    agent that started it. Use Job with action list to see your jobs.";
+    agent that started it. Use Bash with action \"list\" to see your jobs.";
 
 /// Marker of a line cut to fit a page.
 const PAGE_CUT: &str = " [truncated to fit the page; the whole line is in the raw log]";
@@ -531,268 +531,138 @@ const PAGE_CUT: &str = " [truncated to fit the page; the whole line is in the ra
 const PAGE_CUT_NO_RAW: &str =
     " [truncated to fit the page; the raw log is incomplete and may not hold the whole line]";
 
-/// `Job`: the calling agent's jobs, on its session's registry.
-pub struct JobTool {
-    registry: Arc<JobRegistry>,
-}
-
-impl JobTool {
-    pub fn new(registry: Arc<JobRegistry>) -> Self {
-        Self { registry }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum JobAction {
-    #[default]
-    List,
-    Status,
-    Output,
-    Wait,
-    Stop,
-}
-
-impl JobAction {
-    fn name(self) -> &'static str {
-        match self {
-            JobAction::List => "list",
-            JobAction::Status => "status",
-            JobAction::Output => "output",
-            JobAction::Wait => "wait",
-            JobAction::Stop => "stop",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum JobStream {
+pub(crate) enum JobStream {
     #[default]
     Stdout,
     Stderr,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JobInput {
-    #[serde(default)]
-    action: JobAction,
-    #[serde(default)]
-    job_id: Option<String>,
-    #[serde(default)]
-    stream: JobStream,
-    #[serde(default)]
-    offset: Option<u64>,
-    #[serde(default)]
-    limit: Option<u64>,
-    #[serde(default)]
-    tail: bool,
-    #[serde(default)]
-    timeout_ms: Option<u64>,
+#[derive(Debug, Clone)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum JobRequest {
+    List,
+    Status {
+        job_id: String,
+    },
+    Output {
+        job_id: String,
+        stream: JobStream,
+        offset: Option<u64>,
+        limit: Option<u64>,
+        tail: bool,
+    },
+    Wait {
+        job_id: String,
+        timeout: Option<u64>,
+    },
+    Stop {
+        job_id: String,
+    },
 }
 
-const DEFAULT_LIMIT: u64 = 200;
-const MAX_LIMIT: u64 = 2000;
-const DEFAULT_WAIT_MS: u64 = 60_000;
-const MAX_JOB_WAIT_MS: u64 = 600_000;
+pub(crate) const DEFAULT_LIMIT: u64 = 200;
+pub(crate) const MAX_LIMIT: u64 = 2000;
+pub(crate) const DEFAULT_WAIT_MS: u64 = 60_000;
+pub(crate) const MAX_JOB_WAIT_MS: u64 = 600_000;
 
-impl JobInput {
-    /// The values out of range are refused, never corrected.
-    fn check(&self) -> std::result::Result<(), String> {
-        if let Some(l) = self.limit
-            && !(1..=MAX_LIMIT).contains(&l)
-        {
-            return Err(format!(
-                "`limit` must be between 1 and {MAX_LIMIT} (got {l})."
-            ));
-        }
-        if let Some(t) = self.timeout_ms
-            && !(1..=MAX_JOB_WAIT_MS).contains(&t)
-        {
-            return Err(format!(
-                "`timeout_ms` must be between 1 and {MAX_JOB_WAIT_MS} (got {t})."
-            ));
-        }
-        if self.tail && self.offset.is_some() {
-            return Err(
-                "`tail` returns the last `limit` lines: give `tail` or `offset`, not both.".into(),
-            );
-        }
-        if self.action != JobAction::List
-            && self.job_id.as_deref().is_none_or(|id| id.trim().is_empty())
-        {
-            return Err(format!(
-                "`{}` needs a non-empty `job_id`. Use Job with action list to see your jobs.",
-                self.action.name()
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Tool for JobTool {
-    fn name(&self) -> &str {
-        "Job"
-    }
-
-    fn description(&self) -> &str {
-        "Follow your background jobs (started with Bash `background: true`, which gives a \
-         job_id). `list` (default): your jobs. `status`: one job, with its raw log paths. \
-         `output`: lines of stdout or stderr from `offset` (0-based), or the last `limit` lines \
-         with `tail`. `wait`: wait for its end up to `timeout_ms` (a timeout stops nothing). \
-         `stop`: TERM then KILL, idempotent. Running is not ready, and ready is not proof that a \
-         service works."
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
-    }
-
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        match input["action"].as_str() {
-            Some("stop") => PermissionLevel::Execute,
-            _ => PermissionLevel::ReadOnly,
-        }
-    }
-
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Shell
-    }
-
-    fn job_registry(&self) -> Option<Arc<JobRegistry>> {
-        Some(Arc::clone(&self.registry))
-    }
-
-    fn on_job_registry(&self, registry: &Arc<JobRegistry>) -> Option<Box<dyn Tool>> {
-        Some(Box::new(JobTool::new(Arc::clone(registry))))
-    }
-
-    fn input_schema(&self) -> Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["list", "status", "output", "wait", "stop"],
-                    "default": "list"
-                },
-                "job_id": { "type": "string", "minLength": 1 },
-                "stream": { "type": "string", "enum": ["stdout", "stderr"], "default": "stdout" },
-                "offset": { "type": "integer", "minimum": 0 },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_LIMIT,
-                    "default": DEFAULT_LIMIT
-                },
-                "tail": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Return the last limit lines for output; incompatible with offset."
-                },
-                "timeout_ms": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_JOB_WAIT_MS,
-                    "default": DEFAULT_WAIT_MS
-                }
-            },
-            "additionalProperties": false
-        })
-    }
-
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let i: JobInput = match crate::tool_feedback::parse_input(self, &input) {
-            Ok(i) => i,
-            Err(e) => return e,
-        };
-        if let Err(e) = i.check() {
-            return ToolResult::error(e);
-        }
-        let Some(viewer) = ctx.extensions.get::<JobOwner>().map(|o| o.agent_id.clone()) else {
-            return ToolResult::error(
-                "this agent has no identity, so no job can be shown (the agent was assembled \
-                 without one).",
-            );
-        };
-        let reg = &self.registry;
-        if i.action == JobAction::List {
-            let jobs = reg.views(Some(&viewer));
-            if jobs.is_empty() {
-                return ToolResult::success(
-                    "You have no jobs. Start one with Bash `background: true`.",
-                );
-            }
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) async fn job_action(
+    reg: &JobRegistry,
+    req: JobRequest,
+    ctx: &ToolContext,
+) -> ToolResult {
+    let Some(viewer) = ctx.extensions.get::<JobOwner>().map(|o| o.agent_id.clone()) else {
+        return ToolResult::error(
+            "this agent has no identity, so no job can be shown (the agent was assembled \
+             without one).",
+        );
+    };
+    if matches!(req, JobRequest::List) {
+        let jobs = reg.views(Some(&viewer));
+        if jobs.is_empty() {
             return ToolResult::success(
-                jobs.iter()
-                    .map(JobView::line)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                "You have no jobs. Start one with Bash `background: true`.",
             );
         }
-        let id = i.job_id.as_deref().unwrap_or_default().trim();
-        let Some(job) = reg.view(id, Some(&viewer)) else {
-            return ToolResult::error(NO_ACCESSIBLE_JOB);
-        };
-        match i.action {
-            JobAction::List => unreachable!("handled above"),
-            JobAction::Status => {
-                ToolResult::success(format!("{}\n{}", job.line(), job.logs_line()))
-            }
-            JobAction::Output => {
-                let stream = match i.stream {
-                    JobStream::Stdout => Stream::Stdout,
-                    JobStream::Stderr => Stream::Stderr,
-                };
-                let limit = i.limit.unwrap_or(DEFAULT_LIMIT) as usize;
-                let position = if i.tail {
-                    crate::shell::background::OutputPosition::Tail
-                } else {
-                    crate::shell::background::OutputPosition::Offset(i.offset.unwrap_or(0))
-                };
-                let page = job.task.read(stream, position, limit);
-                ToolResult::success(render_page(&page, reg.settings.max_page_bytes))
-            }
-            JobAction::Wait => {
-                let limit = Duration::from_millis(i.timeout_ms.unwrap_or(DEFAULT_WAIT_MS));
-                let ended = job.task.wait_finished(limit).await;
-                if ended {
-                    reg.mark_notified(id, Some(&viewer));
-                }
-                let view = reg.view(id, Some(&viewer)).unwrap_or(job);
-                if ended {
-                    // The end of what it wrote, so that one call tells how it
-                    // ended; the offsets lead to the rest.
-                    let budget = reg.settings.max_page_bytes / 2;
-                    let mut text = view.line();
-                    for stream in [Stream::Stdout, Stream::Stderr] {
-                        if let Some(page) =
-                            tail_preview(&view.task, stream, WAIT_TAIL_LINES, budget)
-                        {
-                            text.push('\n');
-                            text.push_str(&page);
-                        }
-                    }
-                    ToolResult::success(text.trim_end().to_string())
-                } else {
-                    ToolResult::success(format!(
-                        "{}\nStill running after {}: the wait timed out, and the job was not \
-                         stopped (wait again, read its output, or stop it).",
-                        view.line(),
-                        bricks_types::duration::display_ms(limit)
-                    ))
-                }
-            }
-            JobAction::Stop => {
-                job.task
-                    .stop(Duration::from_millis(reg.settings.stop_grace_ms))
-                    .await;
+        return ToolResult::success(
+            jobs.iter()
+                .map(JobView::line)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    let id = match &req {
+        JobRequest::List => unreachable!("handled above"),
+        JobRequest::Status { job_id }
+        | JobRequest::Output { job_id, .. }
+        | JobRequest::Wait { job_id, .. }
+        | JobRequest::Stop { job_id } => job_id.trim(),
+    };
+    let Some(job) = reg.view(id, Some(&viewer)) else {
+        return ToolResult::error(NO_ACCESSIBLE_JOB);
+    };
+    match req {
+        JobRequest::List => unreachable!("handled above"),
+        JobRequest::Status { .. } => {
+            ToolResult::success(format!("{}\n{}", job.line(), job.logs_line()))
+        }
+        JobRequest::Output {
+            stream,
+            offset,
+            limit,
+            tail,
+            ..
+        } => {
+            let stream = match stream {
+                JobStream::Stdout => Stream::Stdout,
+                JobStream::Stderr => Stream::Stderr,
+            };
+            let limit = limit.unwrap_or(DEFAULT_LIMIT) as usize;
+            let position = if tail {
+                crate::shell::background::OutputPosition::Tail
+            } else {
+                crate::shell::background::OutputPosition::Offset(offset.unwrap_or(0))
+            };
+            let page = job.task.read(stream, position, limit);
+            ToolResult::success(render_page(&page, reg.settings.max_page_bytes))
+        }
+        JobRequest::Wait { timeout, .. } => {
+            let limit = Duration::from_millis(timeout.unwrap_or(DEFAULT_WAIT_MS));
+            let ended = job.task.wait_finished(limit).await;
+            if ended {
                 reg.mark_notified(id, Some(&viewer));
-                let view = reg.view(id, Some(&viewer)).unwrap_or(job);
-                ToolResult::success(view.line())
             }
+            let view = reg.view(id, Some(&viewer)).unwrap_or(job);
+            if ended {
+                // The end of what it wrote, so that one call tells how it
+                // ended; the offsets lead to the rest.
+                let budget = reg.settings.max_page_bytes / 2;
+                let mut text = view.line();
+                for stream in [Stream::Stdout, Stream::Stderr] {
+                    if let Some(page) = tail_preview(&view.task, stream, WAIT_TAIL_LINES, budget) {
+                        text.push('\n');
+                        text.push_str(&page);
+                    }
+                }
+                ToolResult::success(text.trim_end().to_string())
+            } else {
+                ToolResult::success(format!(
+                    "{}\nStill running after {}: the wait timed out, and the job was not \
+                     stopped (wait again, read its output, or stop it).",
+                    view.line(),
+                    bricks_types::duration::display_ms(limit)
+                ))
+            }
+        }
+        JobRequest::Stop { .. } => {
+            job.task
+                .stop(Duration::from_millis(reg.settings.stop_grace_ms))
+                .await;
+            reg.mark_notified(id, Some(&viewer));
+            let view = reg.view(id, Some(&viewer)).unwrap_or(job);
+            ToolResult::success(view.line())
         }
     }
 }
@@ -822,7 +692,7 @@ fn format_finished_notification(id: &str, task: &Task) -> String {
     let duration = bricks_types::duration::display_ms(task.elapsed());
     let command = truncate_command(&task.command, 80);
     format!(
-        "{id} [{}{detail}] ({duration}) `{command}`: use `Job` `output` if needed",
+        "{id} [{}{detail}] ({duration}) `{command}`: use `Bash` `output` if needed",
         state.label()
     )
 }
@@ -1009,7 +879,9 @@ mod tests {
     }
 
     async fn job(c: &ToolContext, input: Value) -> ToolResult {
-        JobTool::new(session_registry(c)).execute(input, c).await
+        BashTool::with_jobs(session_registry(c))
+            .execute(input, c)
+            .await
     }
 
     #[tokio::test]
@@ -1045,7 +917,7 @@ mod tests {
 
         let w = job(
             &a,
-            json!({ "action": "wait", "job_id": id, "timeout_ms": 10_000 }),
+            json!({ "action": "wait", "job_id": id, "timeout": 10_000 }),
         )
         .await;
         assert!(w.content.contains("completed"), "{}", w.content);
@@ -1288,7 +1160,7 @@ mod tests {
         assert!(joined.contains(&ok_id), "{joined}");
         assert!(joined.contains("completed (exit 0)"), "{joined}");
         assert!(joined.contains("..."), "truncated command: {joined}");
-        assert!(joined.contains("Job"), "{joined}");
+        assert!(joined.contains("Bash"), "{joined}");
         assert!(joined.contains("output"), "{joined}");
         assert!(joined.contains(&fail_id), "{joined}");
         assert!(joined.contains("failed (exit 7)"), "{joined}");
@@ -1322,13 +1194,13 @@ mod tests {
         let id1 = job_id(&start(&a, "sleep 0.2; echo done", json!({})).await.content);
         let w = job(
             &a,
-            json!({ "action": "wait", "job_id": id1, "timeout_ms": 5000 }),
+            json!({ "action": "wait", "job_id": id1, "timeout": 5000 }),
         )
         .await;
         assert!(w.content.contains("completed"), "{}", w.content);
         assert!(reg.drain_finished_notifications("agent_a").is_empty());
 
-        // Job 2: stopped via Job stop -> no duplicate notification.
+        // Job 2: stopped via Bash stop -> no duplicate notification.
         let id2 = job_id(&start(&a, "sleep 30", json!({})).await.content);
         let s = job(&a, json!({ "action": "stop", "job_id": id2 })).await;
         assert!(s.content.contains("stopped"), "{}", s.content);
@@ -1338,7 +1210,7 @@ mod tests {
         let id3 = job_id(&start(&a, "sleep 0.4; echo late", json!({})).await.content);
         let wt = job(
             &a,
-            json!({ "action": "wait", "job_id": id3, "timeout_ms": 50 }),
+            json!({ "action": "wait", "job_id": id3, "timeout": 50 }),
         )
         .await;
         assert!(wt.content.contains("Still running"), "{}", wt.content);

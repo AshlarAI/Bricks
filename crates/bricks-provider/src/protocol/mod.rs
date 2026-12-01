@@ -14,7 +14,7 @@ pub mod sse;
 use crate::config::ResolvedCompat;
 use bricks_types::{
     BricksError, ContentBlock, Message, MessageContent, Role, SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
-    ToolResultContent,
+    StreamErrorKind, ToolResultContent,
 };
 
 /// Inputs every request builder needs besides the request itself.
@@ -121,4 +121,81 @@ pub(crate) fn audio_format(media_type: &str) -> Option<&'static str> {
 /// Parse tool-call arguments accumulated as text, as the accumulator will.
 pub(crate) fn args_are_executable(args: &str) -> bool {
     args.trim().is_empty() || serde_json::from_str::<serde_json::Value>(args).is_ok()
+}
+
+/// Classify a provider stream error event from its `type`/`code` fields and message.
+pub(crate) fn classify_stream_error(
+    error_type: Option<&str>,
+    code: Option<&str>,
+    message: &str,
+    default: StreamErrorKind,
+) -> StreamErrorKind {
+    let m = message.to_ascii_lowercase();
+    let ty = error_type.map(str::to_ascii_lowercase);
+    let cd = code.map(str::to_ascii_lowercase);
+    let tag = ty.as_deref().or(cd.as_deref()).unwrap_or("");
+
+    let overflow_msg = [
+        "context_length_exceeded",
+        "context length",
+        "context window",
+        "maximum context",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "too many input tokens",
+        "reduce the length of the messages",
+        "exceeds the maximum number of tokens",
+        "request_too_large",
+    ]
+    .iter()
+    .any(|p| m.contains(p));
+    if overflow_msg || matches!(tag, "context_length_exceeded" | "request_too_large") {
+        return StreamErrorKind::ContextOverflow;
+    }
+
+    for candidate in [ty.as_deref(), cd.as_deref()].into_iter().flatten() {
+        match candidate {
+            "overloaded_error" | "overloaded" | "engine_overloaded_error" | "model_overloaded" => {
+                return StreamErrorKind::Overloaded;
+            }
+            "rate_limit_error" | "rate_limit_exceeded" | "rate_limited" | "too_many_requests" => {
+                return StreamErrorKind::RateLimited;
+            }
+            "api_error"
+            | "server_error"
+            | "internal_server_error"
+            | "internal_error"
+            | "service_unavailable"
+            | "bad_gateway"
+            | "gateway_timeout" => {
+                return StreamErrorKind::Server;
+            }
+            "invalid_request_error"
+            | "authentication_error"
+            | "permission_error"
+            | "not_found_error"
+            | "invalid_api_key"
+            | "insufficient_quota" => {
+                return StreamErrorKind::Other;
+            }
+            _ => {}
+        }
+    }
+
+    if m.contains("overloaded") {
+        StreamErrorKind::Overloaded
+    } else if m.contains("rate_limit")
+        || m.contains("rate limit")
+        || m.contains("too many requests")
+    {
+        StreamErrorKind::RateLimited
+    } else if m.contains("api_error")
+        || m.contains("server_error")
+        || m.contains("internal server error")
+    {
+        StreamErrorKind::Server
+    } else {
+        default
+    }
 }

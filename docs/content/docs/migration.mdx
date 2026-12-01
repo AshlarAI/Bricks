@@ -576,3 +576,23 @@ The Grafeo graph memory is removed: `StructuredMemory`, `ScopedMemory` with `del
 * **Agent tools:** `memory_list`, `memory_search`, `memory_write`, `memory_update` and `memory_delete`. Each takes a `scope` (`project` or `global`).
 * **`[memory]` in `bricks.toml`:** only `enabled`, `max_index_notes` and `max_index_tokens` are read. The other keys (`path`, `embeddings`, `space`, `recall_spaces`, `exclusive_predicates`, `extractor_model`, `[memory.recall]` and `[memory.extraction]`) are ignored. Remove them.
 * **Existing data:** the old `memory.grafeo` file is not read or converted. Before you upgrade, read out what you need with the previous version, then save it again with `memory_write` or `LongTermMemory::write_note`.
+
+## 23. Removed: `Job` merged into `Bash`
+
+`Job` and `bricks_tools::jobs::JobTool` are removed, with no alias. A call to `Job` is now an unknown tool, and old sessions that contain `Job` calls still read and display them. All background job operations now go through `Bash` with `action`:
+
+| Former `Job` call | New `Bash` call |
+|---|---|
+| `Job {}` or `Job { action: "list" }` | `Bash { action: "list" }` |
+| `Job { action: "status", job_id }` | `Bash { action: "status", job_id }` |
+| `Job { action: "output", job_id, stream, offset, limit, tail }` | `Bash { action: "output", job_id, stream, offset, limit, tail }` |
+| `Job { action: "wait", job_id, timeout_ms }` | `Bash { action: "wait", job_id, timeout }` |
+| `Job { action: "stop", job_id }` | `Bash { action: "stop", job_id }` |
+
+What changes with it:
+
+* `timeout_ms` is removed: use `timeout` (1 to 600000 ms, default 60000 for `wait`).
+* Calling `Bash` with neither `action` nor `command` (such as `{}`) is rejected.
+* Fields outside their allowed `action` are rejected strictly (for example `command` on `list`, or `job_id` on `run`).
+* `bricks_tools::shell_with_jobs(registry)` now returns only `Bash` on Unix (`all()` has 11 tools, `coding()` has 10). `on_job_registry` no longer adds `Job`.
+* Without a job registry (`bricks_tools::shell()`), `Bash` rejects both `background: true` and all job actions (`list`, `status`, `output`, `wait`, `stop`).

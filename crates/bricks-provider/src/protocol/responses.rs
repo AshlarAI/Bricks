@@ -314,8 +314,15 @@ impl StreamState {
                     r["model"].as_str().unwrap_or(""),
                 );
                 if let Some(msg) = r["error"]["message"].as_str() {
+                    let kind = super::classify_stream_error(
+                        r["error"]["type"].as_str(),
+                        r["error"]["code"].as_str(),
+                        msg,
+                        StreamErrorKind::Server,
+                    );
                     out.push(StreamEvent::Error {
                         message: msg.to_string(),
+                        kind,
                     });
                 }
                 let reason = r["incomplete_details"]["reason"].as_str();
@@ -327,11 +334,18 @@ impl StreamState {
             }
             "response.failed" => {
                 self.terminal = true;
-                let msg = ev["response"]["error"]["message"]
+                let err = &ev["response"]["error"];
+                let msg = err["message"]
                     .as_str()
                     .unwrap_or("response failed")
                     .to_string();
-                out.push(StreamEvent::Error { message: msg });
+                let kind = super::classify_stream_error(
+                    err["type"].as_str(),
+                    err["code"].as_str(),
+                    &msg,
+                    StreamErrorKind::Server,
+                );
+                out.push(StreamEvent::Error { message: msg, kind });
                 out.push(StreamEvent::MessageStop);
             }
             "error" => {
@@ -341,7 +355,16 @@ impl StreamState {
                     .or_else(|| ev["error"]["message"].as_str())
                     .unwrap_or("stream error")
                     .to_string();
-                out.push(StreamEvent::Error { message: msg });
+                let kind = super::classify_stream_error(
+                    ev["type"]
+                        .as_str()
+                        .filter(|t| *t != "error")
+                        .or_else(|| ev["error"]["type"].as_str()),
+                    ev["code"].as_str().or_else(|| ev["error"]["code"].as_str()),
+                    &msg,
+                    StreamErrorKind::Other,
+                );
+                out.push(StreamEvent::Error { message: msg, kind });
             }
             _ => {}
         }
@@ -535,6 +558,7 @@ impl StreamState {
         }
         vec![StreamEvent::Error {
             message: "stream ended without response.completed (the response is incomplete)".into(),
+            kind: StreamErrorKind::Network,
         }]
     }
 }

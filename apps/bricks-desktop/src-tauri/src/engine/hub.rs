@@ -173,19 +173,19 @@ impl Hub {
     }
 }
 
-/// Whether `event` is a `text_delta` or `thinking_delta` engine envelope eligible for coalescing.
+/// Whether `event` is a delta engine envelope eligible for coalescing.
 fn is_coalesceable_delta(event: &DesktopEvent) -> bool {
     let DesktopEvent::Engine { envelope, .. } = event else {
         return false;
     };
     matches!(
         envelope.get("type").and_then(|v| v.as_str()),
-        Some("text_delta" | "thinking_delta")
+        Some("text_delta" | "thinking_delta" | "agent_text_delta" | "agent_thinking_delta")
     ) && envelope.get("text").and_then(|v| v.as_str()).is_some()
 }
 
 /// Merge `next` into `pending` when both are consecutive streaming deltas of the same kind,
-/// session, and run.
+/// session, run, and agent (`None == None` for the main agent).
 fn try_coalesce(pending: &mut DesktopEvent, next: &DesktopEvent) -> bool {
     let (
         DesktopEvent::Engine {
@@ -206,13 +206,16 @@ fn try_coalesce(pending: &mut DesktopEvent, next: &DesktopEvent) -> bool {
     let Some(kind) = p_env.get("type").and_then(|v| v.as_str()) else {
         return false;
     };
-    if !matches!(kind, "text_delta" | "thinking_delta")
-        || n_env.get("type").and_then(|v| v.as_str()) != Some(kind)
+    if !matches!(
+        kind,
+        "text_delta" | "thinking_delta" | "agent_text_delta" | "agent_thinking_delta"
+    ) || n_env.get("type").and_then(|v| v.as_str()) != Some(kind)
     {
         return false;
     }
     if p_env.get("session_id") != n_env.get("session_id")
         || p_env.get("run_id") != n_env.get("run_id")
+        || p_env.get("agent_id") != n_env.get("agent_id")
     {
         return false;
     }
@@ -447,6 +450,248 @@ mod tests {
                     .unwrap(),
                 serde_json::to_value(tool_started).unwrap(),
             ]
+        );
+        assert!(hub.unsubscribe(&id));
+    }
+
+    fn subagent_delta_event(
+        session_id: &str,
+        run_id: &str,
+        seq: u64,
+        at: i64,
+        kind: &str,
+        agent_id: &str,
+        text: &str,
+    ) -> DesktopEvent {
+        DesktopEvent::Engine {
+            project_id: Some("p1".into()),
+            envelope: serde_json::json!({
+                "schema": 10,
+                "session_id": session_id,
+                "run_id": run_id,
+                "seq": seq,
+                "at": at,
+                "type": kind,
+                "agent_id": agent_id,
+                "text": text,
+            }),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn coalesces_subagent_deltas_per_agent_id_without_mixing_interleaved_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(Arc::new(ChangeJournal::at(dir.path().to_path_buf())));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let channel: Channel<DesktopEvent> = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                let _ = tx.send(val);
+            }
+            Ok(())
+        });
+        let id = hub.subscribe(channel);
+
+        // First sub-agent delta arrives immediately.
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            1,
+            100,
+            "agent_thinking_delta",
+            "ag-1",
+            "t1 ",
+        ));
+        let first = tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first["envelope"]["agent_id"], "ag-1");
+        assert_eq!(first["envelope"]["text"], "t1 ");
+
+        // Burst of same-agent deltas coalesces, interleaved agent_id flushes without mixing.
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            2,
+            101,
+            "agent_thinking_delta",
+            "ag-1",
+            "t2",
+        ));
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            3,
+            102,
+            "agent_thinking_delta",
+            "ag-1",
+            " t3",
+        ));
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            4,
+            103,
+            "agent_thinking_delta",
+            "ag-2",
+            "other ",
+        ));
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            5,
+            104,
+            "agent_thinking_delta",
+            "ag-2",
+            "thought",
+        ));
+        hub.publish(subagent_delta_event(
+            "s1",
+            "r1",
+            6,
+            105,
+            "agent_text_delta",
+            "ag-1",
+            "reply",
+        ));
+        let retry = DesktopEvent::Engine {
+            project_id: Some("p1".into()),
+            envelope: serde_json::json!({
+                "schema": 10,
+                "session_id": "s1",
+                "run_id": "r1",
+                "seq": 7,
+                "at": 106,
+                "type": "agent_stream_retry",
+                "agent_id": "ag-1",
+                "attempt": 1,
+                "max": 5,
+                "reason": "network",
+                "delay_ms": 200,
+            }),
+        };
+        hub.publish(retry.clone());
+
+        let mut received = Vec::new();
+        for _ in 0..4 {
+            received.push(
+                tokio::time::timeout(Duration::from_millis(100), rx.recv())
+                    .await
+                    .expect("flushed in order")
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            received,
+            vec![
+                serde_json::to_value(subagent_delta_event(
+                    "s1",
+                    "r1",
+                    3,
+                    102,
+                    "agent_thinking_delta",
+                    "ag-1",
+                    "t2 t3",
+                ))
+                .unwrap(),
+                serde_json::to_value(subagent_delta_event(
+                    "s1",
+                    "r1",
+                    5,
+                    104,
+                    "agent_thinking_delta",
+                    "ag-2",
+                    "other thought",
+                ))
+                .unwrap(),
+                serde_json::to_value(subagent_delta_event(
+                    "s1",
+                    "r1",
+                    6,
+                    105,
+                    "agent_text_delta",
+                    "ag-1",
+                    "reply",
+                ))
+                .unwrap(),
+                serde_json::to_value(retry).unwrap(),
+            ]
+        );
+        assert!(hub.unsubscribe(&id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn interleaved_multi_subagent_burst_does_not_lag_normal_subscriber() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(Arc::new(ChangeJournal::at(dir.path().to_path_buf())));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let channel: Channel<DesktopEvent> = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                let _ = tx.send(val);
+            }
+            Ok(())
+        });
+        let id = hub.subscribe(channel);
+
+        // Simulate 5 concurrent sub-agents interleaving 400 deltas each (2,000 events total,
+        // right around SUBSCRIBER_QUEUE = 2048).
+        let agents = ["ag-1", "ag-2", "ag-3", "ag-4", "ag-5"];
+        let mut seq = 1u64;
+        for round in 0..400 {
+            for agent in agents {
+                hub.publish(subagent_delta_event(
+                    "s1",
+                    "r1",
+                    seq,
+                    1000 + seq as i64,
+                    if round % 2 == 0 {
+                        "agent_thinking_delta"
+                    } else {
+                        "agent_text_delta"
+                    },
+                    agent,
+                    "x",
+                ));
+                seq += 1;
+            }
+        }
+        hub.publish(DesktopEvent::Engine {
+            project_id: Some("p1".into()),
+            envelope: serde_json::json!({
+                "schema": 10,
+                "session_id": "s1",
+                "run_id": "r1",
+                "seq": seq,
+                "at": 9999,
+                "type": "notice",
+                "message": "done",
+            }),
+        });
+
+        let mut lagged = false;
+        let mut saw_done = false;
+        while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            if msg.get("kind").and_then(|v| v.as_str()) == Some("lagged") {
+                lagged = true;
+            }
+            if msg
+                .get("envelope")
+                .and_then(|e| e.get("type"))
+                .and_then(|v| v.as_str())
+                == Some("notice")
+            {
+                saw_done = true;
+                break;
+            }
+        }
+        assert!(saw_done, "all events drained");
+        assert!(
+            !lagged,
+            "normal subscriber should not lag under 2000 interleaved events"
         );
         assert!(hub.unsubscribe(&id));
     }

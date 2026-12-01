@@ -1,11 +1,18 @@
 // A sub-agent's branch, in the centre: its work read like the main conversation
 // (same timeline), live while it runs, and nothing to write to it. The title bar
 // leads back to the conversation.
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import ConversationTimeline from '$lib/features/conversation/ConversationTimeline'
 import { useConversation, type AgentInfo, type Conversation } from '$lib/state/conversation'
-import { agentBranch, applyAgentSteps } from './branch'
+import {
+  agentBranch,
+  applyAgentSteps,
+  commonLogPrefix,
+  createBranchCursor,
+  syncAgentLogChange,
+  type BranchCursor,
+} from './branch'
 
 export interface AgentBranchProps {
   conversation: Conversation
@@ -15,15 +22,16 @@ export interface AgentBranchProps {
 export function AgentBranch({ conversation, agent }: AgentBranchProps) {
   useLanguage()
   const liveAgent = useConversation(conversation, (c) => c.agents.get(agent.id)) ?? agent
+  const [, setBranchRev] = useState(0)
 
   // Built once (the view is keyed by the agent), then fed the steps as they
   // arrive: the timeline keeps its items, its scroll and what was unfolded.
-  const branchRef = useRef<{ agentId: string; branch: Conversation; applied: number } | null>(null)
+  const branchRef = useRef<({ agentId: string; branch: Conversation } & BranchCursor) | null>(null)
   if (!branchRef.current || branchRef.current.agentId !== liveAgent.id) {
     branchRef.current = {
       agentId: liveAgent.id,
       branch: agentBranch(conversation, liveAgent),
-      applied: liveAgent.log.length,
+      ...createBranchCursor(liveAgent),
     }
   }
   const branch = branchRef.current.branch
@@ -31,10 +39,21 @@ export function AgentBranch({ conversation, agent }: AgentBranchProps) {
   useEffect(() => {
     const state = branchRef.current
     if (!state || state.agentId !== liveAgent.id) return
-    if (liveAgent.log.length <= state.applied) return
-    applyAgentSteps(state.branch, liveAgent, state.applied)
-    state.applied = liveAgent.log.length
-  }, [liveAgent, liveAgent.log.length])
+    const common = commonLogPrefix(state.steps, liveAgent.log)
+    if (common === state.applied) {
+      if (liveAgent.log.length <= state.applied) return
+      applyAgentSteps(state.branch, liveAgent, state.applied)
+    } else if (!syncAgentLogChange(state.branch, liveAgent, state, common)) {
+      branchRef.current = {
+        agentId: liveAgent.id,
+        branch: agentBranch(conversation, liveAgent),
+        ...createBranchCursor(liveAgent),
+      }
+      setBranchRev((v) => v + 1)
+      return
+    }
+    Object.assign(state, createBranchCursor(liveAgent))
+  }, [conversation, liveAgent, liveAgent.log])
 
   return (
     <>

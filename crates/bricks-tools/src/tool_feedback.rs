@@ -233,7 +233,7 @@ pub fn reject_unknown_keys(input: &Value, known: &[&str]) -> std::result::Result
 /// "expected `a`", two as "expected `a` or `b`", and only three or more as
 /// "expected one of `a`, `b`, `c`". Reproducing the branching keeps the
 /// hand-rolled path reading exactly like the serde tools (`Write`, `Bash`,
-/// `Job`, …) for the same arity.
+/// …) for the same arity.
 fn expected_one_of(known: &[&str]) -> String {
     let q: Vec<String> = known.iter().map(|k| format!("`{k}`")).collect();
     match q.len() {
@@ -791,12 +791,12 @@ mod tests {
     #[test]
     fn not_found_keeps_the_literal_substring_and_lists_values() {
         let avail = vec!["ab12".to_string(), "cd34".to_string()];
-        let msg = not_found_message("job", "ab13", &avail, "Call Job with action `list`.");
+        let msg = not_found_message("job", "ab13", &avail, "Call Bash with action `list`.");
         assert!(msg.contains("not found"), "{msg}");
         assert!(msg.starts_with("Job 'ab13' not found."), "{msg}");
         assert!(msg.contains("Did you mean: ab12?"), "{msg}");
         assert!(msg.contains("Available jobs (2): ab12, cd34"), "{msg}");
-        assert!(msg.contains("Call Job with action `list`"), "{msg}");
+        assert!(msg.contains("Call Bash with action `list`"), "{msg}");
     }
 
     #[test]

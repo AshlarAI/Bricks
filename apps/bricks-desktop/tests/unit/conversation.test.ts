@@ -360,3 +360,87 @@ describe('Conversation.apply: sub-agents', () => {
 		expect(conv.agents.size).toBe(0);
 	});
 });
+
+describe('Conversation.apply: stream_retry', () => {
+	it('truncates text and thinking from the start of the response and adds a retry notice', () => {
+		const conv = openConversation();
+		const feed = new EnvelopeFeed({ runId: RUN_1 });
+
+		startRun(conv, feed, 'Explain');
+		conv.apply(feed.next({ type: 'thinking_delta', text: 'aborted thinking' }));
+		conv.apply(feed.next({ type: 'text_delta', text: 'aborted text' }));
+		conv.apply(
+			feed.next({
+				type: 'stream_retry',
+				attempt: 1,
+				max: 5,
+				reason: 'Stream interrupted: network reset',
+				delay_ms: 250
+			})
+		);
+
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'notice']);
+		const notice = itemOfKind(conv.items, 1, 'notice');
+		expect(notice.level).toBe('info');
+		expect(notice.message).toContain('1/5');
+
+		conv.apply(feed.next({ type: 'text_delta', text: 'recovered answer' }));
+		conv.apply(
+			feed.next({
+				type: 'run_finished',
+				outcome: 'succeeded',
+				text: 'recovered answer',
+				turns: 1
+			})
+		);
+
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'notice', 'assistant', 'run_end']);
+		expect(itemOfKind(conv.items, 2, 'assistant').text).toBe('recovered answer');
+		expect(itemOfKind(conv.items, 2, 'assistant').thinking).toBe('');
+	});
+
+	it('truncates only text and thinking streamed since the last tool_started', () => {
+		const conv = openConversation();
+		const feed = new EnvelopeFeed({ runId: RUN_1 });
+
+		startRun(conv, feed, 'Check file');
+		conv.apply(feed.next({ type: 'text_delta', text: 'Reading now.' }));
+		conv.apply(
+			feed.next({
+				type: 'tool_started',
+				tool_call_id: 'tc-1',
+				name: 'Read',
+				input: { path: 'a.txt' }
+			})
+		);
+		conv.apply(
+			feed.next({
+				type: 'tool_finished',
+				tool_call_id: 'tc-1',
+				name: 'Read',
+				is_error: false,
+				duration_ms: 10,
+				output: 'ok'
+			})
+		);
+		conv.apply(feed.next({ type: 'thinking_delta', text: 'stale thought' }));
+		conv.apply(feed.next({ type: 'text_delta', text: 'stale reply' }));
+		conv.apply(
+			feed.next({
+				type: 'stream_retry',
+				attempt: 2,
+				max: 5,
+				reason: 'Stream interrupted: idle timeout',
+				delay_ms: 500
+			})
+		);
+
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool', 'notice']);
+		expect(itemOfKind(conv.items, 1, 'assistant').text).toBe('Reading now.');
+		expect(itemOfKind(conv.items, 3, 'notice').message).toContain('2/5');
+
+		conv.apply(feed.next({ type: 'text_delta', text: 'final reply' }));
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool', 'notice', 'assistant']);
+		expect(itemOfKind(conv.items, 4, 'assistant').text).toBe('final reply');
+	});
+});

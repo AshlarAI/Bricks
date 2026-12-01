@@ -2,14 +2,16 @@
 // The branch of a sub-agent mounted (AgentBranch.tsx): the mission, the tool call and its output,
 // the answer, and the fixed bar that says nothing can be written to a sub-agent (no field, no form).
 // The user message of a branch offers no revision (UserMessage.tsx), where a conversation does.
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushReact, mountReact, type MountedComponent } from './react-test-utils';
 import AgentBranch from '../../src/lib/features/agents/AgentBranch';
 import AgentLine from '../../src/lib/features/conversation/timeline/AgentLine';
+import AssistantMessage from '../../src/lib/features/conversation/timeline/AssistantMessage';
 import TimelineEntry from '../../src/lib/features/conversation/timeline/TimelineEntry';
 import UserMessage from '../../src/lib/features/conversation/timeline/UserMessage';
 import { ui } from '../../src/lib/state/ui';
-import { Conversation, type AgentItem, type UserItem } from '../../src/lib/state/conversation';
+import { Conversation, type AgentItem, type AssistantItem, type UserItem } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, PROJECT_ID, T0, agentResult, openedSession, spawnInfo } from './fixtures';
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -47,7 +49,7 @@ function finishedParent(): { conv: Conversation } {
 			output_truncated: false,
 		}),
 	);
-	conv.apply(feed.next({ type: 'agent_text', agent_id: AGENT, text: 'La constante vaut un.' }));
+	conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'La constante vaut un.' }));
 	conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
 	return { conv };
 }
@@ -199,5 +201,93 @@ describe('UserMessage: a read-only conversation offers no revision', () => {
 		mountWith(true);
 		expect(target.querySelector('[aria-label="Modifier le message"]')).toBeNull();
 		expect(target.querySelector('[aria-label="Copier le message"]')).not.toBeNull();
+	});
+});
+
+describe('AgentBranch: live thinking, text deltas, and stream retry', () => {
+	function runningParent() {
+		const conv = new Conversation(openedSession(), PROJECT_ID);
+		const feed = new EnvelopeFeed({ runId: RUN });
+		conv.apply(feed.next({ type: 'run_started', prompt: 'Cherche', attachments: [], model: 'm' }, { at: T0 }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-A', name: 'Agent', input: {} }));
+		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: AGENT, tool_call_id: 'tc-A' }) }));
+		conv.apply(feed.next({ type: 'agent_state', agent_id: AGENT, state: 'running' }));
+		return { conv, feed };
+	}
+
+	it('keeps thinking collapsed by default in sub-agent branches even during thinkingNow, and streams live once opened', async () => {
+		const { conv, feed } = runningParent();
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'First thought ' }));
+		app = mountReact(AgentBranch, {
+			target,
+			props: { conversation: conv, agent: conv.agents.get(AGENT)! },
+		}) as MountedComponent<object>;
+
+		const thinkingNode = target.querySelector<HTMLElement>('[data-slot="trace-collapsible"]');
+		expect(thinkingNode).not.toBeNull();
+		expect(thinkingNode!.getAttribute('data-state')).toBe('closed');
+		expect(text()).not.toContain('First thought');
+
+		// Open the thinking collapsible manually: existing content appears.
+		const trigger = thinkingNode!.querySelector<HTMLButtonElement>('[data-slot="trace-collapsible-trigger"]');
+		expect(trigger).not.toBeNull();
+		flushReact(() => trigger!.click());
+		expect(thinkingNode!.getAttribute('data-state')).toBe('open');
+		expect(text()).toContain('First thought');
+
+		// Subsequent thinking deltas stream live into the open collapsible.
+		flushReact(() => {
+			conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'second part' }));
+		});
+		expect(text()).toContain('First thought second part');
+
+		// Text deltas stream live into the branch timeline (AssistantMessage throttles at 80 ms).
+		flushReact(() => {
+			conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Streamed answer' }));
+		});
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 100));
+		});
+		expect(text()).toContain('Streamed answer');
+
+		// A stream retry drops aborted thinking/text, renders the retry notice, and streams the recovery.
+		flushReact(() => {
+			conv.apply(
+				feed.next({
+					type: 'agent_stream_retry',
+					agent_id: AGENT,
+					attempt: 1,
+					max: 5,
+					reason: 'network',
+					delay_ms: 250,
+				}),
+			);
+		});
+		expect(text()).not.toContain('First thought second part');
+		expect(text()).not.toContain('Streamed answer');
+		expect(text()).toContain('1/5');
+
+		flushReact(() => {
+			conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Recovered answer' }));
+		});
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 100));
+		});
+		expect(text()).toContain('Recovered answer');
+	});
+
+	it('still auto-expands thinking by default in the main conversation while thinkingNow is true', () => {
+		const conv = new Conversation(openedSession(), PROJECT_ID);
+		const item: AssistantItem = {
+			kind: 'assistant',
+			id: 'a-main',
+			text: '',
+			thinking: 'Main thread reasoning',
+			streaming: true,
+		};
+		app = mountReact(AssistantMessage, { target, props: { item, conversation: conv } }) as MountedComponent<object>;
+		const thinkingNode = target.querySelector<HTMLElement>('[data-slot="trace-collapsible"]');
+		expect(thinkingNode).not.toBeNull();
+		expect(thinkingNode!.getAttribute('data-state')).toBe('open');
 	});
 });

@@ -8,6 +8,15 @@ export function isShellTool(name: string): boolean {
   return SHELL_TOOLS.has(name)
 }
 
+export function isShellCommand(name: string, input: unknown): boolean {
+  if (!SHELL_TOOLS.has(name)) return false
+  if (typeof input === 'object' && input !== null && !Array.isArray(input)) {
+    const action = (input as Record<string, unknown>).action
+    if (typeof action === 'string' && action !== 'run') return false
+  }
+  return true
+}
+
 /** One edit operation: a tool call of a session or sub-agent, on one path. */
 export function operationKey(agentId: string | null | undefined, toolCallId: string, path: string): string {
   return `${agentId ?? ''}|${toolCallId}|${path}`

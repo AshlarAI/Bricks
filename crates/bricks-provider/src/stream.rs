@@ -21,7 +21,7 @@ pub struct StreamAccumulator {
     message_id: Option<String>,
     /// First mid-stream provider error, if any. Recorded rather than discarded so
     /// `into_response` can fail loudly instead of returning a clean turn (F-03b).
-    stream_error: Option<String>,
+    stream_error: Option<(StreamErrorKind, String)>,
     /// True once a terminal event arrived: `MessageStop`, or a `MessageDelta`
     /// carrying a `stop_reason`. Distinguishes a turn the provider actually ended
     /// from a stream that was cut off mid-flight (F-03c).
@@ -63,6 +63,37 @@ impl StreamAccumulator {
     /// protocol items, which arrive whole. A block still open is left out.
     pub fn finished_blocks(&self) -> Vec<ContentBlock> {
         self.content_blocks.values().cloned().collect()
+    }
+
+    /// Closed blocks plus any non-empty open text blocks, in provider index
+    /// order. Open thinking blocks (which lack a complete signature) and empty
+    /// text blocks are excluded.
+    pub fn partial_blocks(&self) -> Vec<ContentBlock> {
+        let mut by_index: BTreeMap<usize, ContentBlock> = self
+            .content_blocks
+            .iter()
+            .filter(|(_, b)| !matches!(b, ContentBlock::Text { text } if text.is_empty()))
+            .map(|(i, b)| (*i, b.clone()))
+            .collect();
+        let mut open_indices: Vec<usize> = self.partial_text.keys().copied().collect();
+        open_indices.sort_unstable();
+        for index in open_indices {
+            if by_index.contains_key(&index) {
+                continue;
+            }
+            let is_text = self.block_types.get(&index).is_none_or(|t| {
+                t == "text" || !matches!(t.as_str(), "tool_use" | "thinking" | "redacted_thinking")
+            });
+            if !is_text {
+                continue;
+            }
+            if let Some(text) = self.partial_text.get(&index)
+                && !text.is_empty()
+            {
+                by_index.insert(index, ContentBlock::Text { text: text.clone() });
+            }
+        }
+        by_index.into_values().collect()
     }
 
     pub fn process_event(&mut self, event: StreamEvent) {
@@ -194,11 +225,11 @@ impl StreamAccumulator {
                 self.saw_terminal = true;
             }
             StreamEvent::Ping => {}
-            StreamEvent::Error { message } => {
+            StreamEvent::Error { message, kind } => {
                 // Do not swallow it (F-03b). Keep the first error: later ones on the
                 // same stream are usually cascade noise.
                 if self.stream_error.is_none() {
-                    self.stream_error = Some(message);
+                    self.stream_error = Some((kind, message));
                 }
             }
         }
@@ -206,8 +237,8 @@ impl StreamAccumulator {
 
     pub fn into_response(self) -> Result<super::CompletionResponse> {
         // A provider error mid-stream is a failed turn, not a partial success (F-03b).
-        if let Some(message) = self.stream_error.clone() {
-            return Err(BricksError::Provider(message));
+        if let Some((kind, message)) = self.stream_error.clone() {
+            return Err(BricksError::StreamInterrupted { kind, message });
         }
 
         // An unterminated stream is not a clean turn (F-03c). `EndTurn` is only
@@ -216,11 +247,14 @@ impl StreamAccumulator {
             Some(sr) => sr.clone(),
             None if self.saw_terminal => StopReason::EndTurn,
             None => {
-                return Err(BricksError::Provider(format!(
-                    "stream ended without a terminal event (no stop_reason, no message_stop); \
-                     the response is incomplete ({} content block(s) accumulated)",
-                    self.content_blocks.len()
-                )));
+                return Err(BricksError::StreamInterrupted {
+                    kind: StreamErrorKind::Network,
+                    message: format!(
+                        "stream ended without a terminal event (no stop_reason, no message_stop); \
+                         the response is incomplete ({} content block(s) accumulated)",
+                        self.content_blocks.len()
+                    ),
+                });
             }
         };
 
@@ -237,6 +271,7 @@ impl StreamAccumulator {
                 usage: Some(self.usage.clone()),
                 stop_reason: self.stop_reason.clone(),
                 provider_data: serde_json::Value::Null,
+                interrupted: false,
             }),
         };
 
@@ -320,6 +355,7 @@ mod tests {
         let mut events = tool_use_events(&[r#"{"file_path":"/a.rs"}"#]);
         events.push(StreamEvent::Error {
             message: "provider exploded mid-stream".into(),
+            kind: StreamErrorKind::Server,
         });
         // A terminal event after the error must not launder it into success.
         events.push(StreamEvent::MessageStop);
@@ -328,8 +364,14 @@ mod tests {
             .into_response()
             .expect_err("an errored stream must not become a clean response");
         assert!(
-            err.to_string().contains("provider exploded mid-stream"),
-            "the provider's message is the only diagnostic: {err}"
+            matches!(
+                &err,
+                BricksError::StreamInterrupted {
+                    kind: StreamErrorKind::Server,
+                    message,
+                } if message.contains("provider exploded mid-stream")
+            ),
+            "expected StreamInterrupted(Server), got: {err:?}"
         );
     }
 
@@ -338,16 +380,24 @@ mod tests {
         let mut events = tool_use_events(&[]);
         events.push(StreamEvent::Error {
             message: "root cause".into(),
+            kind: StreamErrorKind::RateLimited,
         });
         events.push(StreamEvent::Error {
             message: "cascade noise".into(),
+            kind: StreamErrorKind::Other,
         });
         events.push(StreamEvent::MessageStop);
 
         let err = accumulate(events).into_response().expect_err("must fail");
         assert!(
-            err.to_string().contains("root cause"),
-            "the first error is the diagnostic one, got: {err}"
+            matches!(
+                &err,
+                BricksError::StreamInterrupted {
+                    kind: StreamErrorKind::RateLimited,
+                    message,
+                } if message.contains("root cause")
+            ),
+            "the first error and kind are the diagnostic ones, got: {err:?}"
         );
     }
 
@@ -675,5 +725,67 @@ mod tests {
         );
         // The answer itself is still incomplete.
         assert!(acc.into_response().is_err());
+    }
+
+    #[test]
+    fn partial_blocks_keep_closed_and_open_text_but_exclude_open_thinking_and_empty_text() {
+        let mut acc = StreamAccumulator::new();
+        acc.process_event(StreamEvent::ContentBlockStart {
+            index: 0,
+            block_type: "thinking".into(),
+            id: None,
+            name: None,
+        });
+        acc.process_event(StreamEvent::ThinkingDelta {
+            index: 0,
+            thinking: "closed thought".into(),
+        });
+        acc.process_event(StreamEvent::SignatureDelta {
+            index: 0,
+            signature: "sig".into(),
+        });
+        acc.process_event(StreamEvent::ContentBlockStop { index: 0 });
+
+        acc.process_event(StreamEvent::ContentBlockStart {
+            index: 1,
+            block_type: "text".into(),
+            id: None,
+            name: None,
+        });
+        acc.process_event(StreamEvent::ContentBlockStop { index: 1 });
+
+        acc.process_event(StreamEvent::ContentBlockStart {
+            index: 2,
+            block_type: "text".into(),
+            id: None,
+            name: None,
+        });
+        acc.process_event(StreamEvent::TextDelta {
+            index: 2,
+            text: "partial answer".into(),
+        });
+
+        acc.process_event(StreamEvent::ContentBlockStart {
+            index: 3,
+            block_type: "thinking".into(),
+            id: None,
+            name: None,
+        });
+        acc.process_event(StreamEvent::ThinkingDelta {
+            index: 3,
+            thinking: "incomplete thought without signature".into(),
+        });
+
+        let blocks = acc.partial_blocks();
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert!(matches!(
+            &blocks[0],
+            ContentBlock::Thinking { thinking, signature }
+                if thinking == "closed thought" && signature == "sig"
+        ));
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::Text { text } if text == "partial answer"
+        ));
     }
 }

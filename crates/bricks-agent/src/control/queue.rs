@@ -211,6 +211,29 @@ fn merge(into: &mut Event, next: &Event) -> bool {
             a.push_str(b);
             true
         }
+        (
+            Event::AgentTextDelta {
+                agent_id: id_a,
+                text: a,
+            },
+            Event::AgentTextDelta {
+                agent_id: id_b,
+                text: b,
+            },
+        )
+        | (
+            Event::AgentThinkingDelta {
+                agent_id: id_a,
+                text: a,
+            },
+            Event::AgentThinkingDelta {
+                agent_id: id_b,
+                text: b,
+            },
+        ) if id_a == id_b => {
+            a.push_str(b);
+            true
+        }
         _ => false,
     }
 }
@@ -250,6 +273,115 @@ mod tests {
             got[2].event,
             Event::TextDelta { text: "d".into() },
             "not merged across a notice"
+        );
+        assert_eq!(q.merged(), 2);
+    }
+
+    #[tokio::test]
+    async fn subagent_deltas_merge_only_for_same_agent_and_kind() {
+        let q = EventQueue::new("s", 8);
+        q.push(
+            Some("r"),
+            Event::AgentThinkingDelta {
+                agent_id: "ag-1".into(),
+                text: "t1".into(),
+            },
+            None,
+        )
+        .await;
+        q.push(
+            Some("r"),
+            Event::AgentThinkingDelta {
+                agent_id: "ag-1".into(),
+                text: "t2".into(),
+            },
+            None,
+        )
+        .await;
+        // Different agent must not merge.
+        q.push(
+            Some("r"),
+            Event::AgentThinkingDelta {
+                agent_id: "ag-2".into(),
+                text: "other".into(),
+            },
+            None,
+        )
+        .await;
+        // Same agent switching from thinking to text must not merge.
+        q.push(
+            Some("r"),
+            Event::AgentTextDelta {
+                agent_id: "ag-1".into(),
+                text: "a".into(),
+            },
+            None,
+        )
+        .await;
+        q.push(
+            Some("r"),
+            Event::AgentTextDelta {
+                agent_id: "ag-1".into(),
+                text: "b".into(),
+            },
+            None,
+        )
+        .await;
+        // Interleaved ag-2 text delta must not merge with ag-1.
+        q.push(
+            Some("r"),
+            Event::AgentTextDelta {
+                agent_id: "ag-2".into(),
+                text: "c".into(),
+            },
+            None,
+        )
+        .await;
+        // Stream retry must not merge.
+        q.push(
+            Some("r"),
+            Event::AgentStreamRetry {
+                agent_id: "ag-1".into(),
+                attempt: 1,
+                max: 5,
+                reason: "network".into(),
+                delay_ms: 100,
+            },
+            None,
+        )
+        .await;
+
+        let mut got = Vec::new();
+        while let Some(e) = q.try_recv() {
+            got.push(e.event);
+        }
+        assert_eq!(
+            got,
+            vec![
+                Event::AgentThinkingDelta {
+                    agent_id: "ag-1".into(),
+                    text: "t1t2".into(),
+                },
+                Event::AgentThinkingDelta {
+                    agent_id: "ag-2".into(),
+                    text: "other".into(),
+                },
+                Event::AgentTextDelta {
+                    agent_id: "ag-1".into(),
+                    text: "ab".into(),
+                },
+                Event::AgentTextDelta {
+                    agent_id: "ag-2".into(),
+                    text: "c".into(),
+                },
+                Event::AgentStreamRetry {
+                    agent_id: "ag-1".into(),
+                    attempt: 1,
+                    max: 5,
+                    reason: "network".into(),
+                    delay_ms: 100,
+                },
+            ]
         );
         assert_eq!(q.merged(), 2);
     }

@@ -1,14 +1,12 @@
-//! The jobs surface, through the tools: `Bash` (background, refusals
-//! without a registry) and `Job` (argument rules, owners, listing,
-//! output pages, wait, stop). Real processes (Unix); waits poll observable
-//! state, and the only clocks are upper bounds.
+//! The jobs surface, through `Bash`: background start, refusals
+//! without a registry, argument rules, owners, listing, output pages, wait,
+//! and stop. Real processes (Unix); waits poll observable state, and the only
+//! clocks are upper bounds.
 
 #![cfg(unix)]
 
 use bricks_tools::bash::BashTool;
-use bricks_tools::jobs::{
-    JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle, NO_ACCESSIBLE_JOB,
-};
+use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobsHandle, NO_ACCESSIBLE_JOB};
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::shell::procs;
 use bricks_tools::tool_report::ToolStatus;
@@ -51,7 +49,7 @@ async fn background(reg: &Arc<JobRegistry>, c: &ToolContext, command: &str) -> T
 }
 
 async fn job(reg: &Arc<JobRegistry>, c: &ToolContext, input: Value) -> ToolResult {
-    JobTool::new(Arc::clone(reg)).execute(input, c).await
+    BashTool::with_jobs(Arc::clone(reg)).execute(input, c).await
 }
 
 fn id_of(r: &ToolResult) -> String {
@@ -97,21 +95,28 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
     let reg = JobRegistry::new(settings(), None);
     let c = ctx(dir.path(), &reg, "agent_a");
 
-    let empty = job(&reg, &c, json!({})).await;
-    assert!(!empty.is_error, "{}", empty.content);
+    let empty_list = job(&reg, &c, json!({ "action": "list" })).await;
+    assert!(!empty_list.is_error, "{}", empty_list.content);
     assert!(
-        empty.content.contains("You have no jobs"),
+        empty_list.content.contains("You have no jobs"),
         "{}",
-        empty.content
+        empty_list.content
     );
 
     let cases: Vec<(Value, &str)> = vec![
+        (json!({}), "missing `command`"),
+        (json!({ "background": true }), "missing `command`"),
+        (json!({ "action": "run" }), "`run` requires `command`"),
         (json!({ "action": "explode" }), "explode"),
         (
             json!({ "action": "output", "job_id": "job_x", "stream": "stdin" }),
             "stdin",
         ),
         (json!({ "bogus": 1 }), "bogus"),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "timeout_ms": 100 }),
+            "timeout_ms",
+        ),
         (
             json!({ "action": "output", "job_id": "job_x", "limit": 0 }),
             "must be between 1 and 2000 (got 0)",
@@ -121,11 +126,19 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "must be between 1 and 2000 (got 2001)",
         ),
         (
-            json!({ "action": "wait", "job_id": "job_x", "timeout_ms": 0 }),
+            json!({ "action": "wait", "job_id": "job_x", "timeout": 0 }),
             "must be between 1 and 600000 (got 0)",
         ),
         (
-            json!({ "action": "wait", "job_id": "job_x", "timeout_ms": 600001 }),
+            json!({ "action": "wait", "job_id": "job_x", "timeout": 600001 }),
+            "must be between 1 and 600000 (got 600001)",
+        ),
+        (
+            json!({ "command": "true", "timeout": 0 }),
+            "must be between 1 and 600000 (got 0)",
+        ),
+        (
+            json!({ "command": "true", "timeout": 600001 }),
             "must be between 1 and 600000 (got 600001)",
         ),
         (
@@ -146,6 +159,139 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "needs a non-empty `job_id`",
         ),
         (json!({ "action": "stop" }), "needs a non-empty `job_id`"),
+        // Fields outside their allowed action must be rejected strictly.
+        (
+            json!({ "command": "true", "job_id": "job_x" }),
+            "not allowed with `action: \"run\"`",
+        ),
+        (
+            json!({ "command": "true", "stream": "stdout" }),
+            "not allowed with `action: \"run\"`",
+        ),
+        (
+            json!({ "command": "true", "offset": 0 }),
+            "not allowed with `action: \"run\"`",
+        ),
+        (
+            json!({ "command": "true", "limit": 10 }),
+            "not allowed with `action: \"run\"`",
+        ),
+        (
+            json!({ "command": "true", "tail": false }),
+            "not allowed with `action: \"run\"`",
+        ),
+        (
+            json!({ "action": "list", "command": "true" }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "job_id": "job_x" }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "timeout": 100 }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "background": true }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "input": "x" }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "ready_pattern": "x" }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "stream": "stdout" }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "offset": 0 }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "limit": 10 }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "list", "tail": false }),
+            "not allowed with `action: \"list\"`",
+        ),
+        (
+            json!({ "action": "status", "job_id": "job_x", "command": "true" }),
+            "not allowed with `action: \"status\"`",
+        ),
+        (
+            json!({ "action": "status", "job_id": "job_x", "timeout": 100 }),
+            "not allowed with `action: \"status\"`",
+        ),
+        (
+            json!({ "action": "status", "job_id": "job_x", "stream": "stdout" }),
+            "not allowed with `action: \"status\"`",
+        ),
+        (
+            json!({ "action": "status", "job_id": "job_x", "background": false }),
+            "not allowed with `action: \"status\"`",
+        ),
+        (
+            json!({ "action": "output", "job_id": "job_x", "command": "true" }),
+            "not allowed with `action: \"output\"`",
+        ),
+        (
+            json!({ "action": "output", "job_id": "job_x", "timeout": 100 }),
+            "not allowed with `action: \"output\"`",
+        ),
+        (
+            json!({ "action": "output", "job_id": "job_x", "background": true }),
+            "not allowed with `action: \"output\"`",
+        ),
+        (
+            json!({ "action": "output", "job_id": "job_x", "input": "x" }),
+            "not allowed with `action: \"output\"`",
+        ),
+        (
+            json!({ "action": "output", "job_id": "job_x", "ready_pattern": "x" }),
+            "not allowed with `action: \"output\"`",
+        ),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "command": "true" }),
+            "not allowed with `action: \"wait\"`",
+        ),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "stream": "stdout" }),
+            "not allowed with `action: \"wait\"`",
+        ),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "offset": 0 }),
+            "not allowed with `action: \"wait\"`",
+        ),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "limit": 10 }),
+            "not allowed with `action: \"wait\"`",
+        ),
+        (
+            json!({ "action": "wait", "job_id": "job_x", "tail": true }),
+            "not allowed with `action: \"wait\"`",
+        ),
+        (
+            json!({ "action": "stop", "job_id": "job_x", "command": "true" }),
+            "not allowed with `action: \"stop\"`",
+        ),
+        (
+            json!({ "action": "stop", "job_id": "job_x", "timeout": 100 }),
+            "not allowed with `action: \"stop\"`",
+        ),
+        (
+            json!({ "action": "stop", "job_id": "job_x", "background": true }),
+            "not allowed with `action: \"stop\"`",
+        ),
+        (
+            json!({ "action": "stop", "job_id": "job_x", "stream": "stdout" }),
+            "not allowed with `action: \"stop\"`",
+        ),
     ];
     for (input, needle) in cases {
         let r = job(&reg, &c, input.clone()).await;
@@ -156,8 +302,8 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
     for input in [
         json!({ "action": "output", "job_id": "job_x", "limit": 1 }),
         json!({ "action": "output", "job_id": "job_x", "limit": 2000 }),
-        json!({ "action": "wait", "job_id": "job_x", "timeout_ms": 1 }),
-        json!({ "action": "wait", "job_id": "job_x", "timeout_ms": 600000 }),
+        json!({ "action": "wait", "job_id": "job_x", "timeout": 1 }),
+        json!({ "action": "wait", "job_id": "job_x", "timeout": 600000 }),
     ] {
         let r = job(&reg, &c, input.clone()).await;
         assert_eq!(r.content, NO_ACCESSIBLE_JOB, "{input}");
@@ -177,10 +323,10 @@ async fn background_jobs_are_followed_by_their_owner_only() {
     let bg1 = id_of(&background(&reg, &a, "sleep 30").await);
     let bg2 = id_of(&background(&reg, &a, "sleep 30").await);
 
-    let list_a = job(&reg, &a, json!({})).await.content;
+    let list_a = job(&reg, &a, json!({ "action": "list" })).await.content;
     assert!(list_a.contains(&bg1) && list_a.contains(&bg2), "{list_a}");
     assert!(
-        job(&reg, &b, json!({}))
+        job(&reg, &b, json!({ "action": "list" }))
             .await
             .content
             .contains("You have no jobs")
@@ -188,12 +334,12 @@ async fn background_jobs_are_followed_by_their_owner_only() {
 
     for id in [bg1.as_str(), bg2.as_str(), "job_000000000000"] {
         for action in ["status", "output", "wait", "stop"] {
-            let r = job(
-                &reg,
-                &b,
-                json!({ "action": action, "job_id": id, "timeout_ms": 50 }),
-            )
-            .await;
+            let input = if action == "wait" {
+                json!({ "action": action, "job_id": id, "timeout": 50 })
+            } else {
+                json!({ "action": action, "job_id": id })
+            };
+            let r = job(&reg, &b, input).await;
             assert!(r.is_error, "{action} {id}: {}", r.content);
             assert_eq!(r.content, NO_ACCESSIBLE_JOB, "{action} {id}");
         }
@@ -250,7 +396,7 @@ async fn status_shows_live_raw_logs_then_durable_copies_never_before_they_exist(
         "no durable copy before the end"
     );
 
-    let list = job(&reg, &a, json!({})).await.content;
+    let list = job(&reg, &a, json!({ "action": "list" })).await.content;
     assert!(
         list.contains(&format!("{id} [running]")) && list.contains("stdout 1 lines / 4 B"),
         "{list}"
@@ -271,7 +417,7 @@ async fn status_shows_live_raw_logs_then_durable_copies_never_before_they_exist(
     }
     assert!(std::fs::read_to_string(copies[0]).unwrap().contains("one"));
     assert!(std::fs::read_to_string(copies[1]).unwrap().contains("oops"));
-    let list = job(&reg, &a, json!({})).await.content;
+    let list = job(&reg, &a, json!({ "action": "list" })).await.content;
     assert!(list.contains(&format!("{id} [stopped]")), "{list}");
 }
 
@@ -287,7 +433,7 @@ async fn offset_pages_advance_and_an_empty_page_keeps_its_offset() {
         job(
             &reg,
             &a,
-            json!({ "action": "wait", "job_id": id, "timeout_ms": 10000 })
+            json!({ "action": "wait", "job_id": id, "timeout": 10000 })
         )
         .await
         .content
@@ -455,7 +601,7 @@ async fn a_first_line_longer_than_the_page_is_cut_on_a_character_and_the_cursor_
     job(
         &reg,
         &a,
-        json!({ "action": "wait", "job_id": id, "timeout_ms": 10000 }),
+        json!({ "action": "wait", "job_id": id, "timeout": 10000 }),
     )
     .await;
 
@@ -568,7 +714,7 @@ async fn a_short_wait_leaves_the_job_running_and_stop_is_idempotent_for_the_grou
     let w = job(
         &reg,
         &a,
-        json!({ "action": "wait", "job_id": id, "timeout_ms": 200 }),
+        json!({ "action": "wait", "job_id": id, "timeout": 200 }),
     )
     .await;
     assert!(!w.is_error, "{}", w.content);
@@ -642,6 +788,23 @@ async fn bash_from_shell_runs_foreground_and_refuses_background_before_anything_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!marker.exists(), "refused before anything started");
 
+    // Job actions are also refused without a registry.
+    for action_input in [
+        json!({ "action": "list" }),
+        json!({ "action": "status", "job_id": "job_x" }),
+        json!({ "action": "output", "job_id": "job_x" }),
+        json!({ "action": "wait", "job_id": "job_x" }),
+        json!({ "action": "stop", "job_id": "job_x" }),
+    ] {
+        let r = bash.execute(action_input.clone(), &c).await;
+        assert!(r.is_error, "{action_input}: {}", r.content);
+        assert!(
+            r.content.contains("no job registry"),
+            "{action_input}: {}",
+            r.content
+        );
+    }
+
     // Foreground commands run without a registry, and their timeout ends them.
     let quick = bash
         .execute(json!({ "command": "echo quick", "timeout": 5000 }), &c)
@@ -702,7 +865,7 @@ fn the_three_old_task_tools_are_gone_from_every_set() {
                 "{gone} in {set_name}: {set:?}"
             );
         }
-        assert!(set.contains(&"Job".to_string()), "{set_name}: {set:?}");
+        assert!(!set.contains(&"Job".to_string()), "{set_name}: {set:?}");
         assert!(set.contains(&"Bash".to_string()), "{set_name}: {set:?}");
     }
 }
@@ -835,5 +998,59 @@ async fn a_session_lets_its_finished_tasks_go_when_it_takes_a_new_one() {
     let status = job(&reg, &c, json!({ "action": "status", "job_id": first })).await;
     assert!(status.content.contains("completed"), "{}", status.content);
     job(&reg, &c, json!({ "action": "stop", "job_id": long })).await;
+    bricks_tools::shell::close_session_now(&c.session_id);
+}
+
+#[tokio::test]
+async fn full_bash_job_lifecycle_run_wait_output_tail_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = JobRegistry::new(settings(), None);
+    let c = ctx(dir.path(), &reg, "agent_a");
+    let bash = BashTool::with_jobs(Arc::clone(&reg));
+
+    let started = bash
+        .execute(
+            json!({ "command": "echo first; echo second; echo third", "background": true }),
+            &c,
+        )
+        .await;
+    assert!(!started.is_error, "{}", started.content);
+    let id = id_of(&started);
+
+    let waited = bash
+        .execute(
+            json!({ "action": "wait", "job_id": id, "timeout": 5000 }),
+            &c,
+        )
+        .await;
+    assert!(!waited.is_error, "{}", waited.content);
+    assert!(waited.content.contains("completed"), "{}", waited.content);
+
+    let tailed = bash
+        .execute(
+            json!({ "action": "output", "job_id": id, "tail": true, "limit": 2 }),
+            &c,
+        )
+        .await;
+    assert!(!tailed.is_error, "{}", tailed.content);
+    assert_eq!(body(&tailed.content), ["second", "third"]);
+
+    let s1 = bash
+        .execute(json!({ "action": "stop", "job_id": id }), &c)
+        .await;
+    assert!(
+        !s1.is_error && s1.content.contains("[completed (exit 0)]"),
+        "{}",
+        s1.content
+    );
+    let s2 = bash
+        .execute(json!({ "action": "stop", "job_id": id }), &c)
+        .await;
+    assert!(
+        !s2.is_error && s2.content.contains("[completed (exit 0)]"),
+        "{}",
+        s2.content
+    );
+
     bricks_tools::shell::close_session_now(&c.session_id);
 }

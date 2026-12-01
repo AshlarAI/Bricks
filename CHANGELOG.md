@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 248 (2026/12/01)
+
+- Type stream errors with `StreamErrorKind` and `BricksError::StreamInterrupted`, add 240s stream idle and 90s response timeouts with clean provider cancellation, add mid-stream retry with UI notice, persist interrupted partial responses, and retain the latest tool progress in `ProgressSink`.
+- Stream sub-agent text and thinking deltas live across the engine, protocol, event queue, desktop hub, and UI, relay sub-agent stream retries, and keep sub-agent thinking collapsed by default.
+- Merge `Job` into `Bash` with a unified `action` schema (`run`, `list`, `status`, `output`, `wait`, `stop`), strict per-action validation and permissions, desktop formatting/verbs, and updated documentation.
+
 ### Commit 247 (2026/12/01)
 
 - Regenerate all obsolete desktop PNGs and `icon.ico` (14 Windows 11 frames with 32-bit BGRA DIB < 256 px and PNG at 256 px on a contrasting white rounded tile), configure NSIS installer/uninstaller icons, and implement `app_icon_show` on Windows for window and taskbar theme switching.

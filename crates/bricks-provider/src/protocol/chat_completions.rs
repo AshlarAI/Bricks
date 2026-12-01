@@ -335,8 +335,16 @@ impl StreamState {
 
         // An error object mid-stream (some servers send one as a data event).
         if let Some(msg) = json["error"]["message"].as_str() {
+            let err = &json["error"];
+            let kind = super::classify_stream_error(
+                err["type"].as_str(),
+                err["code"].as_str(),
+                msg,
+                StreamErrorKind::Other,
+            );
             out.push(StreamEvent::Error {
                 message: msg.to_string(),
+                kind,
             });
             return out;
         }
@@ -558,12 +566,14 @@ impl StreamState {
                     rejected.len(),
                     rejected.join("; ")
                 ),
+                kind: StreamErrorKind::Protocol,
             });
         } else if !self.saw_done && emitted == 0 && !self.text_started && !self.thinking_started {
             // Cut short AND empty: without this the accumulator would report a
             // confident, empty EndTurn.
             out.push(StreamEvent::Error {
                 message: "stream ended without [DONE] and produced no content".into(),
+                kind: StreamErrorKind::Network,
             });
         }
         out.push(StreamEvent::MessageStop);

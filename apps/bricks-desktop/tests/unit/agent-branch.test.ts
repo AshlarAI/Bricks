@@ -3,7 +3,15 @@
 // read-only conversation of its own. Hand-built envelopes, no rendering (see agent-branch-render).
 import { describe, expect, it } from 'vitest';
 import { Conversation, type AgentInfo, type TimelineItem } from '../../src/lib/state/conversation';
-import { agentBranch, agentName, branchRunId, applyAgentSteps } from '../../src/lib/features/agents/branch';
+import {
+	agentBranch,
+	agentName,
+	branchRunId,
+	applyAgentSteps,
+	commonLogPrefix,
+	createBranchCursor,
+	syncAgentLogChange,
+} from '../../src/lib/features/agents/branch';
 import type { InstanceRecord, SpawnInfo } from '../../src/lib/ipc/engine';
 import { EnvelopeFeed, MODEL, PROJECT_ID, T0, agentResult, openedSession, spawnInfo } from './fixtures';
 
@@ -48,7 +56,7 @@ describe('the log of a sub-agent', () => {
 				{ at: T0 + 230 },
 			),
 		);
-		conv.apply(feed.next({ type: 'agent_text', agent_id: AGENT, text: 'Je regarde.' }, { at: T0 + 240 }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Je regarde.' }, { at: T0 + 240 }));
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }, { at: T0 + 300 }));
 
 		const agent = conv.agents.get(AGENT)!;
@@ -71,7 +79,7 @@ describe('the log of a sub-agent', () => {
 
 	it('does not repeat the report when the agent already wrote its answer', () => {
 		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_text', agent_id: AGENT, text: 'Réponse écrite.' }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Réponse écrite.' }));
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Rapport.' }) }));
 
 		const agent = conv.agents.get(AGENT)!;
@@ -119,7 +127,7 @@ describe('agentBranch: the branch is a conversation of its own', () => {
 		conv.apply(
 			feed.next({ type: 'agent_tool_finished', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 30, executed: true, status: 'success', output: 'const a = 1;', output_truncated: false }),
 		);
-		conv.apply(feed.next({ type: 'agent_text', agent_id: AGENT, text: 'Voilà.' }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Voilà.' }));
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
 
 		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
@@ -172,7 +180,7 @@ describe('agentBranch: the branch is a conversation of its own', () => {
 		const { conv, feed } = parentWithAgent();
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Premier.' }) }));
 		conv.apply(feed.next({ type: 'agent_state', agent_id: AGENT, state: 'running', execution: 2 }));
-		conv.apply(feed.next({ type: 'agent_text', agent_id: AGENT, text: 'Je reprends.' }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Je reprends.' }));
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, execution: 2, summary: 'Nouveau.' }) }));
 
 		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
@@ -270,5 +278,125 @@ describe('a branch fed step by step', () => {
 		);
 		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
 		expect(branch.running).toBe(false);
+	});
+});
+
+describe('sub-agent live delta concatenation and stream_retry', () => {
+	it('concatenates consecutive agent_thinking_delta and agent_text_delta entries of the same execution', () => {
+		const { conv, feed } = parentWithAgent();
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Step 1. ' }, { at: T0 + 110 }));
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Step 2.' }, { at: T0 + 120 }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Hello ' }, { at: T0 + 130 }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'world' }, { at: T0 + 140 }));
+
+		const agent = conv.agents.get(AGENT)!;
+		expect(kinds(agent)).toEqual(['run_started', 'thinking_delta', 'text_delta']);
+		expect(agent.log[1].event).toEqual({ type: 'thinking_delta', text: 'Step 1. Step 2.' });
+		expect(agent.log[2].event).toEqual({ type: 'text_delta', text: 'Hello world' });
+
+		// Switching back to thinking after a tool call starts a new entry.
+		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: {} }));
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'After tool' }));
+		expect(kinds(conv.agents.get(AGENT)!)).toEqual([
+			'run_started',
+			'thinking_delta',
+			'text_delta',
+			'tool_started',
+			'thinking_delta',
+		]);
+	});
+
+	it('truncates interrupted deltas since the last tool or run start on agent_stream_retry', () => {
+		const { conv, feed } = parentWithAgent();
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Before tool.' }));
+		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: {} }));
+		conv.apply(
+			feed.next({
+				type: 'agent_tool_finished',
+				agent_id: AGENT,
+				tool_call_id: 'tc-1',
+				name: 'Read',
+				is_error: false,
+				duration_ms: 10,
+				output: 'ok',
+			}),
+		);
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'aborted thought' }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'aborted text' }));
+		conv.apply(
+			feed.next({
+				type: 'agent_stream_retry',
+				agent_id: AGENT,
+				attempt: 1,
+				max: 5,
+				reason: 'Stream interrupted: network',
+				delay_ms: 250,
+			}),
+		);
+
+		const afterRetry = conv.agents.get(AGENT)!;
+		expect(kinds(afterRetry)).toEqual(['run_started', 'text_delta', 'tool_started', 'tool_finished', 'stream_retry']);
+
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'clean thought' }));
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'clean answer' }));
+		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
+
+		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
+		expect(itemKinds(branch.items)).toEqual(['user', 'assistant', 'tool', 'notice', 'assistant', 'run_end']);
+		expect(branch.items[1]).toMatchObject({ kind: 'assistant', text: 'Before tool.' });
+		expect(branch.items[3]).toMatchObject({ kind: 'notice', level: 'info' });
+		expect(branch.items[4]).toMatchObject({ kind: 'assistant', thinking: 'clean thought', text: 'clean answer' });
+	});
+
+	it('synchronizes a live branch across concatenated deltas and stream retries without re-keying prior items', () => {
+		const { conv, feed } = parentWithAgent();
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Initial ' }));
+		let agent = conv.agents.get(AGENT)!;
+		const branch = agentBranch(conv, agent);
+		const firstUser = branch.items[0];
+		let cursor = createBranchCursor(agent);
+
+		const sync = () => {
+			agent = conv.agents.get(AGENT)!;
+			const common = commonLogPrefix(cursor.steps, agent.log);
+			if (common === cursor.applied) {
+				applyAgentSteps(branch, agent, cursor.applied);
+			} else {
+				expect(syncAgentLogChange(branch, agent, cursor, common)).toBe(true);
+			}
+			cursor = createBranchCursor(agent);
+		};
+
+		// Tail concatenation on thinking_delta (log length stays the same).
+		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'thought' }));
+		sync();
+		expect(branch.items[1]).toMatchObject({ kind: 'assistant', thinking: 'Initial thought', text: '' });
+
+		// Tail concatenation on text_delta followed by a tool call.
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Draft' }));
+		sync();
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: ' answer' }));
+		sync();
+		expect(branch.items[1]).toMatchObject({ kind: 'assistant', thinking: 'Initial thought', text: 'Draft answer' });
+
+		// Stream retry truncates the aborted assistant item and adds a notice, keeping user item identity.
+		conv.apply(
+			feed.next({
+				type: 'agent_stream_retry',
+				agent_id: AGENT,
+				attempt: 1,
+				max: 5,
+				reason: 'idle timeout',
+				delay_ms: 200,
+			}),
+		);
+		sync();
+		expect(itemKinds(branch.items)).toEqual(['user', 'notice']);
+		expect(branch.items[0]).toBe(firstUser);
+
+		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Recovered' }));
+		sync();
+		expect(itemKinds(branch.items)).toEqual(['user', 'notice', 'assistant']);
+		expect(branch.items[2]).toMatchObject({ kind: 'assistant', text: 'Recovered', thinking: '' });
 	});
 });

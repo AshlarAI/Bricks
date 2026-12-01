@@ -631,7 +631,16 @@ async fn a_connection_dropped_mid_stream_becomes_a_stream_error() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(e, BricksError::Provider(_)), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            BricksError::StreamInterrupted {
+                kind: StreamErrorKind::Network,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]

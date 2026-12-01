@@ -7,7 +7,6 @@ import {
 	BookOpenCheckIcon,
 	CameraIcon,
 	ChartLineIcon,
-	CpuIcon,
 	GlobeIcon,
 	KeyboardIcon,
 	ListChecksIcon,
@@ -36,7 +35,6 @@ describe('toolIcon: the icon says what the tool does', () => {
 		['Read', BookOpenCheckIcon],
 		['Grep', SearchIcon],
 		['CodeStats', ChartLineIcon],
-		['Job', CpuIcon],
 		['Write', PenIcon],
 		['Edit', PenLineIcon],
 		['WebSearch', BinocularsIcon],
@@ -47,10 +45,11 @@ describe('toolIcon: the icon says what the tool does', () => {
 		expect(toolIcon(name)).toBe(icon);
 	});
 
-	it('the removed Agents, AgentControl, AgentProfiles and SendMessage tools have no icon of their own', () => {
+	it('the removed Agents, AgentControl, AgentProfiles, Job and SendMessage tools have no icon of their own', () => {
 		expect(toolIcon('Agents')).toBe(WrenchIcon);
 		expect(toolIcon('AgentControl')).toBe(WrenchIcon);
 		expect(toolIcon('AgentProfiles')).toBe(WrenchIcon);
+		expect(toolIcon('Job')).toBe(WrenchIcon);
 		expect(toolIcon('SendMessage')).toBe(WrenchIcon);
 	});
 

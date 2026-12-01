@@ -25,9 +25,10 @@ fn every_tool_has_a_substantive_description() {
 }
 
 /// The native tools removed so far: fifteen in 14.8.1, the three
-/// background-task tools when `Job` took over, four unused system tools,
-/// and CodeScout/CodeSearch replaced by enriched Grep.
-const REMOVED: [&str; 24] = [
+/// background-task tools when `Job` took over (and `Job` itself when merged
+/// into `Bash`), four unused system tools, and CodeScout/CodeSearch replaced by
+/// enriched Grep.
+const REMOVED: [&str; 25] = [
     "EnterPlanMode",
     "ExitPlanMode",
     "CronCreate",
@@ -46,6 +47,7 @@ const REMOVED: [&str; 24] = [
     "BashTaskStatus",
     "BashTaskOutput",
     "BashTaskStop",
+    "Job",
     "EnterWorktree",
     "ExitWorktree",
     "SyntheticOutput",
@@ -72,7 +74,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
         "CodeStats",
     ];
     if cfg!(unix) {
-        expected.extend(["Bash", "Job"]);
+        expected.push("Bash");
     } else {
         expected.push("PowerShell");
     }
@@ -82,8 +84,9 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
     // Only the platform-native shell is exposed by default.
     if cfg!(unix) {
         assert_eq!(names(&bricks_tools::shell()), ["Bash"]);
-        assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["Bash", "Job"]);
+        assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["Bash"]);
         assert!(!all.contains(&"PowerShell".to_string()));
+        assert!(!all.contains(&"Job".to_string()));
     } else {
         assert_eq!(names(&bricks_tools::shell()), ["PowerShell"]);
         assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["PowerShell"]);
@@ -93,7 +96,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
 
     // `all()` is the coding tools plus the plan.
     let mut coding_and_plan = names(&bricks_tools::coding());
-    assert_eq!(coding_and_plan.len(), if cfg!(unix) { 11 } else { 10 });
+    assert_eq!(coding_and_plan.len(), 10);
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
     assert_eq!(names(&bricks_tools::planning()), ["TodoWrite"]);
