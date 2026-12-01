@@ -500,6 +500,7 @@ jobs:
           test -d "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
           test -x "$APP_PATH/Contents/Resources/CuaDriver.app/Contents/MacOS/cua-driver"
           codesign --verify --strict "$APP_PATH/Contents/Resources/CuaDriver.app"
+          codesign --verify --deep --strict "$APP_PATH"
 
           cp "$DMG_PATH" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.zip"

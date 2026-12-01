@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass
 
-CUA_DRIVER_VERSION = "0.62.1"
+CUA_DRIVER_VERSION = "0.69.2"
 CUA_DRIVER_TAG = f"cua-driver-rs-v{CUA_DRIVER_VERSION}"
 RELEASE_BASE_URL = f"https://github.com/trycua/cua/releases/download/{CUA_DRIVER_TAG}"
 WINDOWS_BINARIES = (
@@ -40,13 +40,13 @@ ASSETS: dict[str, DriverAsset] = {
     "macos-arm64": DriverAsset(
         platform="macos-arm64",
         filename=f"cua-driver-rs-{CUA_DRIVER_VERSION}-darwin-arm64.tar.gz",
-        sha256="68623a1e12519f3e2acd58e30722167dd65320c450abe2b299e840b9b08de8e5",
+        sha256="367e5d6dcf6d080c5aecdce98014598e5fe391e79cb8e017ecf045139193ac56",
         archive_type="tar.gz",
     ),
     "windows-x64": DriverAsset(
         platform="windows-x64",
         filename=f"cua-driver-rs-{CUA_DRIVER_VERSION}-windows-x86_64-binary.zip",
-        sha256="6fce4254c42dfbf1cbd2d03340da259c5e3cd0d31254907322629c2d89675d9d",
+        sha256="4d433429e7047d0bd9ac27ed4cc08855c6ed4eabc3d48584eb1836739807b459",
         archive_type="zip",
     ),
 }

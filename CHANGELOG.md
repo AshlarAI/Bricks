@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 247 (2026/12/01)
+
+- Regenerate all obsolete desktop PNGs and `icon.ico` (14 Windows 11 frames with 32-bit BGRA DIB < 256 px and PNG at 256 px on a contrasting white rounded tile), configure NSIS installer/uninstaller icons, and implement `app_icon_show` on Windows for window and taskbar theme switching.
+- Enable macOS ad-hoc bundle signing (`signingIdentity: "-"`, `hardenedRuntime: false`) in `tauri.macos.conf.json` and enforce `codesign --verify --deep --strict` in `.github/workflows/release.yml` so released `.app` and `.dmg` bundles carry valid `CodeResources` signatures.
+- Update bundled Cua Driver to `0.69.2` and `kodestats` to `0.2.0`, exposing `detail: "dirs"` (`dir_depth`), `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, and `.kodestatsignore` in `CodeStatsTool`.
+
 ### Commit 246 (2026/11/29)
 
 - Export `LD_LIBRARY_PATH` pointing to the cached `libcef.so` directory before `cargo nextest` and doc tests in `.github/workflows/ci.yml` and `.github/workflows/release.yml` so cached Linux test runs always resolve `libcef.so`.

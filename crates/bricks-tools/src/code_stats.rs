@@ -3,7 +3,7 @@
 //!
 //! The walk is the one shared with Grep and Glob (`.gitignore` and
 //! `.ignore` rules, also outside a git checkout and nested), plus
-//! `.tokeignore`; hidden files are counted, VCS metadata directories are not,
+//! `.kodestatsignore` and `.tokeignore`; hidden files are counted, VCS metadata directories are not,
 //! and directory links are never followed. A requested file goes through the
 //! same rules: its parent is walked. Every file is opened without following
 //! a final link and checked against what the walk saw (same device and
@@ -35,8 +35,20 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct RunCancel(pub CancellationToken);
 
-/// The ignore file read for this tool only, as KodeStats does.
+/// Ignore files read for this tool only (`.kodestatsignore` in kodestats 0.2+,
+/// plus `.tokeignore` for backwards compatibility).
 const TOKEIGNORE: &str = ".tokeignore";
+const KODESTATSIGNORE: &str = ".kodestatsignore";
+/// Glob patterns excluded when `no_tests` is enabled (matching `kodestats` 0.2).
+const NO_TESTS_EXCLUDES: &[&str] = &[
+    "tests/",
+    "test/",
+    "__tests__/",
+    "*.test.*",
+    "*.spec.*",
+    "*_test.*",
+    "test_*.*",
+];
 /// Bytes a shebang is looked for in (KodeStats's own limit).
 const SHEBANG_BYTES: usize = 128;
 /// Paths quoted per warning cause.
@@ -72,6 +84,7 @@ enum Detail {
     Summary,
     #[default]
     Languages,
+    Dirs,
     Files,
 }
 
@@ -80,6 +93,7 @@ impl Detail {
         match self {
             Detail::Summary => "summary",
             Detail::Languages => "languages",
+            Detail::Dirs => "dirs",
             Detail::Files => "files",
         }
     }
@@ -91,12 +105,22 @@ struct Input {
     path: Option<String>,
     #[serde(default)]
     detail: Detail,
+    dir_depth: Option<i64>,
     language: Option<String>,
     top_n: Option<i64>,
     #[serde(default)]
     exclude: Vec<String>,
     min_lines: Option<i64>,
     max_lines: Option<i64>,
+    #[serde(default)]
+    code_only: bool,
+    #[serde(default)]
+    no_tests: bool,
+    #[serde(default)]
+    tracked_only: bool,
+    #[serde(default)]
+    changed: bool,
+    git_ref: Option<String>,
     format: Option<String>,
 }
 
@@ -107,6 +131,7 @@ struct Params {
     target: PathBuf,
     is_file: bool,
     detail: Detail,
+    dir_depth: usize,
     language: Option<LanguageType>,
     top_n: usize,
     /// Sorted and deduplicated.
@@ -115,6 +140,11 @@ struct Params {
     /// bounds are left out of the analysis, as KodeStats does.
     min_lines: Option<u64>,
     max_lines: Option<u64>,
+    code_only: bool,
+    no_tests: bool,
+    tracked_only: bool,
+    changed: bool,
+    git_ref: Option<String>,
     /// The answer as a Markdown table instead of JSON.
     markdown: bool,
 }
@@ -186,15 +216,18 @@ impl Tool for CodeStatsTool {
 
     fn description(&self) -> &str {
         "Code statistics: count the lines of code, comments and blank lines of a file or a \
-         directory tree, in total, per language or per file (KodeStats, in process). Follows \
-         .gitignore, .ignore and .tokeignore, counts hidden files, never follows directory \
-         links, and leaves out what .gitattributes marks linguist-generated, -vendored or \
-         -documentation; a file mixing languages counts for its primary language. Each row \
-         gives its share of the code (`percent`). `detail: \"files\"` with `top_n` gives the \
-         largest files. `min_lines`/`max_lines` leave out files outside those bounds. \
-         `format: \"markdown\"` answers with a table. `top_n` only limits the rows shown: totals \
-         always cover the whole analysis. Check `partial` (and `warnings`) before presenting \
-         totals as complete."
+         directory tree, in total, per language, per directory or per file (KodeStats 0.2, in \
+         process). Follows .gitignore, .ignore, .kodestatsignore and .tokeignore, counts hidden \
+         files, never follows directory links, and leaves out what .gitattributes marks \
+         linguist-generated, -vendored or -documentation; a file mixing languages counts for its \
+         primary language. Each row gives its share of the code (`percent`). `detail: \"dirs\"` \
+         with `dir_depth` groups by directory; `detail: \"files\"` with `top_n` gives the \
+         largest files. `code_only` excludes documentation/data/config formats, `no_tests` \
+         excludes test directories and test files, and `tracked_only`/`changed`/`git_ref` scope \
+         the count to Git-tracked or changed files. `min_lines`/`max_lines` leave out files \
+         outside those bounds. `format: \"markdown\"` answers with a table. `top_n` only limits \
+         the rows shown: totals always cover the whole analysis. Check `partial` (and \
+         `warnings`) before presenting totals as complete."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -210,12 +243,18 @@ impl Tool for CodeStatsTool {
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "File or directory, relative to the working directory (default: the working directory)." },
-                "detail": { "type": "string", "enum": ["summary", "languages", "files"], "description": "summary: totals only; languages (default): one row per language; files: one row per file." },
+                "detail": { "type": "string", "enum": ["summary", "languages", "dirs", "files"], "description": "summary: totals only; languages (default): one row per language; dirs: one row per directory up to `dir_depth`; files: one row per file." },
+                "dir_depth": { "type": "integer", "minimum": 1, "default": 1, "description": "Directory grouping depth when `detail` is `dirs` (default: 1)." },
                 "language": { "type": "string", "description": "Count only the files of this primary language (KodeStats name: `Rust`, `TypeScript`, `Jupyter Notebooks`)." },
                 "top_n": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Rows shown, sorted by code lines. Does not limit the analysis." },
                 "exclude": { "type": "array", "items": { "type": "string" }, "description": "Gitignore-style globs to leave out, relative to the analysed directory. Exclusions only: no `!`." },
                 "min_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with fewer lines (code, comments and blanks)." },
                 "max_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with more lines (code, comments and blanks)." },
+                "code_only": { "type": "boolean", "default": false, "description": "Exclude non-code formats such as documentation, data, and config files." },
+                "no_tests": { "type": "boolean", "default": false, "description": "Exclude common test directories and test files (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`)." },
+                "tracked_only": { "type": "boolean", "default": false, "description": "Count only files tracked by Git (fails outside a Git repository). When combined with `changed`, excludes untracked files." },
+                "changed": { "type": "boolean", "default": false, "description": "Count only files with uncommitted Git working-tree changes, or changed relative to `git_ref` when set (fails outside a Git repository)." },
+                "git_ref": { "type": "string", "description": "Compare against this Git revision (implies `changed: true`, e.g. `main` or `HEAD~1`)." },
                 "format": { "type": "string", "enum": ["json", "markdown"], "default": "json", "description": "json: structured answer; markdown: the same as a table." }
             }
         })
@@ -333,6 +372,11 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         Some(n) if (1..=100).contains(&n) => n as usize,
         Some(n) => return Err(format!("`top_n` must be between 1 and 100, got {n}")),
     };
+    let dir_depth = match input.dir_depth {
+        None => 1,
+        Some(n) if n >= 1 => n as usize,
+        Some(n) => return Err(format!("`dir_depth` must be 1 or more, got {n}")),
+    };
     let bound = |name: &str, v: Option<i64>| match v {
         None => Ok(None),
         Some(n) if n >= 0 => Ok(Some(n as u64)),
@@ -356,6 +400,12 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         None | Some("") => None,
         Some(name) => Some(language_named(name)?),
     };
+    let git_ref = match input.git_ref.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(r) if r.starts_with('-') => return Err("`git_ref` cannot start with `-`".into()),
+        Some(r) => Some(r.to_string()),
+    };
+    let changed = input.changed || git_ref.is_some();
     let mut exclude = Vec::new();
     for g in input.exclude {
         let g = g.trim();
@@ -402,11 +452,17 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         target,
         is_file,
         detail: input.detail,
+        dir_depth,
         language,
         top_n,
         exclude,
         min_lines,
         max_lines,
+        code_only: input.code_only,
+        no_tests: input.no_tests,
+        tracked_only: input.tracked_only,
+        changed,
+        git_ref,
         markdown,
     })
 }
@@ -455,6 +511,8 @@ enum Detect {
 /// A file to count, as the walk saw it.
 struct Candidate {
     shown: String,
+    /// Directory grouping key relative to the analysed root.
+    dir: String,
     /// What is opened: the entry itself, or a file link's canonical target.
     open: PathBuf,
     detect: Detect,
@@ -530,6 +588,14 @@ impl Tally {
         Value::Object(m)
     }
 
+    /// A directory grouping row and its counters.
+    fn dir_row(&self, dir: &str, warnings: &mut Warnings) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("directory".into(), dir.into());
+        m.extend(self.fields(true, warnings));
+        Value::Object(m)
+    }
+
     fn fields(&self, files: bool, warnings: &mut Warnings) -> serde_json::Map<String, Value> {
         let lines = self.lines().unwrap_or_else(|| {
             warnings.add("overflow", None);
@@ -598,6 +664,342 @@ fn shown(path: &Path, base: &Path) -> String {
     }
 }
 
+fn effective_excludes(params: &Params) -> Vec<String> {
+    let mut exclude = params.exclude.clone();
+    if params.no_tests {
+        exclude.extend(NO_TESTS_EXCLUDES.iter().map(|s| (*s).to_string()));
+    }
+    exclude
+}
+
+fn dir_key(entry_path: &Path, root: &Path, is_file: bool, depth: usize) -> String {
+    if is_file {
+        return ".".to_string();
+    }
+    let rel = entry_path.strip_prefix(root).unwrap_or(entry_path);
+    let Some(parent) = rel.parent() else {
+        return ".".to_string();
+    };
+    let parts: Vec<String> = parent
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .take(depth)
+        .collect();
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+struct WalkContext<'a> {
+    params: &'a Params,
+    root: &'a Path,
+    base: &'a Path,
+    absent: &'a Path,
+    attributes: &'a GitAttributes,
+    seen: &'a mut HashSet<(u64, u64)>,
+    warnings: &'a mut Warnings,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consider_path(
+    ctx: &mut WalkContext<'_>,
+    path: &Path,
+    is_symlink: bool,
+    is_file_entry: bool,
+    entry_meta: Option<Metadata>,
+) -> Option<Candidate> {
+    if ctx.attributes.excludes(path) {
+        return None;
+    }
+    let shown_path = shown(path, ctx.base);
+    let detect = match detect_by_name(ctx.absent, path) {
+        Some(d) => d,
+        None => {
+            if ctx.params.is_file {
+                ctx.warnings.add("unrecognized", Some(&shown_path));
+            }
+            return None;
+        }
+    };
+    if let Detect::Lang(l) = detect {
+        if ctx.params.code_only && !l.is_code() {
+            return None;
+        }
+        if ctx.params.language.is_some_and(|want| l != want) {
+            return None;
+        }
+    }
+    let (open, meta) = if is_symlink {
+        // Directory links are never followed; a file link counts when
+        // its target is a regular file inside the analysed root.
+        let Some((target, meta)) = std::fs::canonicalize(path)
+            .ok()
+            .and_then(|t| std::fs::symlink_metadata(&t).ok().map(|m| (t, m)))
+        else {
+            ctx.warnings.add("broken_link", Some(&shown_path));
+            return None;
+        };
+        if meta.is_dir() {
+            ctx.warnings.add("directory_link", Some(&shown_path));
+            return None;
+        }
+        if !meta.is_file() {
+            ctx.warnings.add("not_regular", Some(&shown_path));
+            return None;
+        }
+        if !target.starts_with(ctx.root) {
+            ctx.warnings.add("link_outside_root", Some(&shown_path));
+            return None;
+        }
+        (target, meta)
+    } else if is_file_entry {
+        match entry_meta {
+            Some(m) => (path.to_path_buf(), m),
+            None => {
+                ctx.warnings.add("vanished", Some(&shown_path));
+                return None;
+            }
+        }
+    } else {
+        // FIFOs, sockets, devices: never opened.
+        ctx.warnings.add("not_regular", Some(&shown_path));
+        return None;
+    };
+    let (dev, ino) = identity(&meta);
+    if !ctx.seen.insert((dev, ino)) {
+        ctx.warnings.add("duplicate", Some(&shown_path));
+        return None;
+    }
+    Some(Candidate {
+        shown: shown_path,
+        dir: dir_key(path, ctx.root, ctx.params.is_file, ctx.params.dir_depth),
+        open,
+        detect,
+        dev,
+        ino,
+    })
+}
+
+fn run_git(
+    dir: &Path,
+    args: &[&str],
+    pathspec: Option<&Path>,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    if let Some(ps) = pathspec
+        && !ps.as_os_str().is_empty()
+    {
+        cmd.arg("--").arg(ps);
+    }
+    let output = cmd.output().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "git binary not found in PATH.".to_string()
+        } else {
+            format!("failed to execute git: {err}")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git {:?} exited with {}", args, output.status)
+        } else {
+            stderr
+        });
+    }
+    Ok(output.stdout)
+}
+
+fn bytes_to_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+fn parse_nul_paths(stdout: &[u8]) -> Vec<PathBuf> {
+    stdout
+        .split(|&b| b == b'\0')
+        .filter(|slice| !slice.is_empty())
+        .map(bytes_to_path)
+        .collect()
+}
+
+fn parse_porcelain_z(stdout: &[u8]) -> Vec<PathBuf> {
+    let mut tokens = stdout.split(|&b| b == b'\0').filter(|s| !s.is_empty());
+    let mut paths = Vec::new();
+    while let Some(entry) = tokens.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let x = entry[0];
+        let y = entry[1];
+        let path_bytes = &entry[3..];
+        if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            let _ = tokens.next();
+        }
+        if x == b'D' || y == b'D' {
+            continue;
+        }
+        paths.push(bytes_to_path(path_bytes));
+    }
+    paths
+}
+
+fn is_overridden(ov: &ignore::overrides::Override, rel: &Path) -> bool {
+    if ov.matched(rel, false).is_ignore() {
+        return true;
+    }
+    let mut ancestor = rel.parent();
+    while let Some(dir) = ancestor {
+        if dir.as_os_str().is_empty() || dir == Path::new(".") {
+            break;
+        }
+        if ov.matched(dir, true).is_ignore() {
+            return true;
+        }
+        ancestor = dir.parent();
+    }
+    false
+}
+
+fn collect_git_candidates(
+    ctx: &mut WalkContext<'_>,
+    excludes: &[String],
+    cancel: &CancellationToken,
+) -> std::result::Result<Vec<Candidate>, String> {
+    let scope_target = if ctx.params.is_file {
+        &ctx.params.target
+    } else {
+        ctx.root
+    };
+    let anchor = if scope_target.is_dir() {
+        scope_target
+    } else {
+        scope_target.parent().unwrap_or(ctx.root)
+    };
+    let toplevel = std::process::Command::new("git")
+        .arg("-C")
+        .arg(anchor)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "git binary not found in PATH.".to_string()
+            } else {
+                format!("failed to execute git: {err}")
+            }
+        })?;
+    if !toplevel.status.success() {
+        return Err(format!(
+            "'{}' is not inside a git repository.",
+            shown(&ctx.params.target, ctx.base)
+        ));
+    }
+    let raw_repo = String::from_utf8_lossy(&toplevel.stdout).trim().to_string();
+    let canon_repo = std::fs::canonicalize(&raw_repo)
+        .map_err(|e| format!("failed to resolve git repository root: {e}"))?;
+
+    if let Some(ref git_ref) = ctx.params.git_ref {
+        let rev_out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&canon_repo)
+            .args(["rev-parse", "--verify", "--quiet", git_ref])
+            .output()
+            .map_err(|e| format!("failed to execute git: {e}"))?;
+        if !rev_out.status.success() {
+            return Err(format!("unknown git revision '{git_ref}'."));
+        }
+    }
+
+    let rel_prefix = scope_target
+        .strip_prefix(&canon_repo)
+        .unwrap_or_else(|_| Path::new(""));
+    let pathspec = (!rel_prefix.as_os_str().is_empty()).then_some(rel_prefix);
+
+    let repo_rels = if ctx.params.changed {
+        if let Some(ref git_ref) = ctx.params.git_ref {
+            let out = run_git(
+                &canon_repo,
+                &["diff", "--name-only", "--diff-filter=ACMR", "-z", git_ref],
+                pathspec,
+            )?;
+            parse_nul_paths(&out)
+        } else {
+            let untracked_flag = if ctx.params.tracked_only {
+                "--untracked-files=no"
+            } else {
+                "--untracked-files=all"
+            };
+            let out = run_git(
+                &canon_repo,
+                &["status", "--porcelain=v1", "-z", untracked_flag],
+                pathspec,
+            )?;
+            parse_porcelain_z(&out)
+        }
+    } else {
+        let out = run_git(&canon_repo, &["ls-files", "-z"], pathspec)?;
+        parse_nul_paths(&out)
+    };
+
+    let ov = if excludes.is_empty() {
+        None
+    } else {
+        let mut ob = ignore::overrides::OverrideBuilder::new(ctx.root);
+        for g in excludes {
+            ob.add(&format!("!{g}")).map_err(|e| e.to_string())?;
+        }
+        Some(ob.build().map_err(|e| e.to_string())?)
+    };
+
+    let mut sorted_rels = repo_rels;
+    sorted_rels.sort();
+    sorted_rels.dedup();
+
+    let mut candidates = Vec::new();
+    for repo_rel in sorted_rels {
+        if cancel.is_cancelled() {
+            return Ok(Vec::new());
+        }
+        let abs = canon_repo.join(&repo_rel);
+        if !abs.starts_with(ctx.root) {
+            continue;
+        }
+        if ctx.params.is_file && abs != ctx.params.target {
+            continue;
+        }
+        let rel_to_root = abs.strip_prefix(ctx.root).unwrap_or(&abs);
+        if let Some(ref ov) = ov
+            && is_overridden(ov, rel_to_root)
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&abs) else {
+            continue;
+        };
+        if meta.is_dir() {
+            continue;
+        }
+        let is_sym = meta.file_type().is_symlink();
+        let is_file_entry = meta.is_file();
+        if let Some(c) = consider_path(ctx, &abs, is_sym, is_file_entry, Some(meta)) {
+            candidates.push(c);
+        }
+    }
+    Ok(candidates)
+}
+
 /// The whole analysis, on a blocking thread.
 fn analyse(
     params: &Params,
@@ -626,121 +1028,97 @@ fn analyse(
     // are relative to its own folder, a deeper file wins over its parents,
     // and the last matching line wins.
     let attributes = GitAttributes::read(&root, &mut warnings);
-    let filters = WalkFilters {
-        exclude: params.exclude.clone(),
-        hidden: true,
-        ..Default::default()
-    };
-    let mut wb = match walk_builder(&root, &filters) {
-        Ok(b) => b,
-        Err(e) => return Outcome::Failed(e),
-    };
-    // Sorted: the first of several paths to one file is always the same.
-    wb.add_custom_ignore_filename(TOKEIGNORE)
-        .follow_links(false)
-        .sort_by_file_name(|a, b| a.cmp(b));
-    if params.is_file
-        && let Some(name) = params.target.file_name().map(|n| n.to_os_string())
-    {
-        wb.max_depth(Some(1));
-        wb.filter_entry(move |e| e.depth() == 0 || e.file_name() == name.as_os_str());
-    }
-
+    let excludes = effective_excludes(params);
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    let mut candidates: Vec<Candidate> = Vec::new();
-    let mut requested_seen = false;
-    for entry in wb.build() {
+
+    let candidates = if params.tracked_only || params.changed {
+        let mut walk_ctx = WalkContext {
+            params,
+            root: &root,
+            base,
+            absent: &absent,
+            attributes: &attributes,
+            seen: &mut seen,
+            warnings: &mut warnings,
+        };
+        let list = match collect_git_candidates(&mut walk_ctx, &excludes, cancel) {
+            Ok(list) => list,
+            Err(e) => return Outcome::Failed(e),
+        };
         if cancel.is_cancelled() {
             return Outcome::Cancelled;
         }
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warnings.add("walk_error", Some(&e.to_string()));
-                continue;
-            }
+        list
+    } else {
+        let filters = WalkFilters {
+            exclude: excludes,
+            hidden: true,
+            ..Default::default()
         };
-        if entry.depth() == 0 {
-            continue;
-        }
-        let Some(ft) = entry.file_type() else {
-            continue;
+        let mut wb = match walk_builder(&root, &filters) {
+            Ok(b) => b,
+            Err(e) => return Outcome::Failed(e),
         };
-        if ft.is_dir() {
-            continue;
-        }
-        requested_seen = true;
-        let path = entry.path();
-        if attributes.excludes(path) {
-            continue;
-        }
-        let shown_path = shown(path, base);
-        let detect = match detect_by_name(&absent, path) {
-            Some(d) => d,
-            None => {
-                if params.is_file {
-                    warnings.add("unrecognized", Some(&shown_path));
-                }
-                continue;
-            }
-        };
-        if let (Detect::Lang(l), Some(want)) = (detect, params.language)
-            && l != want
+        // Sorted: the first of several paths to one file is always the same.
+        wb.add_custom_ignore_filename(KODESTATSIGNORE)
+            .add_custom_ignore_filename(TOKEIGNORE)
+            .follow_links(false)
+            .sort_by_file_name(|a, b| a.cmp(b));
+        if params.is_file
+            && let Some(name) = params.target.file_name().map(|n| n.to_os_string())
         {
-            continue;
+            wb.max_depth(Some(1));
+            wb.filter_entry(move |e| e.depth() == 0 || e.file_name() == name.as_os_str());
         }
-        let (open, meta) = if ft.is_symlink() {
-            // Directory links are never followed; a file link counts when
-            // its target is a regular file inside the analysed root.
-            let Some((target, meta)) = std::fs::canonicalize(path)
-                .ok()
-                .and_then(|t| std::fs::symlink_metadata(&t).ok().map(|m| (t, m)))
-            else {
-                warnings.add("broken_link", Some(&shown_path));
-                continue;
-            };
-            if meta.is_dir() {
-                warnings.add("directory_link", Some(&shown_path));
-                continue;
+
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut requested_seen = false;
+        let mut walk_ctx = WalkContext {
+            params,
+            root: &root,
+            base,
+            absent: &absent,
+            attributes: &attributes,
+            seen: &mut seen,
+            warnings: &mut warnings,
+        };
+        for entry in wb.build() {
+            if cancel.is_cancelled() {
+                return Outcome::Cancelled;
             }
-            if !meta.is_file() {
-                warnings.add("not_regular", Some(&shown_path));
-                continue;
-            }
-            if !target.starts_with(&root) {
-                warnings.add("link_outside_root", Some(&shown_path));
-                continue;
-            }
-            (target, meta)
-        } else if ft.is_file() {
-            match entry.metadata() {
-                Ok(m) => (path.to_path_buf(), m),
-                Err(_) => {
-                    warnings.add("vanished", Some(&shown_path));
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    walk_ctx.warnings.add("walk_error", Some(&e.to_string()));
                     continue;
                 }
+            };
+            if entry.depth() == 0 {
+                continue;
             }
-        } else {
-            // FIFOs, sockets, devices: never opened.
-            warnings.add("not_regular", Some(&shown_path));
-            continue;
-        };
-        let (dev, ino) = identity(&meta);
-        if !seen.insert((dev, ino)) {
-            warnings.add("duplicate", Some(&shown_path));
-            continue;
+            let Some(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                continue;
+            }
+            requested_seen = true;
+            let meta = entry.metadata().ok();
+            if let Some(c) = consider_path(
+                &mut walk_ctx,
+                entry.path(),
+                ft.is_symlink(),
+                ft.is_file(),
+                meta,
+            ) {
+                candidates.push(c);
+            }
         }
-        candidates.push(Candidate {
-            shown: shown_path,
-            open,
-            detect,
-            dev,
-            ino,
-        });
-    }
-    if params.is_file && !requested_seen {
-        warnings.add("ignored", Some(&shown(&params.target, base)));
-    }
+        if params.is_file && !requested_seen {
+            warnings.add("ignored", Some(&shown(&params.target, base)));
+        }
+        candidates
+    };
     if let Some(f) = &probe.walked {
         f();
     }
@@ -760,6 +1138,7 @@ fn analyse(
 
     let mut totals = Tally::default();
     let mut languages: BTreeMap<LanguageType, Tally> = BTreeMap::new();
+    let mut dirs: BTreeMap<String, Tally> = BTreeMap::new();
     let mut files: Vec<(String, LanguageType, Tally)> = Vec::new();
     let mut generated: (u64, Vec<String>) = (0, Vec::new());
     let mut out_of_bounds: u64 = 0;
@@ -808,6 +1187,11 @@ fn analyse(
                 generated.1.push(dir);
             }
         }
+        if params.detail == Detail::Dirs {
+            dirs.entry(c.dir.clone())
+                .or_default()
+                .add(code, comments, blanks);
+        }
         if params.detail == Detail::Files {
             let mut t = Tally::default();
             t.add(code, comments, blanks);
@@ -831,6 +1215,20 @@ fn analyse(
                 .iter()
                 .take(params.top_n)
                 .map(|(l, t)| t.row(None, *l, true, &mut warnings))
+                .collect();
+            (shown, rows.len())
+        }
+        Detail::Dirs => {
+            let mut rows: Vec<(String, Tally)> = dirs.into_iter().collect();
+            rows.sort_by(|a, b| {
+                b.1.code
+                    .cmp(&a.1.code)
+                    .then_with(|| a.0.as_bytes().cmp(b.0.as_bytes()))
+            });
+            let shown = rows
+                .iter()
+                .take(params.top_n)
+                .map(|(d, t)| t.dir_row(d, &mut warnings))
                 .collect();
             (shown, rows.len())
         }
@@ -1005,20 +1403,26 @@ fn markdown(out: &Value) -> String {
     );
     let rows = out["results"].as_array().cloned().unwrap_or_default();
     if !rows.is_empty() {
-        let by_file = out["detail"] == "files";
+        let detail = out["detail"].as_str().unwrap_or("languages");
         text.push('\n');
-        text.push_str(if by_file {
-            "| File | Language | Code | Comments | Blanks | Lines | % |\n|---|---|---:|---:|---:|---:|---:|\n"
-        } else {
-            "| Language | Files | Code | Comments | Blanks | Lines | % |\n|---|---:|---:|---:|---:|---:|---:|\n"
+        text.push_str(match detail {
+            "files" => {
+                "| File | Language | Code | Comments | Blanks | Lines | % |\n|---|---|---:|---:|---:|---:|---:|\n"
+            }
+            "dirs" => {
+                "| Directory | Files | Code | Comments | Blanks | Lines | % |\n|---|---:|---:|---:|---:|---:|---:|\n"
+            }
+            _ => {
+                "| Language | Files | Code | Comments | Blanks | Lines | % |\n|---|---:|---:|---:|---:|---:|---:|\n"
+            }
         });
         for r in &rows {
             let percent = r.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
             let cell = |v: &Value| v.as_str().unwrap_or("").replace('|', "\\|");
-            let first = if by_file {
-                format!("{} | {}", cell(&r["path"]), cell(&r["language"]))
-            } else {
-                format!("{} | {}", cell(&r["language"]), n(r, "files"))
+            let first = match detail {
+                "files" => format!("{} | {}", cell(&r["path"]), cell(&r["language"])),
+                "dirs" => format!("{} | {}", cell(&r["directory"]), n(r, "files")),
+                _ => format!("{} | {}", cell(&r["language"]), n(r, "files")),
             };
             text.push_str(&format!(
                 "| {first} | {} | {} | {} | {} | {percent:.1} |\n",
@@ -1109,6 +1513,9 @@ fn count_file(
             None => return FileOutcome::NotCode,
         },
     };
+    if params.code_only && !lang.is_code() {
+        return FileOutcome::NotCode;
+    }
     if params.language.is_some_and(|want| want != lang) {
         return FileOutcome::NotCode;
     }

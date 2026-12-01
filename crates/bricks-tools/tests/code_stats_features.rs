@@ -546,13 +546,32 @@ fn schema_and_description_name_the_new_inputs() {
     let tool = CodeStatsTool;
     let schema = tool.input_schema();
     let props = &schema["properties"];
+    assert_eq!(
+        props["detail"]["enum"],
+        json!(["summary", "languages", "dirs", "files"])
+    );
+    assert_eq!(props["dir_depth"]["minimum"], 1);
+    assert_eq!(props["dir_depth"]["default"], 1);
     assert_eq!(props["min_lines"]["minimum"], 0);
     assert_eq!(props["max_lines"]["minimum"], 0);
+    assert_eq!(props["code_only"]["type"], "boolean");
+    assert_eq!(props["no_tests"]["type"], "boolean");
+    assert_eq!(props["tracked_only"]["type"], "boolean");
+    assert_eq!(props["changed"]["type"], "boolean");
+    assert_eq!(props["git_ref"]["type"], "string");
     assert_eq!(props["format"]["enum"], json!(["json", "markdown"]));
     assert_eq!(props["format"]["default"], "json");
     let text = tool.description();
     for word in [
         "percent",
+        "dirs",
+        "dir_depth",
+        "code_only",
+        "no_tests",
+        "tracked_only",
+        "changed",
+        "git_ref",
+        ".kodestatsignore",
         "min_lines",
         "max_lines",
         "gitattributes",
@@ -561,4 +580,156 @@ fn schema_and_description_name_the_new_inputs() {
     ] {
         assert!(text.contains(word), "description lacks {word}: {text}");
     }
+}
+
+#[tokio::test]
+async fn directory_grouping_supports_depth_and_markdown() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "root.rs", RUST);
+    write(p, "src/a/one.rs", "fn one() {}\nfn two() {}\n");
+    write(p, "src/b/two.rs", "fn three() {}\n");
+    write(p, "tests/t.rs", "fn t() {}\n");
+    let c = ctx(p);
+
+    let d1 = stats(&c, json!({"detail": "dirs"})).await;
+    assert_eq!(d1["detail"], "dirs");
+    assert_eq!(row(&d1, "directory", "src")["files"], 2);
+    assert_eq!(row(&d1, "directory", "src")["code"], 3);
+    assert_eq!(row(&d1, "directory", ".")["code"], 3);
+    assert_eq!(row(&d1, "directory", "tests")["code"], 1);
+
+    let d2 = stats(&c, json!({"detail": "dirs", "dir_depth": 2})).await;
+    assert_eq!(row(&d2, "directory", "src/a")["code"], 2);
+    assert_eq!(row(&d2, "directory", "src/b")["code"], 1);
+
+    let bad = call(&c, json!({"detail": "dirs", "dir_depth": 0})).await;
+    assert!(bad.is_error && bad.content.contains("dir_depth"));
+
+    let md = call(&c, json!({"detail": "dirs", "format": "markdown"})).await;
+    assert!(!md.is_error, "{}", md.content);
+    assert!(
+        md.content
+            .contains("| Directory | Files | Code | Comments | Blanks | Lines | % |"),
+        "{}",
+        md.content
+    );
+    assert!(md.content.contains("| src | 2 | 3 |"), "{}", md.content);
+}
+
+#[tokio::test]
+async fn code_only_no_tests_and_kodestatsignore_filter_correctly() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "src/lib.rs", RUST);
+    write(p, "README.md", "# Title\n\nBody.\n");
+    write(p, "config.toml", "key = \"value\"\n");
+    write(p, "tests/integration.rs", "fn t1() {}\n");
+    write(p, "src/lib.test.ts", "const x = 1;\n");
+    write(p, "src/lib_test.py", "x = 1\n");
+    write(p, "ignored_by_ks.rs", "fn ig() {}\n");
+    write(p, ".kodestatsignore", "ignored_by_ks.rs\n");
+    let c = ctx(p);
+
+    let code_only = stats(&c, json!({"code_only": true, "detail": "files"})).await;
+    let code_paths = paths(&code_only);
+    assert!(
+        !code_paths.contains(&"README.md".to_string()),
+        "{code_paths:?}"
+    );
+    assert!(
+        !code_paths.contains(&"config.toml".to_string()),
+        "{code_paths:?}"
+    );
+    assert!(
+        code_paths.contains(&"src/lib.rs".to_string()),
+        "{code_paths:?}"
+    );
+    assert!(
+        !code_paths.contains(&"ignored_by_ks.rs".to_string()),
+        "{code_paths:?}"
+    );
+
+    let no_tests = stats(
+        &c,
+        json!({"code_only": true, "no_tests": true, "detail": "files"}),
+    )
+    .await;
+    assert_eq!(paths(&no_tests), vec!["src/lib.rs".to_string()]);
+}
+
+#[tokio::test]
+async fn git_scoped_filters_work_and_fail_outside_repo() {
+    let non_repo = tempfile::tempdir().unwrap();
+    write(non_repo.path(), "a.rs", RUST);
+    for req in [
+        json!({"tracked_only": true}),
+        json!({"changed": true}),
+        json!({"git_ref": "HEAD"}),
+    ] {
+        let r = call(&ctx(non_repo.path()), req.clone()).await;
+        assert!(
+            r.is_error,
+            "{req} should fail outside git repo: {}",
+            r.content
+        );
+    }
+    let bad_flag = call(&ctx(non_repo.path()), json!({"git_ref": "--exec=evil"})).await;
+    assert!(bad_flag.is_error && bad_flag.content.contains("git_ref"));
+
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(p)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+    write(p, "main.rs", "fn main() {}\n");
+    write(p, "keep.rs", "fn keep() {}\n");
+    run_git(&["add", "main.rs", "keep.rs"]);
+    run_git(&["commit", "-m", "init"]);
+
+    write(p, "untracked.rs", "fn extra() {}\n");
+    let c = ctx(p);
+
+    let tracked = stats(&c, json!({"tracked_only": true, "detail": "files"})).await;
+    assert_eq!(
+        paths(&tracked),
+        vec!["keep.rs".to_string(), "main.rs".to_string()]
+    );
+
+    // Clean working tree + untracked file:
+    let changed_all = stats(&c, json!({"changed": true, "detail": "files"})).await;
+    assert_eq!(paths(&changed_all), vec!["untracked.rs".to_string()]);
+
+    write(p, "main.rs", "fn main() {}\nfn two() {}\n");
+    let changed_tracked = stats(
+        &c,
+        json!({"changed": true, "tracked_only": true, "detail": "files"}),
+    )
+    .await;
+    assert_eq!(paths(&changed_tracked), vec!["main.rs".to_string()]);
+
+    run_git(&["add", "main.rs", "untracked.rs"]);
+    run_git(&["commit", "-m", "second"]);
+    let since_prev = stats(&c, json!({"git_ref": "HEAD~1", "detail": "files"})).await;
+    assert_eq!(
+        paths(&since_prev),
+        vec!["main.rs".to_string(), "untracked.rs".to_string()]
+    );
+
+    let bad_rev = call(&c, json!({"git_ref": "nonexistent-ref-xyz"})).await;
+    assert!(bad_rev.is_error && bad_rev.content.contains("unknown git revision"));
 }
