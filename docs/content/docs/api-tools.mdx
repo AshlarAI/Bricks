@@ -134,7 +134,7 @@ The permission level is the one each tool declares in code (`permission_level()`
 | `GlobTool` (`Glob`) | ReadOnly | Pattern matching across directories. |
 | `GrepTool` (`Grep`) | ReadOnly | Regex search with ripgrep's libraries, gitignore-aware. No external `rg` binary is needed. |
 | `CodeScoutTool` (`CodeScout`) | ReadOnly | Code understanding queries (symbols, definitions, references, diagnostics) on the shared engine (`bricks-semantic`). |
-| `CodeStatsTool` (`CodeStats`) | ReadOnly | Count the code, comment and blank lines of a file or a tree, in total, per language or per file (Kodestats, in process). Totals cover the whole analysis; check `partial` before presenting them as complete. |
+| `CodeStatsTool` (`CodeStats`) | ReadOnly | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.2.0`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
 
 `CodeSearchTool` (`CodeSearchTool::with_embeddings`) is not included in `filesystem()`: add it separately when an embedding provider is set up.
 
@@ -282,7 +282,7 @@ let agent = Agent::builder()
 
 ## Permission Levels
 
-Every tool declares a permission level. The level gives the call its class of action (read, write, execute or network), and the session's permission policy decides the call before it runs. See [Permissions](#permissions-the-engine-and-the-approver) below, and `docs/cli.md#permissions` in the repository for the frontends.
+Every tool declares a permission level. The level gives the call its class of action (read, write, execute or network), and the session's permission policy decides the call before it runs. See [Permissions](#permissions-the-engine-and-the-approver) below.
 
 <TypeTable
   type={{

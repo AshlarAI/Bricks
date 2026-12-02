@@ -188,7 +188,7 @@ Every request, whatever the protocol:
 6. Decode the response (streamed or not) into events; attach a cost estimate, or the
    gateway's billing when it reports one (§9).
 
-**Retry-After budget.** The runner retries a retryable error up to five times
+**Retry-After, timeouts and mid-stream recovery.** The runner retries a retryable error up to five times
 (six calls at most), waiting the local backoff (1, 2, 4, 8, 16 s, with
 jitter) or the server's `Retry-After` when that is longer. A `Retry-After`
 longer than `[agent] retry_after_max_wait_ms` (default `60000`; `0` means never
@@ -196,6 +196,13 @@ wait for one) is not waited for: no retry is sent, and the run fails at once
 with a message naming that key. This budget belongs to the agent's runner. It
 is not `[web.search] max_retry_wait_ms` (default `2000` in the example file),
 which bounds only the single rate-limit wait of a web-search provider.
+
+Two configurable timeouts in `[agent]` (bounds `1,000..=1,800,000` ms; out-of-bounds values fall back to defaults with a diagnostic) guard stalled requests:
+
+* `response_timeout_ms` (default `90000`): maximum wait for HTTP response headers (streaming) or the full response body (non-streaming).
+* `stream_idle_timeout_ms` (default `240000`): maximum silence between stream events (`StreamEvent::Ping` resets the timer).
+
+When a streaming response fails mid-stream (`StreamErrorKind`: `Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`) before any tool has run, the runner retries from the start up to 5 times (`stream_retry` / `agent_stream_retry`). If a failure cannot be retried or exhausts its budget, any partial text already received is kept with `interrupted: true` and `BricksError::StreamInterrupted` is reported.
 
 **What a request is sent as.** A configured provider reports its request's
 identity (`Provider::request_identity`): the model name in the body (`api_model`)

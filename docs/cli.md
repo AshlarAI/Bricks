@@ -1,68 +1,41 @@
-# The `bricks` command
+# Engine contract, events and desktop app
 
-`bricks` is a small command line program. It reads your arguments and your configuration, runs one prompt or lists stored sessions, and prints what the engine (`bricks-agent`) reports. The engine does the real work: the agent loop, providers, tools, approvals, compaction and memory.
+`bricks-agent` exposes a typed command-and-event contract (`bricks_agent::control`) used by `apps/bricks-desktop` (CTauri v3 + CEF, targeting macOS ARM64 and Windows x64) and any controller-based frontend. There is no `bricks-cli` binary in the workspace.
 
 ```text
-bricks-cli (binary `bricks`)
-  arguments, configuration, headless mode (text or JSONL)
+apps/bricks-desktop (CTauri v3 + CEF, React 19, shadcn/ui)
         |  commands down, events up   (bricks_agent::control)
   engine: Controller -> Agent
         |
   providers, context, tools, approvals, memory, sessions
-
-apps/bricks-desktop: the interactive interface, on the same contract
 ```
 
-The engine never depends on `bricks-cli` or on any interface. Both frontends use the same contract (`bricks_agent::control`): typed commands go in, versioned events come out.
-
-## Installation
-
-```bash
-cargo install --path crates/bricks-cli
-```
-
-This builds the `bricks` binary. The semantic code index uses USearch, a C++ library, so you need a C++17 toolchain. While developing, run it with `cargo run -p bricks-cli -- <arguments>`.
+The engine never depends on any UI crate. Typed commands go in, and versioned events come out.
 
 ## Configuration
 
 Two things are read. Nothing is built in.
 
-* **Models**: `~/.bricks/providers.toml`, or `--providers <file>`, or `$BRICKS_HOME/providers.toml` when `BRICKS_HOME` is set (see `docs/providers.md`). A model is named `provider_id/model_id`. Its reasoning profiles, capabilities and prices come from this file.
-* **Project**: `bricks.toml` in the project folder (the current folder, or `--workspace <dir>`). Sections: `[agent]`, `[agents]`, `[bash]`, `[background]`, `[semantic]`, `[memory]`, `[context]`, `[compression]`, `[web]` and `[[mcp.servers]]`. `docs/bricks.example.toml` lists the keys with their defaults. An invalid section falls back to its defaults, and a warning is shown when the session opens.
+* **Models**: `~/.bricks/providers.toml`, or `$BRICKS_HOME/providers.toml` when `BRICKS_HOME` is set (see `docs/providers.md`). A model is named `provider_id/model_id`. Its reasoning profiles, capabilities and prices come from this file.
+* **Project**: `bricks.toml` in the project folder. Sections: `[agent]`, `[agents]`, `[bash]`, `[background]`, `[semantic]`, `[memory]`, `[context]`, `[compression]`, `[web]` and `[[mcp.servers]]`. `docs/bricks.example.toml` lists the keys with their defaults. An invalid section or out-of-bounds field falls back to its defaults, and a warning is shown when the session opens.
 * **MCP servers** of your own are kept in `~/.bricks/mcp.toml` (see `docs/mcp.md`).
 * **Permissions** are not read from `bricks.toml`. Each session has its own policy (see [Permissions](#permissions)). A `[permissions]` section in an old `bricks.toml` is reported and ignored: delete it.
 
 ```toml
 [agent]
-model = "my-provider/my-model"   # default model (otherwise --model is required)
+model = "my-provider/my-model"   # default model
 reasoning = "deep"               # one of that model's reasoning profiles
+stream_idle_timeout_ms = 240000  # max wait between stream events (1,000 to 1,800,000 ms)
+response_timeout_ms = 90000      # max wait for response headers / non-streaming body (1,000 to 1,800,000 ms)
 ```
 
 Sessions are stored in `~/.bricks/sessions` (`$BRICKS_HOME/sessions`).
 
-Bricks never picks a model for you. Without `--model` or `[agent] model`, `bricks` stops and lists the configured models.
-
-## Projects (`--workspace`)
-
-```bash
-bricks sessions                                 # sessions of the current folder
-bricks --workspace ~/Documents/atlas
-bricks --workspace "~/Documents/My project"     # quoted: Bricks expands `~` itself
-bricks --cd ./my-project                        # alias of --workspace
-bricks --workspace ./my-project sessions        # global: before or after the command
-bricks sessions --workspace ./my-project
-bricks --workspace ./my-project run "Describe this project."
-```
-
-* **One option.** `--workspace` (alias `--cd`) is global. Giving it twice, under either name, is refused (exit code 2).
-* **Resolution.** A leading `~` or `~/` is your home folder (also when quoted). `~user` and variables are not expanded. A relative path starts from the folder where Bricks was started. The result must be a readable folder. A missing folder or a file is refused before anything is created, stored or sent. Bricks never creates the folder.
-* **What it sets.** The folder of a new session: its `bricks.toml`, rules, system prompt, memory, sub-agent profiles, relative tool paths and CodeScout. Bricks never changes the current folder of its own process.
-* **Other paths.** `--providers` starts from the folder where Bricks was started. Attachments (`--file`, `--image`) are resolved against the session's folder.
-* **Not a sandbox.** A workspace chooses settings and the scope of CodeScout. The other tools follow the approval policy.
+Bricks never picks a model for you. Without a configured model, a session cannot start until one is selected.
 
 ## Tools of a session
 
-A session of the `bricks` command or of Bricks Desktop has these tools:
+A session of Bricks Desktop or `Controller` has these tools:
 
 * **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `Glob`, `Grep`, `CodeScout`, `CodeStats`, `Bash`, `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
 * **`CodeSearch`**: added when semantic search is set up (see `docs/semantic.md`).
@@ -74,75 +47,17 @@ A session of the `bricks` command or of Bricks Desktop has these tools:
 
 Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is one of four classes (read, write, execute, network), and the policy allows it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
 
-## Commands
-
-| command | what it does |
-|---|---|
-| `bricks` | prints the help. The command line has no interactive interface: use [the desktop application](#the-desktop-application) |
-| `bricks run "..."` | run one prompt and print the answer |
-| `bricks run --model <p/m> --reasoning <profile> "..."` | with another model or profile |
-| `bricks run --json --non-interactive "..."` | JSONL on stdout, no human interaction |
-| `bricks run --permissions ask\|execute "..."` | the permission profile of this run's session |
-| `bricks run --session <id> "..."` | continue a stored session, in its own folder and project |
-| `bricks run --skill <name> [--skill ...] "..."` | activate skills before the prompt (see `docs/skills.md`) |
-| `bricks run --trust-project-skills ...` | allow project skills of configured sources, for this session only |
-| `bricks sessions [--json]` | the project's stored sessions, most recent first |
-| `bricks sessions --all [--json]` | every stored session, whatever the project |
-| `bricks mcp list\|add\|test\|remove\|enable\|disable\|approve\|deny` | manage MCP servers (see `docs/mcp.md`) |
-
-Global options: `--workspace <dir>` (alias `--cd`), `--providers <file>`, `--model <p/m>`, `--reasoning <profile>`.
-
-## Headless mode (`bricks run`)
-
-It works without a terminal and changes no terminal mode.
-
-**Prompt and stdin.**
-
-| invocation | prompt |
-|---|---|
-| `bricks run "text"` | `text`; stdin is not read, even when piped |
-| `bricks run -` | stdin |
-| `bricks run` (stdin not a terminal) | stdin |
-| `bricks run` (stdin is a terminal) | error, exit code 2 (it never waits) |
-| `bricks run "text" --stdin` | `text`, then stdin as a second block (`<stdin>...</stdin>`) |
-
-`--file <path>` and `--image <path>` attach files and images (both can be repeated). Their content is captured when the run starts.
-
-**Skills.** `--skill <name>` (repeatable) activates skills, in order, before the prompt. Every skill is checked before anything is sent. A skill that is missing, not approved, invalid or incompatible stops the command with exit code 2, and nothing is sent. Bricks reads the skills installed in its store (`<bricks_home>/skills`) and its built-in skill `create-skills`. It does not read `~/.claude/skills` or `.agents/skills`. `--trust-project-skills` only matters for project folders configured as explicit skill sources. None is configured by default. It grants no other permission. See `docs/skills.md`.
-
-**Output.** Without `--json`, the answer is streamed to stdout. Tool calls, notices and errors go to stderr. With `--json`, stdout carries only JSONL events (schema below). Diagnostics go to stderr.
-
-**Approvals.** When the policy says to ask, Bricks asks on the controlling terminal (`/dev/tty`) if there is one, and shows the diff of a file change: `Allow this call? [y]es / [N]o:`. The answer covers that call only. With `--non-interactive`, or without a terminal, nobody is waited for. The call is refused, and the run stops with `run_finished` `failure = "approval_required"` and exit code 3. `--non-interactive` grants nothing: calls the policy allows still run.
-
-**Questions.** When the model uses `Ask`, the question is asked on the terminal too. With `--non-interactive` or without a terminal, it is skipped.
-
-**Ctrl+C** cancels the run (or the memory maintenance after it). A second Ctrl+C exits at once. The session is stored. Tool calls already finished keep their result. Calls cut by the cancellation get a result saying so, so the session can be continued. Effects they already had stay: nothing is undone.
-
-**Memory maintenance.** After the answer, the long-term memory (when enabled) processes the exchange. `bricks run` waits for it unless you pass `--no-wait-memory`. Unfinished work resumes at the next run.
-
-### Exit codes
-
-| code | meaning |
-|---|---|
-| 0 | the run succeeded |
-| 1 | the run failed (provider, engine, tool infrastructure), or stdout closed |
-| 2 | invalid arguments or configuration, unknown model or session, refused attachment: nothing ran |
-| 3 | a step needed an approval and nobody could give it |
-| 4 | the answer was delivered, but the memory maintenance failed |
-| 5 | the run stopped at a limit before a final answer (`outcome = incomplete`); the partial answer was printed |
-| 6 | the answer was delivered, but a background sub-agent did not complete (failed, cancelled, or still running when `[agents] background_drain_ms` ran out, `600000` by default). In text mode one line per agent goes to stderr. With `--json`, the `agent_finished` and `run_usage` events say it |
-| 130 | cancelled (Ctrl+C) |
-
 ### When a run stops
 
 A run ends when the model gives a final answer with no tool call left. Having tools is never an obligation to use them. Every other way a run can continue has a visible cause and a limit:
 
 | continuation | cause shown | limit |
 |---|---|---|
-| tool calls | `tool_started` / `tool_finished` | no turn limit: the run goes on until its answer, one of the stops below, or Ctrl+C |
+| tool calls | `tool_started` / `tool_finished` | no turn limit: the run goes on until its answer, one of the stops below, or cancellation |
 | answer cut by the output-token limit | `notice` "continuing (n/3)" | 3 continuations, then `incomplete` (`output_truncated`) |
 | the same calls returning the same results | `notice` "No progress..." once, after 3 repeated rounds | 5 repeated rounds: `incomplete` (`no_progress`). Different arguments or results are progress |
 | transport errors (429, 5xx, network) | `notice` "Retrying in ..." | 5 retries of one request with backoff, then `failed` |
+| mid-stream interruption before any tool runs | `stream_retry` (`attempt`, `max`, `reason`, `delay_ms`) | up to 5 stream recoveries (`StreamErrorKind`: `Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`), then `failed` (with partial response kept as `interrupted: true`) |
 | request refused as too long | `compaction` | `max_overflow_recoveries` of the context policy, per turn |
 
 Old keys such as `[agent] max_turns`, `[agents] default_max_turns`, `max_turns_cap`, `max_batch` and `max_total_per_run` no longer exist. They are ignored and reported as a diagnostic when the session opens. Nothing is rewritten in your files.
@@ -157,7 +72,7 @@ If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (
 * Starting sub-agents follows the session profile. Under ASK it is refused. Under EXECUTE it runs. Under CUSTOM it runs only when the rule of `Agent` is `allow`. A launched sub-agent asks for nothing, and `deny` rules still hold.
 * Sub-agents get their parent's permissions and at most its tools. When `child_depth >= max_depth` or a profile denies delegation tools, they do not get the sub-agent tools themselves.
 * `Managent` (`list`, `status`, `wait`, `result`, `resume`, `cancel`, and ChangeSet actions) follows them. `Messagent` sends messages between agents.
-* They are cancelled with the parent's run. In headless mode, sub-agents still running after the answer are waited for, at most `[agents] background_drain_ms`, then cancelled. Exit code 6 if any did not complete.
+* They are cancelled with the parent's run. In non-interactive controller runs, sub-agents still running after the answer are waited for, at most `[agents] background_drain_ms` (`600000` by default), then cancelled.
 * Each ends as `completed`, `incomplete`, `cancelled` or `failed`, with its partial answer.
 
 ## The JSONL schema (version 9)
@@ -185,6 +100,7 @@ Events (`type`):
 | `run_started` | `prompt, attachments[{kind,path,bytes,sha256?,note?}], model, reasoning?` | |
 | `text_delta` | `text` | the answer, streamed |
 | `thinking_delta` | `text` | only reasoning the provider exposed; never reconstructed |
+| `stream_retry` | `attempt, max, reason, delay_ms` | a streaming response failed mid-stream before any tool ran and is being retried from the start |
 | `tool_started` | `tool_call_id, name, input` | concurrent calls have distinct ids |
 | `tool_progress` | `tool_call_id?, name, message` | long calls (shell) |
 | `tool_finished` | `tool_call_id, name, is_error, duration_ms, output, executed?, status?` | sent as soon as the call is done, without waiting for the other calls of its round: several calls finish in the order they end. The history sent to the model keeps the order of the calls. `executed: false` for a call refused, denied or blocked before it ran; `status` is `success`, `failure`, `timed_out`, `cancelled` or `running` (a background command still going) |
@@ -371,10 +287,9 @@ gives its class; a `forbidden` tool is refused in every profile.
   composer offers the profiles; the choice applies to that conversation and
   becomes the default. The `/config` view edits the conversation's policy,
   and `/tools` shows each tool's decision with its reason.
-* **Command line.** `--permissions ask` or `--permissions execute` sets the
-  profile of the run's session. Without it, the session keeps its own policy,
-  or starts from the default chosen in Bricks (none chosen: as `ask`).
-  CUSTOM rules are set in Bricks.
+* **Controller.** `Controller` reads the stored policy or starts from the
+  default chosen in Bricks (none chosen: as `ask`). CUSTOM rules are set
+  through `set_permission_policy`.
 
 ### Storage
 
@@ -427,14 +342,16 @@ When a call the policy says to ask about is waiting:
 
 ## The desktop application
 
-The interactive interface is the desktop application, `apps/bricks-desktop` (Tauri 2, React 19 and shadcn/ui, in English and French). It drives the same engine contract as `bricks run`. The `/` commands below have the same names in its command palette, which is built from the shared registry (`bricks_agent::control::slash`).
+The interactive interface is the desktop application, `apps/bricks-desktop` (CTauri v3 + CEF, React 19 and shadcn/ui, targeting macOS ARM64 and Windows x64, in English and French). It drives the `bricks_agent::control` contract. The `/` commands below have the same names in its command palette, which is built from the shared registry (`bricks_agent::control::slash`).
 
 * **Projects and conversations.** A project is a folder. The sidebar lists its conversations. Choosing one opens it, and a new one starts in the project.
+* **Global tabs, browser and downloads.** A top-bar tab strip with a `+` launcher manages workspace and browser tabs. Embedded browser tabs include a Chrome-style Google omnibox, one-click tab screenshot capture into composer attachments, and a downloads menu. On Windows, the app uses a frameless titlebar.
+* **Large pastes.** Pasting more than 10,000 characters into the composer automatically creates a `pasted.txt` attachment instead of flooding the input box.
 * **Provider keys.** Keys are kept in `providers.toml` (see `docs/providers.md`).
-* **Resume.** `/resume` opens the session picker. `/resume <id>` resumes that session, the same way as `bricks run --session <id>` (see [Sessions and resume](#sessions-and-resume)).
+* **Resume.** `/resume` opens the session picker. `/resume <id>` resumes that session (see [Sessions and resume](#sessions-and-resume)).
 * **Approvals.** A pending approval shows the change before anything is written. You can allow this call or refuse it. The policy is the one of [Permissions](#permissions).
 * **Questions.** When the model uses `Ask`, the question appears in the conversation. You can pick an option, type your own answer, or skip.
-* **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches.
+* **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches. Sub-agent branches stream text and thinking deltas live, with thinking collapsed by default. Mid-stream retries show a notice while recovering.
 * **Images.** A successful `Read` of an image shows a thumbnail under its line.
 * **Diagrams.** The conversation renders SVG and Vega-Lite diagrams.
 * **Code blocks.** A code block shows its file name or language, with line numbers and buttons to wrap, copy and download it. A block of more than 30 lines is shown as an artifact.
@@ -446,7 +363,7 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (Tau
 * **Context breakdown.** `/context` shows how the context window is used (see below).
 * **Search.** The magnifier in the sidebar searches the titles and messages of every project. It is not the `/search` command, which searches the text of the workspace.
 * **Editing a sent message.** You can edit a message you sent and run again from it (not for typed commands such as `/skill ...`, and not while a run works). This sends a `revise` command. The replaced run records are moved to `.revised.jsonl` files, not deleted.
-* **Projects with a missing folder.** The project stays in the list with a red icon. Opening it asks you to choose the new folder, and its conversations follow. The move is refused while one of its conversations runs, and when the folder belongs to another project. `bricks run --session` never moves a project.
+* **Projects with a missing folder.** The project stays in the list with a red icon. Opening it asks you to choose the new folder, and its conversations follow. The move is refused while one of its conversations runs, and when the folder belongs to another project.
 
 ### Commands
 
@@ -457,7 +374,7 @@ Short aliases: `/m` (model), `/s` (search), `/ctx` (context), `/usage` (cost), `
 * **Registry.** Each command has a name, aliases, arguments, a description and an action. Engine actions are contract commands. The others open a view of the application.
 * **`/diff`** shows three separate things: the change waiting for a decision, the changes the agent applied in this session, and the Git state of the working tree.
 * **`/config`** never shows keys or authentication headers.
-* **`/mcp`** shows the MCP servers and their state. Manage them with `bricks mcp` or in the application.
+* **`/mcp`** shows the MCP servers and their state. Manage them in Settings or `~/.bricks/mcp.toml`.
 * **`/effort`.** The reasoning profiles of the current model, as `providers.toml` declares them. `/effort` lists them and `/effort <id>` selects one. `/effort default` goes back to the model's declared default. It is not "reasoning off". The change applies to the next request and is stored with the session. An unknown id is refused and nothing changes. A model without profiles says `No reasoning profiles configured for this model.`
 * **`/cost`.** The session's usage: requests, input, cache read, cache write, output and reasoning (a part of output, never added to it), and the price state: an estimate, `$0.00` for a known zero, `Not priced`, or `Not priced (partial)`. `/cost details` lists each response received since the session was opened or resumed.
 * **`/context`.** The active context: window, prompt budget, current usage, and what is safely left. `/context details` splits the measured and estimated parts and shows the output reserve, the margin and the session totals.
@@ -473,37 +390,24 @@ Short aliases: `/m` (model), `/s` (search), `/ctx` (context), `/usage` (cost), `
 
 ## Sessions and resume
 
-**History by project.** `bricks sessions` lists the sessions of the
-project (the current folder, or `--workspace`); `--all` lists every one.
-`--json` writes the same selection as one `SessionSummary` object per line
-and nothing else (no session: no line, exit code 0). Scripts that need every session use
-`sessions --all --json`. A project's sessions are those whose
-recorded folder is the same folder (canonical path: a symbolic alias
-matches; `atlas` is not `atlas-old`; a sub-folder or another worktree is
-another project). Older sessions without a recorded folder, and sessions
-whose folder was deleted, appear only with `--all`, said so. Listing reads
-only: no provider, model or key is needed, and nothing is created, moved
-or changed. The session store is unchanged (one store, no copy per
-project).
-
 **Picker.** In the desktop application, `/resume` (alias `/sessions`)
 without an id opens the session picker: the sessions of the open session's
 project (after a resume, that session's project). The sidebar lists the
 project's conversations. An empty list says so.
 
 **Resuming another project's session** is allowed: `/resume <id>` and
-`run --session <id>` take any id. It opens session B in
+the `resume` controller command take any id. It opens session B in
 B's recorded folder with B's project: its `bricks.toml`, rules, system
 prompt, long-term memory, profiles, CodeScout settings. It does not turn
-the session you were in into a session of B, and `--workspace` does not
-override B's folder. The session is read first: the settings of the
-folder you started from are not loaded for it (a broken `bricks.toml`
-there does not prevent resuming B). Everything B needs is prepared before
-anything is switched: when that fails, the open session stays as it was
-and the reason is shown. Each session keeps its own permission policy: the
-one of B is B's, and the previous session's background jobs stop.
+the session you were in into a session of B. The session is read first:
+the settings of the folder you started from are not loaded for it (a broken
+`bricks.toml` there does not prevent resuming B). Everything B needs is
+prepared before anything is switched: when that fails, the open session
+stays as it was and the reason is shown. Each session keeps its own
+permission policy: the one of B is B's, and the previous session's
+background jobs stop.
 
-`/resume` (with or without an id) and `bricks run --session <id>`
+`/resume` (with or without an id) and `Controller::resume`
 restore:
 
 * the conversation (the active history and the raw history) and the
@@ -541,23 +445,10 @@ extraction is never repeated. A maintenance failure is reported on its
 own; it never turns into a "memory success", and the delivered answer is
 unaffected.
 
-## A demonstration without any key
-
-`scripts/demo_model.py` is a local scripted model server (Python standard library). It speaks `chat_completions` on 127.0.0.1:8765, with `scripts/demo_providers.toml`.
-
-```bash
-python3 scripts/demo_model.py &
-export BRICKS_HOME="$PWD/.demo-home"
-printf '[agent]\nmodel = "demo/scripted"\n' > bricks.toml   # in a scratch directory
-bricks --providers scripts/demo_providers.toml run --json --non-interactive "Find the README"
-bricks --providers scripts/demo_providers.toml run --non-interactive "please write a file"; echo "exit $?"   # 3: approval needed
-bricks --providers scripts/demo_providers.toml sessions
-```
-
 ## Tested platforms
 
-* **macOS (arm64).** The only platform these tests ran on: the headless and JSONL modes, and Ctrl+C in a pseudo-terminal.
-* **Linux and Windows.** Not run. On Windows the headless mode builds without `/dev/tty` approvals, so no prompt is offered.
+* **macOS (arm64).** Primary development and test platform for the engine, desktop app, and shell tools.
+* **Windows (x64).** Supported desktop target (`apps/bricks-desktop`).
 
 ## Known limits
 

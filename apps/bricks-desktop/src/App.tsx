@@ -9,6 +9,7 @@ import { TooltipProvider } from '$lib/components/ui/tooltip'
 import { Button } from '$lib/components/ui/button'
 import AppShell from '$lib/layout/AppShell'
 import TopBar from '$lib/layout/TopBar'
+import WindowControls from '$lib/layout/WindowControls'
 import EmptyState from '$lib/layout/EmptyState'
 import StartSplash from '$lib/layout/StartSplash'
 import { LAYOUT_DEFAULTS, LAYOUT_LIMITS } from '$lib/layout/constants'
@@ -106,6 +107,7 @@ export function App() {
   // Focus inside the composer pauses the welcome's typed line.
   const [composerFocused, setComposerFocused] = useState(false)
   const systemButtons = platform === 'macos' && !fullscreen
+  const winControls = platform === 'windows' ? <WindowControls /> : undefined
 
   // Production reload shortcut blocker.
   useEffect(() => {
@@ -277,8 +279,15 @@ export function App() {
       {!ready ? (
         <StartSplash onReady={revealWindow} />
       ) : startError ? (
-        <div className="grid h-screen place-items-center p-6">
-          <EmptyState title={t('app.bricksCouldNotStart')} description={startError} />
+        <div className="flex h-screen flex-col bg-sidebar">
+          {platform === 'windows' && (
+            <div data-tauri-drag-region className="flex h-10 shrink-0 items-center justify-end pr-2">
+              <WindowControls divider={false} />
+            </div>
+          )}
+          <div className="grid flex-1 place-items-center p-6">
+            <EmptyState title={t('app.bricksCouldNotStart')} description={startError} />
+          </div>
         </div>
       ) : (
         /* Under the settings page the workspace stays mounted, out of reach. */
@@ -301,6 +310,7 @@ export function App() {
                 leftPressed={controls.leftPressed}
                 onToggleLeft={controls.onToggleLeft}
                 systemButtons={systemButtons}
+                windowControls={winControls}
                 onBack={() => void conversationHistory.back()}
                 onForward={() => void conversationHistory.forward()}
                 canGoBack={canGoBack}

@@ -61,12 +61,13 @@ let agent = Agent::builder()
     .build()?;
 ```
 
-The command line selects the same way:
+The `agent` section of `config.json` controls streaming timeouts and retry limits for provider requests:
 
-```bash
-bricks --model my-provider/my-model
-bricks --providers ./providers.toml --model my-provider/my-model
-```
+- `stream_idle_timeout_ms`: maximum time with no stream event before a stream is considered stalled (default `240000`, bounds `1000..=1800000`).
+- `response_timeout_ms`: maximum time waiting for initial response headers from a provider (default `90000`, bounds `1000..=1800000`).
+- `retry_after_max_wait_ms`: longest `Retry-After` duration waited before failing (default `60000`).
+
+When a stream fails mid-response with a retryable `StreamErrorKind` (`Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`) before any tool has started, the agent retries up to 5 times (`AgentEvent::StreamRetry`) and persists any partial response with `interrupted: true` if recovery fails.
 
 ## The file
 

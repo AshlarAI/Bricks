@@ -50,6 +50,8 @@ export interface TopBarProps {
   onToggleRight?: () => void
   /** Leaves room on the left for the macOS window buttons drawn over the bar. */
   systemButtons?: boolean
+  /** Custom window controls (minimize, maximize, close) rendered at the far right on Windows. */
+  windowControls?: ReactNode
   className?: string
 }
 
@@ -105,6 +107,7 @@ export function TopBar({
   rightPressed = false,
   onToggleRight,
   systemButtons = false,
+  windowControls,
   className,
 }: TopBarProps) {
   useLanguage()
@@ -192,6 +195,7 @@ export function TopBar({
                   onclick={onToggleRight}
                 />
               )}
+              {windowControls}
             </div>
           </div>
         </div>
@@ -244,6 +248,7 @@ export function TopBar({
               onclick={onToggleRight}
             />
           )}
+          {windowControls}
         </div>
       </div>
     </header>

@@ -14,6 +14,7 @@ pub struct Message {
     pub role: Role,
     pub content: MessageContent,
     pub id: Option<String>,
+    /// MessageMetadata includes `interrupted: bool` (true when a partial response was saved after a mid-stream failure or cancellation).
     pub metadata: Option<MessageMetadata>,
 }
 
@@ -150,7 +151,24 @@ pub enum StreamEvent {
     MessageDelta { stop_reason: Option<StopReason>, usage: Option<Usage> },
     MessageStop,
     Ping,
-    Error { message: String },
+    Error { message: String, kind: StreamErrorKind },
+}
+```
+
+## StreamErrorKind
+
+Classifies why a stream failed so the agent runner can decide whether to retry mid-stream (`Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`) or stop (`Protocol`, `ContextOverflow`, `Other`):
+
+```rust
+pub enum StreamErrorKind {
+    Network,
+    IdleTimeout,
+    Server,
+    RateLimited,
+    Overloaded,
+    Protocol,
+    ContextOverflow,
+    Other,
 }
 ```
 
@@ -159,6 +177,7 @@ pub enum StreamEvent {
 ```rust
 pub enum BricksError {
     Provider(String),
+    StreamInterrupted { kind: StreamErrorKind, message: String },
     ProviderStatus { status: u16, message: String, retry_after: Option<Duration> },
     Auth(String),
     Tool(String),

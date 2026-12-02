@@ -23,7 +23,7 @@ Bricks Desktop keeps two scope directories under the Bricks home folder (`~/.bri
 | Global (shared across all projects) | `~/.bricks/memory/global/` |
 | Project | `~/.bricks/memory/projects/<project_id>/` |
 
-Outside Desktop (CLI / SDK), enabling `[memory]` in `bricks.toml` stores project notes in `<workspace>/.bricks/memory/` and shares `~/.bricks/memory/global/`.
+Outside Desktop (in SDK or controller sessions), enabling `[memory]` in `bricks.toml` stores project notes in `<workspace>/.bricks/memory/` and shares `~/.bricks/memory/global/`.
 
 ## Agent tools
 
@@ -50,7 +50,7 @@ max_index_notes = 200
 max_index_tokens = 1500
 ```
 
-* `enabled` turns the CLI's memory on or off. The desktop app has its own switch, so `enabled` does not affect it.
+* `enabled` turns memory on or off for SDK and controller sessions. The desktop app has its own switch, so `enabled` does not affect it.
 * `max_index_notes` and `max_index_tokens` limit the index injected into the prompt. The desktop app reads these two limits from `bricks.toml` too.
 
 In Bricks Desktop, turn memory on or off in **Settings > Memory**. Its **View** buttons open the memory view, where you can search notes, edit them in place, and delete them, for either scope. Clearing a scope deletes its notes.

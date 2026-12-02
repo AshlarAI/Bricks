@@ -99,6 +99,49 @@ describe('resolveChatError (French)', () => {
 		});
 	});
 
+	it('stream interrupted timeout, overloaded, and network errors map to clear localized summaries', () => {
+		const idleRaw = 'Stream interrupted: stream idle for 240000 ms with no events';
+		expect(resolveChatError(idleRaw)).toEqual({
+			message: 'Délai de réponse dépassé.',
+			detail: idleRaw,
+			modelConfigMissing: false,
+			hookBlocked: false,
+		});
+
+		const responseTimeoutRaw = 'Stream interrupted: provider did not respond within 90000 ms';
+		expect(resolveChatError(responseTimeoutRaw)).toEqual({
+			message: 'Délai de réponse dépassé.',
+			detail: responseTimeoutRaw,
+			modelConfigMissing: false,
+			hookBlocked: false,
+		});
+
+		const overloadedRaw = 'Stream interrupted: overloaded_error';
+		expect(resolveChatError(overloadedRaw)).toEqual({
+			message: 'Service surchargé : réessayez dans un instant.',
+			detail: overloadedRaw,
+			modelConfigMissing: false,
+			hookBlocked: false,
+		});
+
+		const networkRaw = 'Stream interrupted: connection reset by peer';
+		expect(resolveChatError(networkRaw)).toEqual({
+			message: 'Connexion interrompue.',
+			detail: networkRaw,
+			modelConfigMissing: false,
+			hookBlocked: false,
+		});
+
+		// Unrelated tool/MCP errors keep their original message rather than false-positive matching.
+		const toolRaw = 'Tool error: command timed out';
+		expect(resolveChatError(toolRaw)).toEqual({
+			message: toolRaw,
+			detail: null,
+			modelConfigMissing: false,
+			hookBlocked: false,
+		});
+	});
+
 	it('unknown single line: the line is the message, no details', () => {
 		expect(resolveChatError('  Something odd happened  ')).toEqual({
 			message: 'Something odd happened',

@@ -407,7 +407,7 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
                 data-block-key={block.key}
                 data-turn={isUser ? block.key : undefined}
                 className={cn(
-                  'flex flex-col gap-6 empty:hidden',
+                  'flex flex-col gap-3 empty:hidden',
                   followsWork && '-mt-4',
                   isUser && 'scroll-mt-8',
                   deferred && 'timeline-block-deferred',

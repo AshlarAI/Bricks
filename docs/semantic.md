@@ -2,8 +2,7 @@
 
 `bricks-semantic` helps Bricks find and understand code. There is one engine
 per workspace. Everything in the process shares it: the `CodeScout` tool, the
-sub-agents, and the frontends (the `search` command and `/search` in the
-terminal interface).
+sub-agents, and the desktop app (`search` command and `/search`).
 
 An answer always says where it comes from: path, exact range, and how the
 link was found. Answers are bounded by limits and by a token budget. The
@@ -77,7 +76,7 @@ characters.
 * The **shared view** is the disk. Approved edits are on disk, so the next
   query sees them.
 * A **private view** (`engine.open_view()`) adds buffers that a client gave
-  the engine. The CLI does not send buffers today.
+  the engine. The desktop app does not send unsaved buffers today.
 * A **preview** shows pending diffs. Only its own handle can read it.
 
 A query reads each file at most once, so all offsets refer to one text. A file

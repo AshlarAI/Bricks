@@ -1,33 +1,24 @@
 ---
 title: Installation
-description: Requirements, and how to install the bricks command, Bricks Desktop, or the Bricks ADK crates into a Rust project.
+description: Requirements, and how to run Bricks Desktop or add the Bricks ADK crates into a Rust project.
 ---
 
 ## Requirements
 
 - A recent stable Rust toolchain: edition 2024 and 1.88 or later (the code uses let chains).
 - A C++17 compiler. The vector index (USearch) is compiled with the engine, and `bricks-tools` depends on it.
-- For Bricks Desktop: Node.js with npm, and the Tauri prerequisites for your platform.
+- For Bricks Desktop: Node.js with npm, Python 3 (for bundling Cua Driver `0.72.0`), and the CTauri v3 / CEF prerequisites for your platform.
 - A model: a hosted API key, or a local server that speaks one of the supported protocols.
 
-The last development builds were made on macOS (arm64). Linux and Windows have not been validated yet.
+Bricks Desktop targets macOS ARM64 and Windows x64.
 
 ## Get the source
 
 Clone the repository from [github.com/AshlarAI/Bricks](https://github.com/AshlarAI/Bricks). Bricks is not published on crates.io under the name `bricks`, so depend on the `bricks-*` crates by local path or by Git URL.
 
-## The `bricks` command
-
-From a checkout:
-
-```bash
-cargo install --locked --path crates/bricks-cli
-bricks --version
-```
-
-This installs the `bricks` binary. Run `bricks` with no argument to see its help. The configuration it reads and its options are described in `docs/cli.md` in the repository.
-
 ## Bricks Desktop
+
+Bricks Desktop lives in `apps/bricks-desktop` and runs on CTauri v3 + CEF (targeting macOS ARM64 and Windows x64, with Cua Driver `0.72.0` bundled for computer use). There is no standalone `bricks-cli` binary in the workspace.
 
 From a checkout, in the desktop application's folder:
 
@@ -37,7 +28,11 @@ npm ci
 npm run tauri dev
 ```
 
-`npm ci` installs the locked versions from `package-lock.json`. `npm run tauri dev` starts the application, which runs the Vite development server first.
+`npm ci` installs the locked versions from `package-lock.json`. `npm run tauri dev` starts the CTauri desktop application and the Vite development server. To build a release bundle with Cua Driver `0.72.0` prepared:
+
+```bash
+npm run build:app
+```
 
 ## Bricks ADK in a Rust project
 
@@ -84,12 +79,12 @@ You can depend on single crates instead of the facade. Each crate is named `bric
 
 No environment variable is read implicitly. Each provider entry in `~/.bricks/providers.toml` names the variable that holds its key, with `api_key_env`. The [quick start](/docs/quick-start) shows a complete file. An example file with every section, annotated, is `docs/providers.example.toml` in the repository.
 
-Bricks keeps its files in `~/.bricks`. Set `BRICKS_HOME` to use another folder, and pass `--providers <file>` to the `bricks` command to read another providers file.
+Bricks keeps its files in `~/.bricks`. Set `BRICKS_HOME` to use another folder.
 
 ## Verify
 
 ```bash
-cargo test --workspace --locked
+cargo nextest run --workspace --locked
 ```
 
 The tests use scripted models and local test servers. Live API tests are opt-in (`#[ignore]`).

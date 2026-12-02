@@ -109,10 +109,11 @@ if let Some(mut events) = agent.subscribe() {
 `respond_permission` answers a `PermissionRequired` event, `inject_message`
 adds a message to the run, and `cancel` stops it.
 
-The event stream is part of the library. The frontends use the versioned
-events of the command/event contract, `bricks_agent::control`, which the JSONL
-output of `bricks run --json` writes. Its schema is in `docs/cli.md` in the
-repository. The schema version is 9.
+The event stream is part of the library. Bricks Desktop and custom frontends use
+the versioned events of the command/event contract, `bricks_agent::control`.
+Sub-agent progress streams live via `Event::AgentTextDelta`,
+`Event::AgentThinkingDelta`, and `Event::AgentStreamRetry`, and main-agent
+mid-stream retries emit `Event::StreamRetry`.
 
 The end of a tool call says whether it ran (`executed`: `false` for a call
 refused, denied, or blocked by a hook, which never ran) and how it ended
@@ -125,8 +126,7 @@ diff.
 ## Sessions
 
 A session is the conversation together with the settings it was started with.
-In the `bricks` command and in Bricks Desktop, sessions are stored under
-`~/.bricks/sessions`. A session keeps:
+In Bricks Desktop, sessions are stored under `~/.bricks/sessions`. A session keeps:
 
 * the conversation: the active history, the raw history and the compaction
   snapshots;
@@ -140,8 +140,7 @@ session is not resumed and the reason is shown. Shell state is not restored:
 processes, background jobs and shell variables of the earlier run are not
 carried over.
 
-Deleting a session removes all of these files. Sessions and their formats are
-described in `docs/cli.md` in the repository.
+Deleting a session removes all of these files. See [Sessions](/docs/sessions) for the file layout.
 
 In Bricks Desktop, the copies of the files sent in a session are kept in
 `<session>.files/` beside its `.jsonl` file. The copies are moved there when

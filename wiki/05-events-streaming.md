@@ -206,18 +206,26 @@ Agent::builder()
     })
 ```
 
+## Streaming reliability and sub-agent deltas
+
+- **Timeouts and errors:** Streams enforce a `90s` response timeout (waiting for the first response) and a `240s` stream idle timeout (between chunks). Failures are classified by `StreamErrorKind` (`Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`, `Protocol`, `ContextOverflow`, `Other`) and surfaced as `BricksError::StreamInterrupted`.
+- **Mid-stream retries:** When a stream breaks before any tool runs, the agent retries the turn up to 5 times and emits `AgentEvent::StreamRetry { attempt, max, reason, delay_ms }`.
+- **Partial persistence:** If a run is interrupted after partial output and cannot retry, the partial message is saved in history with `MessageMetadata::interrupted = true`.
+- **Latest tool progress:** Long-running tools publish updates through `ProgressSink`, which retains the latest progress message and forwards it as `AgentEvent::ToolProgress`.
+- **Live sub-agent streaming:** Sub-agents forward live text, thinking, and stream retry events via `SubAgentEvent::{TextDelta, ThinkingDelta, StreamRetry}`. In the control protocol, these map to `Event::{AgentTextDelta, AgentThinkingDelta, AgentStreamRetry}`.
+
 ## Full AgentEvent enum
 
 The enum is defined in [`crates/bricks-agent/src/events.rs`](../crates/bricks-agent/src/events.rs). Its variants, grouped by theme:
 
-- **Streaming:** `TextDelta`, `ThinkingDelta`
+- **Streaming:** `TextDelta`, `ThinkingDelta`, `StreamRetry`
 - **Tools:** `ToolStart`, `ToolProgress`, `ToolPermissionCheck`, `ToolEnd` (with `duration`, `executed`, `status`, and compression stats)
 - **Permissions:** `PermissionRequired` (with the stream approver: a call the policy asks about)
 - **Turns and model requests:** `TurnStart`, `TurnComplete`, `ModelRequestStart`, `ModelResponseStart`
 - **Context:** `TokenWarning`, `CompactStart`, `CompactEnd`, `CompactionResult`, `ContextUpdate`
 - **Sessions and plans:** `SessionLoaded`, `SessionSaved`, `PlanUpdated`
 - **Cost:** `CostUpdate`
-- **Sub-agents:** `SubAgentSpawned`, `SubAgentComplete`
+- **Sub-agents:** `SubAgentSpawned`, `SubAgentComplete`, `SubAgent(SubAgentEvent)` (including `TextDelta`, `ThinkingDelta`, and `StreamRetry`)
 - **Hooks:** `HookFired`, `HookBlocked`
 - **Memory:** `MemoryRecalled`, `MemoryMaintenanceStarted`, `MemoryMaintenanceFinished`
 - **Terminal:** `Status`, `Error`, `Complete`

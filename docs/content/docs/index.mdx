@@ -1,16 +1,15 @@
 ---
 title: Introduction
-description: Bricks is a desktop coding agent, CLI, and modular Rust SDK (bricks-* crates) for building coding agents.
+description: Bricks is a desktop coding agent and modular Rust SDK (bricks-* crates) for building coding agents.
 ---
 
 import { Cards, Card } from 'fumadocs-ui/components/card';
 
 # Bricks
 
-Bricks is a coding agent built in Rust. It gives you three ways to work with the same engine:
+Bricks is a coding agent built in Rust. It gives you two ways to work with the same engine:
 
-- **Bricks Desktop**, a desktop app for projects, conversations, diffs, and approvals.
-- **`bricks` CLI**, a command-line tool for single prompts, scripts, and CI.
+- **Bricks Desktop** (`apps/bricks-desktop`), a desktop app built with CTauri v3 and CEF for projects, conversations, diffs, approvals, and computer use.
 - **Bricks Rust SDK**, a set of `bricks-*` crates for building your own coding agents.
 
 Source code is hosted at [github.com/AshlarAI/Bricks](https://github.com/AshlarAI/Bricks).
@@ -35,7 +34,7 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 The model `acme/fast` is declared in `~/.bricks/providers.toml`. The
-[quick start](/docs/quick-start) shows that file, and the `bricks` command.
+[quick start](/docs/quick-start) shows how to set up that file, build Bricks Desktop, and run your first agent.
 
 ## What is inside
 
@@ -61,10 +60,10 @@ The model `acme/fast` is declared in `~/.bricks/providers.toml`. The
 
 <Cards>
   <Card title="Installation" href="/docs/installation">
-    Requirements, and how to build the `bricks` command, Bricks Desktop, or add the crates to a project.
+    Requirements, and how to run Bricks Desktop or add the crates to a Rust project.
   </Card>
   <Card title="Quick start" href="/docs/quick-start">
-    Declare a model, run the command, then run an agent and stream its events from Rust.
+    Declare a model, launch Bricks Desktop, then run an agent and stream its events from Rust.
   </Card>
   <Card title="Architecture" href="/docs/architecture">
     The engine, the frontends, and the contract between them.
@@ -81,7 +80,6 @@ The model `acme/fast` is declared in `~/.bricks/providers.toml`. The
 </Cards>
 
 The reference documents of the repository are the Markdown files in `docs/`:
-`cli.md` for the command and the desktop application, `providers.md`,
-`agents.md`, `memory.md`, `skills.md`, `mcp.md`, `shell.md`, `web.md`,
-`semantic.md`, `context.md` and `compression.md`, with annotated
+`providers.md`, `agents.md`, `memory.md`, `skills.md`, `mcp.md`, `shell.md`,
+`web.md`, `semantic.md`, `context.md` and `compression.md`, with annotated
 `bricks.example.toml` and `providers.example.toml`.

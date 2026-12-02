@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 251 (2026/12/02)
+
+- Remove the native Windows titlebar (`decorations: false`) and add custom `WindowControls` in `TopBar`, `SettingsPage`, and startup error views with the matching Tauri window permissions.
+- Replace negative top margin on `ResponseActions` with positive spacing (`mt-1 py-0.5` and `gap-3`) to prevent thumbs-up, thumbs-down, and copy icons from overlapping message text on Windows.
+- Update bundled Cua Driver to `0.72.0` (macOS ARM64 and Windows x64) and automatically restart stale daemons on MCP connection failure in `computer_use.rs`.
+- Modernize chat error summaries in `chat-error.ts` and `ChatErrorBanner.tsx` for stream timeouts, overloaded services, and interrupted connections, and refresh `README.md`, `docs/`, and `wiki/` to match the current codebase.
+
 ### Commit 250 (2026/12/02)
 
 - Hide the conversation title, overflow menu, and context toggle in `TopBar` when the right side panel is expanded to fullscreen, and flex-fit the tab strip so the Minimize and collapse buttons stay pinned at the far right.

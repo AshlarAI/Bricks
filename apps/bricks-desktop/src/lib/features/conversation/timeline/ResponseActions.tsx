@@ -58,7 +58,7 @@ export function ResponseActions({ text, sessionId }: ResponseActionsProps) {
 
   return (
     <TooltipProvider delayDuration={400}>
-      <MessageFooter className="-mt-2 gap-0.5 px-0">
+      <MessageFooter className="mt-1 gap-0.5 px-0 py-0.5">
         {choices.map(({ value, label, Icon }) => (
           <Tooltip key={value}>
             <TooltipTrigger asChild>

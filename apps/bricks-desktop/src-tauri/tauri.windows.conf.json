@@ -1,4 +1,18 @@
 {
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "Bricks",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 800,
+        "minHeight": 560,
+        "visible": false,
+        "decorations": false
+      }
+    ]
+  },
   "bundle": {
     "cef": {
       "windowsSandbox": true

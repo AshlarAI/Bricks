@@ -156,10 +156,10 @@ describe('the hook icon and the message', () => {
 		expect(document.querySelector('[data-slot="chat-error-hook-icon"]')!.classList.contains('lucide-anchor')).toBe(true);
 	});
 
-	it('any other error shows the info icon', () => {
+	it('any other error shows the alert icon', () => {
 		render({ error: PLAIN });
 		expect(document.querySelector('[data-slot="chat-error-hook-icon"]')).toBeNull();
-		expect(banner().querySelector('.lucide-info')).not.toBeNull();
+		expect(banner().querySelector('.lucide-circle-alert')).not.toBeNull();
 	});
 
 	it('the message is shown with its full text as the title', () => {

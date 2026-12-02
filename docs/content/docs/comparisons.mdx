@@ -20,15 +20,14 @@ with other products.
   `providers.toml`. There is no built-in catalogue, and no model is chosen by
   name. Three wire protocols are supported.
 - **Tools you select.** The library lets an agent use any subset of the
-  built-in tools, or your own tools. The frontends give a session a fixed set,
-  described in the `docs/cli.md` of the repository.
+  built-in tools, or your own tools. Bricks Desktop gives a session the coding
+  set, `TodoWrite`, `Skill`, and sub-agent tools.
 - **One permission engine.** Each session has one policy (ASK, EXECUTE or
-  CUSTOM), chosen in the desktop application or with `--permissions`, and the
-  same engine decides every frontend's calls. File changes are shown as a diff
-  before they are written.
-- **A command for scripts and CI.** `bricks run --json` writes versioned JSONL
-  events, and each outcome has an exit code.
-- **A desktop application** on the same engine contract, for interactive work.
+  CUSTOM), chosen in Bricks Desktop, and the same engine decides every call.
+  File changes are shown as a diff before they are written.
+- **A desktop application** (`apps/bricks-desktop`, CTauri v3 + CEF, targeting
+  macOS ARM64 and Windows x64, with Cua Driver `0.72.0` bundled) on the same
+  engine contract, for interactive work.
 - **Local sessions** under `~/.bricks/sessions`, resumable in their own folder
   and with their own model.
 
@@ -36,13 +35,13 @@ with other products.
 
 - You want an agent loop inside your own Rust application, with your own tools,
   providers and event consumers.
-- You want one command for prompts in scripts and CI, with documented output.
+- You want a desktop coding agent with diff previews, approvals, and computer use.
 - You want the agent's model, limits and approvals to be files you review and
   keep in the project.
 
 ## What Bricks does not provide yet
 
-- **Validated platforms.** The tests have been run on macOS (arm64) only. Linux
+- **Validated platforms.** Bricks Desktop targets macOS ARM64 and Windows x64. Linux
   and Windows have not been validated.
 - **A full tool set in the frontends.** A `bricks` session gets the coding
   tools, the skill tool and the sub-agent tools (with `Messagent`). A library

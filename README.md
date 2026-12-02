@@ -11,7 +11,7 @@
 [![Built with Rust](https://img.shields.io/badge/built_with-Rust-B7410E?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![License MPL 2.0](https://img.shields.io/badge/license-MPL_2.0-4b5563)](LICENSE)
 
-[Tour](#a-quick-tour) · [Why Bricks](#why-bricks) · [Features](#features) · [Getting started](#getting-started) · [Settings](#settings) · [CLI](#cli) · [Rust SDK](#rust-sdk) · [Development](#development) · [Documentation](#documentation) · [License](#license)
+[Tour](#a-quick-tour) · [Why Bricks](#why-bricks) · [Features](#features) · [Getting started](#getting-started) · [Settings](#settings) · [Rust SDK](#rust-sdk) · [Development](#development) · [Documentation](#documentation) · [License](#license)
 
 <img width="1816" height="1080" alt="bricks-demo" src="https://github.com/user-attachments/assets/6e2a4dbe-1ce1-4df6-802c-fbef03cb540a" />
 
@@ -19,7 +19,7 @@
 
 Bricks is a desktop coding agent that works inside your project folder. Ask it to explore a codebase, fix a bug, write a feature, run the tests or research a library: it reads, edits, runs commands and searches the web, and shows you every step along the way.
 
-It runs natively, without Electron, so it opens in a blink and stays light on memory and disk. The desktop app, the command line and the Rust SDK all share one engine, so what you learn in one works the same in the others.
+It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink and stays light on memory and disk. The desktop app and the Rust SDK share one engine, so what you learn in one works the same in the other.
 
 ## A quick tour
 
@@ -54,8 +54,9 @@ It runs natively, without Electron, so it opens in a blink and stays light on me
 ### 💬 A workspace made for real projects
 
 - **Projects and conversations.** A project is simply a folder. Search titles and messages, pin, rename, fork or delete conversations, and pick up any session later. If a project moves, Bricks asks you where it went.
-- **A composer that keeps up.** Attach files, folders and images, mention files with `@`, run `/` commands, recall earlier requests, and choose the model and thinking level for each conversation.
-- **Runs you can follow.** Tool activity folds under each run, with a timer while it works. The plan stays in sight, the agent can ask you questions (with an optional countdown), and you can edit a message and run it again.
+- **A composer that keeps up.** Attach files, folders and images, mention files with `@`, run `/` commands, recall earlier requests, and choose the model and thinking level for each conversation. Large pastes over 10,000 characters automatically attach as `pasted.txt` instead of crowding the input box.
+- **Tabs, embedded browser and downloads.** Manage workspaces and browser tabs in a global top-bar tab strip with a `+` launcher, browse with a Chrome-style Google omnibox, capture tab screenshots straight into composer attachments, and track files in the downloads menu. On Windows, the app uses a frameless titlebar.
+- **Runs you can follow.** Tool activity folds under each run, with a timer while it works. The plan stays in sight, the agent can ask you questions (with an optional countdown), and you can edit a message and run it again. Streaming responses recover automatically from mid-stream interruptions and guard against stalled connections.
 - **Reader, changes and terminal.** Open project files in tabs, see what a conversation changed, browse Git status, commits and diffs, and keep several terminals open in the project folder.
 
 ### 🎨 Answers that are pleasant to read
@@ -84,14 +85,14 @@ It runs natively, without Electron, so it opens in a blink and stays light on me
   | Planning and skills | `TodoWrite`, `Skill`, `Ask` (interactive sessions) |
   | Sub-agents | `Agent`, `Managent`, `Messagent` |
 
-- **Parallel and safe.** Independent tool calls run side by side. File edits are checked again before an atomic write, and long commands continue as background jobs.
-- **Sub-agents.** Hand missions to the built-in `general` and `explore` agents, or to your own profiles. Parallel writers work in isolated Git worktrees, and their changes come back for you to inspect before they are applied. On the desktop, each sub-agent opens as a read-only branch of the conversation.
-- **Code understanding.** Lexical search, Tree-sitter context for Rust, TypeScript, JavaScript, Python and Go, and optional language servers.
+- **Parallel and safe.** Independent tool calls run side by side. File edits are checked again before an atomic write, and `Bash` runs both foreground commands and background jobs (`run`, `list`, `status`, `output`, `wait`, `stop`).
+- **Sub-agents.** Hand missions to the built-in `general` and `explore` agents, or to your own profiles. Parallel writers work in isolated Git worktrees, and their changes come back for you to inspect before they are applied. On the desktop, each sub-agent opens as a read-only branch of the conversation with live text and thinking streams (thinking stays collapsed by default).
+- **Code understanding.** Lexical search, Tree-sitter context for Rust, TypeScript, JavaScript, Python and Go, optional language servers, and `CodeStats` (`kodestats 0.2.0` with directory breakdowns, code-only and no-tests filters, tracked or changed-file views, and `.kodestatsignore` support).
 - **Context management.** Track usage by source, compact or clear a conversation, and shrink long tool outputs while keeping the originals one click away.
 - **Memory.** Optional long-term notes (280 characters each), global or per project, kept as plain Markdown files you can read, edit and delete.
 - **Skills.** Install Agent Skills in Bricks' own store. Project skills run only once you trust them.
 - **Web.** Search with DuckDuckGo, Brave, Tavily or Exa, with retries, caching and time and domain filters, and read pages as clean Markdown.
-- **Computer Use.** Optional desktop and screen control through Cua Driver, on macOS and Windows, turned on in Settings.
+- **Computer Use.** Optional desktop and screen control through Cua Driver (`0.72.0`), bundled on macOS ARM64 and Windows x64, turned on in Settings.
 
 ### 🌗 Made to feel like home
 
@@ -121,12 +122,19 @@ The portable `.zip` needs no installation and no admin rights: unzip it, double-
 
 ### Run from source
 
-You need a recent stable Rust toolchain, Node.js and npm, the native build dependencies for Tauri, and a C++17 toolchain for the vector index. From the repository root:
+You need a recent stable Rust toolchain, Node.js and npm, the native build dependencies for CTauri/CEF, and a C++17 toolchain for the vector index. From the repository root:
 
 ```bash
 cd apps/bricks-desktop
 npm ci
 npm run tauri dev
+```
+
+For a release desktop bundle (preparing Cua Driver and building the app):
+
+```bash
+cd apps/bricks-desktop
+npm run build:app
 ```
 
 ## Settings
@@ -145,28 +153,6 @@ Everything is set up from the app:
 | **Usage** | Tokens, cost and provider limits |
 
 Each conversation keeps its own permission policy, and running work can be stopped from the conversation at any time.
-
-## CLI
-
-Prefer the terminal? Install the command-line frontend from the repository root:
-
-```bash
-cargo install --locked --path crates/bricks-cli
-```
-
-```bash
-# Run one task.
-bricks run "Explain the failing test in src/parser.rs"
-
-# Stream JSONL events for scripts and CI.
-bricks run --json --non-interactive "Analyse the build errors"
-
-# List and continue stored sessions.
-bricks sessions
-bricks run --session <id> "Continue where we stopped"
-```
-
-Use `--permissions ask` or `--permissions execute` to choose a profile, `--file` and `--image` to attach content, and `--skill` to activate a skill. The [CLI reference](docs/cli.md) covers configuration, events and exit codes.
 
 ## Rust SDK
 
@@ -204,7 +190,7 @@ Model-facing tests use scripted providers and local servers, and live API tests 
 
 | Guide | Contents |
 |---|---|
-| [CLI and desktop](docs/cli.md) | Sessions, permissions, commands and events |
+| [Desktop and engine](docs/cli.md) | Engine contract, sessions, permissions, commands and events |
 | [Providers](docs/providers.md) | Models, protocols, limits and reasoning profiles |
 | [Context](docs/context.md) | Usage accounting and compaction |
 | [Compression](docs/compression.md) | Tool-output reduction and originals |

@@ -33,6 +33,8 @@ import {
 } from '$lib/components/ui/sidebar'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { TOP_BAR } from '$lib/layout/constants'
+import WindowControls from '$lib/layout/WindowControls'
+import { useApp } from '$lib/state/app'
 import { ui, useUi } from '$lib/state/ui'
 import AgentProfilesSettings from './AgentProfilesSettings'
 import AppearanceSettings from './AppearanceSettings'
@@ -105,6 +107,7 @@ export interface SettingsPageProps {
 
 export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
   useLanguage()
+  const platform = useApp((s) => s.info?.platform)
   const settingsSection = useUi((s) => s.settingsSection)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
@@ -223,7 +226,9 @@ export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
         </Sidebar>
 
         <SidebarInset className="m-2 ml-0 min-h-0 overflow-hidden rounded-xl border border-border">
-          <div data-tauri-drag-region className="h-8 shrink-0" />
+          <div data-tauri-drag-region className="flex h-8 shrink-0 items-center justify-end pr-1">
+            {platform === 'windows' && <WindowControls divider={false} />}
+          </div>
           <ScrollArea className="min-h-0 flex-1">
             <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-10 pb-16">
               <h1 className="text-3xl font-semibold tracking-tight text-foreground">

@@ -7,13 +7,14 @@ description: "How Bricks ADK is organised: the engine, the frontends that presen
 
 Bricks has two layers. The **engine** runs an agent: the loop, the providers,
 the tools, the approvals, the context, the sessions. The **frontends** present
-the engine: the `bricks` command, Bricks Desktop, and an application of your
-own built with the library. The frontends keep no conversation store of their
-own. The session store of the engine is the authority on the conversation, and
-a frontend reads it again when a session is resumed.
+the engine: Bricks Desktop (`apps/bricks-desktop`, built on CTauri v3 and CEF)
+and any application of your own built with the library. The frontends keep no
+conversation store of their own. The session store of the engine is the
+authority on the conversation, and a frontend reads it again when a session is
+resumed.
 
 ```text
-frontends    bricks-cli (the `bricks` command)      apps/bricks-desktop (Bricks Desktop)
+frontends    apps/bricks-desktop (Bricks Desktop: CTauri v3 + CEF)
              your application, through the `bricks` facade
                       │  commands ↓        ↑ events      (bricks_agent::control)
 engine       bricks-agent: Controller → Agent (loop, approvals, context, sessions)
@@ -39,9 +40,9 @@ calls the loaders it needs, such as `provider_from_config`.
    `bricks.toml`. Nothing is built in: a model is never chosen silently, and no
    model catalogue is compiled into the engine.
 3. **One contract for every frontend.** The `bricks_agent::control` module takes
-   typed commands and emits versioned events. The `bricks` command and Bricks
-   Desktop use the same contract, so both present the same events and accept the same commands.
-   The JSONL schema is documented in `docs/cli.md` in the repository.
+   typed commands and emits versioned events. Bricks Desktop and any custom
+   frontend use the same contract, so every client presents the same events and
+   accepts the same commands.
 4. **Permissions belong to the engine.** Each session's policy (ASK, EXECUTE or
    CUSTOM) is applied by the engine for every frontend. A frontend only shows
    the calls the engine asks about and answers for one call.
@@ -52,11 +53,10 @@ calls the loaders it needs, such as `provider_from_config`.
 ## What the ADK provides, and what a session is given
 
 The ADK has a built-in tool set, `bricks_tools::all()`, with file, shell,
-web and planning tools. The `bricks` command and Bricks Desktop give a session
-its own set: the coding tools, the plan, the skill tool when skills are
-enabled, and the sub-agent tools when `[agents]` is enabled.
-The list is in the *Tools of a session* section of `docs/cli.md` in the
-repository. An agent you build with the library chooses its own tools.
+web and planning tools. Bricks Desktop gives a session its own set: the coding
+tools, the plan, the skill tool when skills are enabled, and the sub-agent
+tools when `[agents]` is enabled.
+An agent you build with the library chooses its own tools.
 
 ## Sub-agents
 

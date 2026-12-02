@@ -21,6 +21,11 @@ const PROVIDER_STATUS = /^Provider error (\d{3})(?::\s*([\s\S]*))?$/
 const RATE_LIMIT = /^Rate limit exceeded/
 const CONTEXT_OVERFLOW = /^Context overflow:/
 const HOOK_BLOCKED = /Blocked by hook: ([\s\S]*)$/
+const STREAM_INTERRUPTED = /^Stream interrupted(?::\s*([\s\S]*))?$/i
+const HTTP_ERROR = /^HTTP error:/i
+const TIMEOUT_HINT =
+  /timed?\s*out|idle timeout|response timeout|deadline has elapsed|did not respond within|stream idle for/i
+const OVERLOADED_HINT = /overloaded|capacity exceeded|temporarily unavailable/i
 
 /**
  * The view of an engine error. `prefix` names a refused command (« Changement de modèle
@@ -52,6 +57,14 @@ export function resolveChatError(raw: string, prefix?: string | null): ChatError
   }
   if (CONTEXT_OVERFLOW.test(text)) {
     return { message: lead(t('chat.error.contextOverflow')), detail: text, modelConfigMissing: false, hookBlocked: false }
+  }
+  if (STREAM_INTERRUPTED.test(text) || HTTP_ERROR.test(text)) {
+    const key = TIMEOUT_HINT.test(text)
+      ? 'chat.error.timeout'
+      : OVERLOADED_HINT.test(text)
+        ? 'chat.error.overloaded'
+        : 'chat.error.connectionInterrupted'
+    return { message: lead(t(key)), detail: text, modelConfigMissing: false, hookBlocked: false }
   }
   // Unknown: the first line is the message; the whole text is the details when there is more.
   const firstLine = text.split('\n', 1)[0] || t('chat.error.unknown')

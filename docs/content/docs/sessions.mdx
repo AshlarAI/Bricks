@@ -175,16 +175,9 @@ agent.run("Now fix the bug you found").await?;
 
 When `with_messages()` is used (e.g., during provider switching), the runner skips loading from memory to prevent duplicates.
 
-### Bricks CLI
+### Bricks Desktop
 
-```bash
-bricks sessions                     # this project's sessions, most recent first
-bricks sessions --all               # every stored session
-bricks run --session abc12345 "…"   # continue a session headless
-```
-
-In the desktop application, pick a conversation in the sidebar or use
-`/resume abc12345`. See `docs/cli.md` in the repository.
+In Bricks Desktop, pick a conversation in the sidebar or use `/resume <session_id>`.
 
 The desktop application also keeps one record per run in
 `<bricks_home>/desktop/run-records/<session_id>.jsonl`: the run's answer text,

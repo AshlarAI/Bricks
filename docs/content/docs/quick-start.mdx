@@ -1,9 +1,9 @@
 ---
 title: Quick Start
-description: Configure a model, run the bricks command, then run an agent from Rust.
+description: Configure a model, launch Bricks Desktop, then run an agent from Rust.
 ---
 
-This page assumes the [installation](/docs/installation) is done: the `bricks` command is built, or the `bricks` crate is a dependency of your project.
+This page assumes the [installation](/docs/installation) is done: Bricks Desktop is ready to run, or the `bricks` crate is a dependency of your project.
 
 ## 1. Declare a model
 
@@ -37,7 +37,7 @@ export ACME_API_KEY="…"   # your key, in the shell that runs bricks
 
 A local server needs no key: use `auth = "none"`. The file accepts three wire protocols (`chat_completions`, `responses`, `anthropic_messages`), prices and reasoning profiles. The annotated example is `docs/providers.example.toml` in the repository.
 
-## 2. Run the `bricks` command
+## 2. Configure the project and launch Bricks Desktop
 
 Select the model for the project in `bricks.toml`, at the root of the project:
 
@@ -46,16 +46,14 @@ Select the model for the project in `bricks.toml`, at the root of the project:
 model = "acme/fast"
 ```
 
-Then, in that folder:
+Then start Bricks Desktop from `apps/bricks-desktop`:
 
 ```bash
-bricks run "Explain the failing test in src/parser.rs"          # one prompt, answer on stdout
-bricks run --json --non-interactive "Analyse the build errors"  # JSONL events, for scripts and CI
-bricks sessions                                                 # the sessions of this project
-bricks run --session <id> "Continue where we stopped"           # continue one, headless
+cd apps/bricks-desktop
+npm run tauri dev
 ```
 
-A file change or a shell command waits for your approval in the terminal, with the diff for file changes. Under `--non-interactive` nothing waits: a step that needs approval stops the run with exit code 3. See the `bricks` reference, `docs/cli.md` in the repository, for the output format and the exit codes.
+Open your project folder in Bricks Desktop and start a conversation. Any file change or shell command that needs approval pauses and displays a diff or command preview in the UI before running.
 
 ## 3. Run an agent from Rust
 

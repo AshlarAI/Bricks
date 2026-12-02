@@ -1,11 +1,10 @@
 # Architecture
 
-## Workspace Layers (Bricks 2026.11.15)
+## Workspace Layers (Bricks 2026.11.29)
 
 ```text
-bricks-cli            `bricks` binary: CLI arguments, config loading, headless / JSONL runs
-bricks-config         shared engine assembly for the CLI and desktop app
-apps/bricks-desktop   desktop application (Tauri 2 + React 19)
+apps/bricks-desktop   desktop application (CTauri v3 + CEF + React 19, macOS ARM64 & Windows x64)
+bricks-config         shared engine assembly for the desktop app and SDK consumers
 bricks-agent          runtime: agent loop, controller, permissions, compaction, sub-agents
   bricks-provider     model registry and HTTP/SSE protocol clients
   bricks-tools        built-in tools and PermissionPolicy
@@ -22,7 +21,15 @@ bricks-agent          runtime: agent loop, controller, permissions, compaction, 
 bricks-types          shared types, BricksError, and shared HTTP client
 ```
 
-The workspace in `Cargo.toml` has 24 members, including `bricks` (the facade crate), `bricks-tools-derive` (`#[derive(Tool)]`), `bricks-agentlang`, `bricks-agentrl`, `bricks-workflows`, `bricks-tbench`, `bricks-testkit`, and the desktop's `apps/bricks-desktop/src-tauri`. See `docs/content/docs/crate-map.mdx` for the full list.
+The workspace in `Cargo.toml` has 21 members, including `bricks` (the facade crate), `bricks-tools-derive` (`#[derive(Tool)]`), `bricks-agentlang`, `bricks-agentrl`, `bricks-workflows`, `bricks-tbench`, `bricks-testkit`, and the desktop's `apps/bricks-desktop/src-tauri`. There is no `bricks-cli` binary in the workspace. See `docs/content/docs/crate-map.mdx` for the full list.
+
+## Desktop Application (`apps/bricks-desktop`)
+
+`apps/bricks-desktop` is built on **CTauri v3 + CEF** (targeting macOS ARM64 and Windows x64) using CTauri's built-in native modules (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `keep-awake`, `updater`) and a React 19 UI with `shadcn/ui` components. Key desktop features include:
+
+- **Global side-panel tabs:** A unified side panel for switching between views such as context, sub-agents, questions, and the built-in browser.
+- **Embedded Chromium browser:** Multi-tab web browsing inside the side panel with an omnibox address bar, screenshot capture into chat attachments, and download management.
+- **Computer use:** Integration with **Cua Driver `0.72.0`** (`cua-driver` / `cua-driver.exe`) for GUI automation.
 
 ## Dependency Flow
 
@@ -141,5 +148,5 @@ Agent loop emits AgentEvent
 2. **Builder pattern:** `AgentBuilder` uses `self -> Self` chaining and validates configuration at `build()` time.
 3. **Scoped session services:** Tools like `TodoWrite` write to a per-session `PlanService` (`plan.json` in the session files folder) rather than a global singleton. `ShellSessions` tracks shell state per session id and cleans up when the session closes.
 4. **Streaming-first:** Providers emit `StreamEvent` values; `StreamAccumulator` turns them into responses while listeners receive deltas right away.
-5. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`bricks-cli`, `apps/bricks-desktop`) drive the engine and consume events.
+5. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine and consume events.
 6. **Zero-cost defaults:** Hooks, memory, and broadcast channels are off until you configure them.

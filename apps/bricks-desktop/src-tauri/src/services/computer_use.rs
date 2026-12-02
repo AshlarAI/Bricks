@@ -356,22 +356,37 @@ impl ComputerUse {
 }
 
 /// Launches the daemon if none answers, then connects the MCP server.
+/// If reusing an already-running daemon fails (for example after upgrading the
+/// bundled Cua Driver to a newer schema version), stops the stale daemon,
+/// launches the bundled one, and retries once.
 async fn connect() -> Result<Running, String> {
     let driver = locate().ok_or_else(|| tr!(msg::CUA_DRIVER_CANT_BE_FOUND).to_string())?;
-    let launched_daemon = if daemon_running(&driver.exe).await {
+    let mut launched_daemon = if daemon_running(&driver.exe).await {
         false
     } else {
         launch_daemon(&driver).await?;
         true
     };
     let config = McpServerConfig::stdio(SERVER, driver.exe.display().to_string(), &["mcp"]);
-    let manager = Arc::new(McpManager::connect(&[config]).await);
+    let mut manager = Arc::new(McpManager::connect(std::slice::from_ref(&config)).await);
     if let Some(McpServerStatus::Error(e)) = manager.statuses().await.remove(SERVER) {
         manager.close().await;
-        if launched_daemon {
+        if !launched_daemon {
             let _ = driver_command(&driver.exe, &["stop"]).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            launch_daemon(&driver).await?;
+            launched_daemon = true;
+            manager = Arc::new(McpManager::connect(&[config]).await);
+            if let Some(McpServerStatus::Error(retry_err)) = manager.statuses().await.remove(SERVER)
+            {
+                manager.close().await;
+                let _ = driver_command(&driver.exe, &["stop"]).await;
+                return Err(tr!(msg::CUA_DRIVERS_MCP_SERVER_DIDNT_START, e = retry_err));
+            }
+        } else {
+            let _ = driver_command(&driver.exe, &["stop"]).await;
+            return Err(tr!(msg::CUA_DRIVERS_MCP_SERVER_DIDNT_START, e = e));
         }
-        return Err(tr!(msg::CUA_DRIVERS_MCP_SERVER_DIDNT_START, e = e));
     }
     Ok(Running {
         driver,

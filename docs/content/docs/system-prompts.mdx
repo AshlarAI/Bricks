@@ -262,8 +262,8 @@ Agent::builder()
 
 With `system_prompt_options`, the prompt is built for each request: `tools_available`
 is set to the tools that request announces, and the request's environment, git state,
-model and plan are added after the boundary. This is what the Bricks CLI and the desktop
-application use. The options are kept as given; a prompt built once with
+model and plan are added after the boundary. This is what Bricks Desktop
+uses. The options are kept as given; a prompt built once with
 `build_system_prompt` has no request context.
 
 With a raw `system_prompt(String)`, the string is sent as it is. The plan block is
@@ -307,10 +307,10 @@ let opts = SystemPromptOptions {
 };
 ```
 
-### What the Bricks CLI does
+### What Bricks Desktop does
 
-The CLI gives each project's session the prompt options (`is_non_interactive` set by
-the mode, the working directory, `has_memory` when a long-term memory is configured,
+Bricks Desktop gives each project's session the prompt options (the working
+directory, `has_memory` when long-term memory is configured,
 `has_auto_compact`). The tools each request announces decide the conditional guidance:
 the engine's tools, the native sub-agent tools when `[agents] enabled`, and `TodoWrite`.
 The environment, git state, model and plan are added for each request. The agent then

@@ -4,7 +4,7 @@
 // there are details, « Copier » (summary and details), « Réessayer » when the caller can run
 // the message again, and the close button.
 import { useState } from 'react'
-import { AnchorIcon, InfoIcon, XIcon } from 'lucide-react'
+import { AnchorIcon, CircleAlertIcon, XIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
@@ -78,10 +78,10 @@ export function ChatErrorBanner({
             {error.hookBlocked ? (
               <AnchorIcon aria-hidden="true" data-slot="chat-error-hook-icon" />
             ) : (
-              <InfoIcon aria-hidden="true" />
+              <CircleAlertIcon aria-hidden="true" className="text-destructive" />
             )}
           </MarkerIcon>
-          <MarkerContent className="truncate font-medium whitespace-nowrap" title={error.message}>
+          <MarkerContent className="line-clamp-2 font-medium" title={error.message}>
             {error.message}
           </MarkerContent>
         </Marker>

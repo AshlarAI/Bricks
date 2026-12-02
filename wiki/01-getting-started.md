@@ -2,7 +2,7 @@
 
 ## Installation
 
-The workspace version is `2026.11.15` (`Cargo.toml`). To use the SDK in a Rust project, depend on the `bricks` facade crate in `crates/bricks`:
+The workspace version is `2026.11.29` (`Cargo.toml`). To use the SDK in a Rust project, depend on the `bricks` facade crate in `crates/bricks`:
 
 ```toml
 [dependencies]
@@ -11,13 +11,7 @@ tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 ```
 
-To use the `bricks` command-line tool instead, install it from the checkout:
-
-```bash
-cargo install --path crates/bricks-cli
-```
-
-The CLI provides `bricks run` (run one prompt or continue a session with `--session <id>`), `bricks mcp` (manage MCP servers), and `bricks sessions` (list stored sessions).
+If you want the graphical desktop application instead of the Rust SDK, see `apps/bricks-desktop` (built with CTauri v3 + CEF, targeting macOS ARM64 and Windows x64). There is no `bricks-cli` binary in the workspace.
 
 ## Prerequisites
 

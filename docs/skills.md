@@ -4,7 +4,7 @@ A skill is a folder with a `SKILL.md` file and, if you want, other files. `SKILL
 
 Loading a skill gives the agent the instructions and the list of the skill's files. That is all. A skill runs no command, starts no agent and grants no permission. Every action still goes through the agent's tools and the session's permission policy.
 
-The code is in the `bricks-skills` crate. The `Skill` tool, the agents, the CLI, the desktop app and the SDK all use it.
+The code is in the `bricks-skills` crate. The `Skill` tool, the agents, the desktop app and the SDK all use it.
 
 Bricks ships one skill, `create-skills`. It explains how to turn a procedure into a skill and install it. Every other skill is one you installed.
 
@@ -82,8 +82,7 @@ Removing a skill takes it out of the store. Installing it again makes a new inst
 
 No project folder is read by default. A project skill reaches the model only if someone configured that folder as a source. For such a source, the trust decision is per project and per session:
 
-* **Interactive**: Bricks asks once. `/skills` lists what it found. `/skills trust` allows them and `/skills deny` refuses them.
-* **Headless**: `bricks run --trust-project-skills` allows them for that run. Without it, they are not used and nothing waits for an answer.
+* **Interactive (Desktop)**: Bricks asks once. `/skills` lists what it found. `/skills trust` allows them and `/skills deny` refuses them.
 * **SDK**: `SkillsSetup::trust_project`, `Controller::trust_project_skills(bool)`, or `SkillAccess::decide_project(...)`.
 
 Until a decision is made, nothing from those skills reaches the model. The model cannot approve them, and neither can a repository file. Trust lets the model read the procedures. It approves nothing they describe: `Write`, `Bash`, MCP and the network keep their own approvals.
@@ -91,7 +90,7 @@ Until a decision is made, nothing from those skills reaches the model. The model
 ## Activation
 
 * **By the model.** The system prompt has a short catalog (name and description) of the skills it can use. The catalog holds at most 100 entries and 16 KiB, and says how many are left out. `Skill` with `action: "list"` and a `query` finds the others. The model activates one with `action: "activate"`, `skill`, and optionally `args` (the request, passed separately).
-* **By you.** `/skill <name> <request>` in the interface, or `bricks run --skill <name>` (repeatable). Each skill is checked first. If one cannot be used, the command is refused and nothing is sent (`bricks run` exits with 2).
+* **By you.** `/skill <name> <request>` in the desktop app, or `skills: [name]` in a `submit` command. Each skill is checked first. If one cannot be used, the command is refused and nothing is sent.
 * No slash command is created for each skill.
 
 An activation gives the full instructions, the skill's source, its revision (a SHA-256 prefix of `SKILL.md`), its folder, and a list of its files (64 entries, 3 levels deep). The text is escaped, so a skill body cannot pass for a system instruction.

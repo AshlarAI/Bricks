@@ -85,7 +85,7 @@ The workspace is the session's working directory; parent directories are not sea
 
 A higher scope shadows a lower scope by name even if the higher-scope file is invalid: a broken project profile surfaces an error and is never silently replaced by a user or built-in profile. Defining the same name twice in one scope makes that name unavailable until the duplicate is resolved. At most 256 files per folder, 64 KiB per file, and 8 KiB of frontmatter are read.
 
-In Bricks Desktop and the CLI, `/agents` lists the available profiles and their diagnostics, and `/agents reload` reads the files again. `/agents running`, `/agents status <id>`, `/agents result <id>` and `/agents cancel <id>` manage sub-agents.
+In Bricks Desktop, `/agents` lists the available profiles and their diagnostics, and `/agents reload` reads the files again. `/agents running`, `/agents status <id>`, `/agents result <id>` and `/agents cancel <id>` manage sub-agents. While a sub-agent runs, its text and thinking stream live (`agent_text_delta`, `agent_thinking_delta`, `agent_stream_retry`) in the conversation's branch view, with thinking collapsed by default.
 
 ### File format and strict YAML validation
 
@@ -151,7 +151,7 @@ Configure `[agents]` in `bricks.toml` (see `docs/bricks.example.toml`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | Registers the `Agent`, `Managent` and `Messagent` tools in the CLI and the desktop app. |
+| `enabled` | `true` | Registers the `Agent`, `Managent` and `Messagent` tools in the desktop app and controller sessions. |
 | `auto_model` | none | What `model: "auto"` means. Without it, `auto` inherits the parent's model. |
 | `max_context_chars` | `16000` | Character limit for an explicit `context` payload. |
 | `summary_chars` | `30000` | Character limit for the answer of a sub-agent returned to its parent. |

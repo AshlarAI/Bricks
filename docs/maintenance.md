@@ -5,8 +5,8 @@
 The workspace `Cargo.lock` is versioned. Builds and tests use it as it is:
 
 ```bash
-cargo build -p bricks-cli --locked --release
-cargo test --workspace --locked
+cargo build --workspace --locked --release
+cargo nextest run --workspace --locked
 ```
 
 `--locked` fixes the resolved versions. It does not make binaries built on
@@ -31,8 +31,8 @@ where the targets and a musl linker exist:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-cargo build --locked --release -p bricks-cli --target x86_64-unknown-linux-musl
-cargo build --locked --release -p bricks-cli --target aarch64-unknown-linux-musl
+cargo build --locked --release -p bricks --target x86_64-unknown-linux-musl
+cargo build --locked --release -p bricks --target aarch64-unknown-linux-musl
 ```
 
 ## Publishing to crates.io
@@ -56,7 +56,7 @@ A dry run fails for a crate whose internal dependencies are not yet on
 crates.io at that version. This is expected before the first real
 publication of a version.
 
-`bricks-cli` and `bricks-testkit` are not published by the script.
+`bricks-testkit` is not published by the script.
 `bricks-skills` is published before `bricks-tools`, which depends on it. The
 `bricks` crate is last.
 

@@ -8,25 +8,9 @@
 
 ## Adding servers
 
-### Command line
+### Files and Desktop Settings
 
-```text
-bricks mcp add files -- npx -y @modelcontextprotocol/server-filesystem .
-bricks mcp add docs --url https://mcp.example.com/mcp --header "Authorization=Bearer ${DOCS_TOKEN}"
-```
-
-| Command | What it does |
-|---|---|
-| `bricks mcp list [--json]` | Shows your servers and the project's, with their state. |
-| `bricks mcp add <name> ...` | Adds a server. Use `--url` for HTTP, or put the command after `--`. Other options: `--header NAME=VALUE`, `--env NAME=VALUE`, `--cwd DIR`. |
-| `bricks mcp test <name>` | Connects and lists the server's tools. |
-| `bricks mcp remove <name>` | Removes one of your servers. |
-| `bricks mcp enable <name>`, `bricks mcp disable <name>` | Turns one of your servers on or off. It stays in the file. |
-| `bricks mcp approve <name>`, `bricks mcp deny <name>` | Answers for a server the project declares. |
-
-### Files
-
-Your servers are in `~/.bricks/mcp.toml`:
+Your servers are configured in `~/.bricks/mcp.toml`:
 
 ```toml
 [[servers]]
