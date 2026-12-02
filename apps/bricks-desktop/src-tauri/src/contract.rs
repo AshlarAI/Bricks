@@ -1498,10 +1498,26 @@ pub struct BrowserTabInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BrowserDownload {
+    pub id: String,
+    pub filename: String,
+    pub url: String,
+    pub path: Option<String>,
+    pub status: String,
+    #[ts(type = "number")]
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BrowserState {
     pub tabs: Vec<BrowserTabInfo>,
     pub active_tab_id: Option<String>,
     pub visible: bool,
     pub agent_paused: bool,
     pub panel_requested: bool,
+    #[serde(default)]
+    pub downloads: Vec<BrowserDownload>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub state_seq: u64,
 }

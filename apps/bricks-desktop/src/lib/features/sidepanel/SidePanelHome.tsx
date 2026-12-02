@@ -24,6 +24,7 @@ import { projectFiles, type ProjectFileEntry } from '$lib/ipc/client'
 import { app, useApp } from '$lib/state/app'
 import { useConversation, type AgentInfo } from '$lib/state/conversation'
 import { reader } from '$lib/state/reader'
+import { terminals } from '$lib/features/terminal/terminals'
 
 const URL_PATTERNS = [
   /^https?:\/\//i,
@@ -112,14 +113,20 @@ export function SidePanelHome() {
         id: 'terminal',
         label: t('sidePanel.terminal'),
         icon: SquareTerminalIcon,
-        run: () => app.setRightView('terminal'),
+        run: () => {
+          const activeProjectId = app.currentProjectId
+          if (activeProjectId) {
+            terminals.create(activeProjectId, app.current?.sessionId ?? null)
+          }
+          app.setRightView('terminal')
+        },
       },
       {
         id: 'browser',
         label: t('sidePanel.browser'),
         icon: GlobeIcon,
         run: () => {
-          void app.openSidePanelBrowser()
+          void app.openSidePanelBrowser(undefined, { newTab: true })
         },
       },
       {

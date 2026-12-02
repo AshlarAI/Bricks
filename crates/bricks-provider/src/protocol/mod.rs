@@ -133,7 +133,6 @@ pub(crate) fn classify_stream_error(
     let m = message.to_ascii_lowercase();
     let ty = error_type.map(str::to_ascii_lowercase);
     let cd = code.map(str::to_ascii_lowercase);
-    let tag = ty.as_deref().or(cd.as_deref()).unwrap_or("");
 
     let overflow_msg = [
         "context_length_exceeded",
@@ -150,7 +149,11 @@ pub(crate) fn classify_stream_error(
     ]
     .iter()
     .any(|p| m.contains(p));
-    if overflow_msg || matches!(tag, "context_length_exceeded" | "request_too_large") {
+    let overflow_tag = [ty.as_deref(), cd.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|t| matches!(t, "context_length_exceeded" | "request_too_large"));
+    if overflow_msg || overflow_tag {
         return StreamErrorKind::ContextOverflow;
     }
 

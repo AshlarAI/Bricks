@@ -119,10 +119,14 @@ class AppStore extends ObservableStore {
   rightView: RightView = 'home'
   /** Last active view inside the side panel (excluding the standalone context view). */
   lastSidePanelView: Exclude<RightView, 'context'> = 'home'
+  /** Open non-browser side panel tabs displayed in the global top tab bar. */
+  openSideViews: Exclude<RightView, 'home' | 'context' | 'browser'>[] = []
   /** Active side-question session displayed in the side panel. */
   activeSideQuestionId: string | null = null
   /** Active sub-agent identifier displayed in the side panel. */
   activeSubagentId: string | null = null
+  /** Images queued from external UI actions (e.g. browser screenshot capture) for the active composer. */
+  pendingComposerImages: { id: string; name: string; dataBase64: string }[] = []
 
   /** Set while the folder of a project must be found again before an action goes on. */
   folderRequest: FolderRequest | null = null
@@ -210,13 +214,58 @@ class AppStore extends ObservableStore {
     this.emit()
   }
 
+  private trackSideView(view: RightView) {
+    if (view === 'home' || view === 'context' || view === 'browser') return
+    if (!this.openSideViews.includes(view)) {
+      this.openSideViews = [...this.openSideViews, view]
+    }
+  }
+
   setRightView(view: RightView) {
     if (view !== 'context') {
       this.lastSidePanelView = view
     }
+    this.trackSideView(view)
     if (this.rightView === view) return
     this.rightView = view
     this.emit()
+  }
+
+  closeSideView(view: Exclude<RightView, 'home' | 'context' | 'browser'>) {
+    const next = this.openSideViews.filter((v) => v !== view)
+    this.openSideViews = next
+    if (view === 'side-question') this.activeSideQuestionId = null
+    if (view === 'subagent') this.activeSubagentId = null
+    if (this.rightView === view) {
+      if (next.length > 0) {
+        const fallback = next[next.length - 1]
+        this.rightView = fallback
+        this.lastSidePanelView = fallback
+      } else if (browser.state.tabs.length > 0) {
+        this.rightView = 'browser'
+        this.lastSidePanelView = 'browser'
+      } else {
+        this.rightView = 'home'
+        this.lastSidePanelView = 'home'
+      }
+    }
+    this.emit()
+  }
+
+  attachImageToComposer(name: string, dataBase64: string) {
+    this.pendingComposerImages = [
+      ...this.pendingComposerImages,
+      { id: crypto.randomUUID(), name, dataBase64 },
+    ]
+    this.emit()
+  }
+
+  takePendingComposerImages(): { id: string; name: string; dataBase64: string }[] {
+    if (this.pendingComposerImages.length === 0) return []
+    const items = this.pendingComposerImages
+    this.pendingComposerImages = []
+    this.emit()
+    return items
   }
 
   /** Side-question forks belonging to the active conversation, newest first. */
@@ -232,6 +281,7 @@ class AppStore extends ObservableStore {
   async openSideQuestion(sessionId: string): Promise<void> {
     await this.openSession(sessionId, { reveal: 'never' })
     this.activeSideQuestionId = sessionId
+    this.trackSideView('side-question')
     this.rightView = 'side-question'
     this.lastSidePanelView = 'side-question'
     this.emit()
@@ -265,6 +315,7 @@ class AppStore extends ObservableStore {
     await this.deleteSession(sessionId)
     if (this.activeSideQuestionId === sessionId) {
       this.activeSideQuestionId = null
+      this.openSideViews = this.openSideViews.filter((v) => v !== 'side-question')
       this.rightView = 'home'
       this.lastSidePanelView = 'home'
       this.emit()
@@ -274,20 +325,21 @@ class AppStore extends ObservableStore {
   /** Opens a sub-agent inside the side panel. */
   openSubagentPanel(agentId: string): void {
     this.activeSubagentId = agentId
+    this.trackSideView('subagent')
     this.rightView = 'subagent'
     this.lastSidePanelView = 'subagent'
     this.emit()
   }
 
-  /** Opens the integrated browser inside the side panel, creating a tab if needed. */
-  async openSidePanelBrowser(url?: string): Promise<void> {
+  /** Opens the integrated browser inside the side panel, creating a tab if requested or needed. */
+  async openSidePanelBrowser(url?: string, options?: { newTab?: boolean }): Promise<void> {
     this.rightView = 'browser'
     this.lastSidePanelView = 'browser'
     this.emit()
     const target = url?.trim()
     if (target) {
       await browser.createTab(target)
-    } else if (browser.state.tabs.length === 0) {
+    } else if (options?.newTab || browser.state.tabs.length === 0) {
       await browser.createTab('https://www.google.com')
     }
     this.emit()
@@ -298,6 +350,7 @@ class AppStore extends ObservableStore {
     this.currentSessionId = next
     this.activeSideQuestionId = null
     this.activeSubagentId = null
+    this.openSideViews = this.openSideViews.filter((v) => v !== 'side-question' && v !== 'subagent')
     if (this.rightView === 'side-question' || this.rightView === 'subagent') {
       this.rightView = 'home'
       this.lastSidePanelView = 'home'
@@ -1088,6 +1141,7 @@ class AppStore extends ObservableStore {
     if (this.currentSessionId === sessionId) this.setCurrentSessionId(null)
     if (this.activeSideQuestionId === sessionId) {
       this.activeSideQuestionId = null
+      this.openSideViews = this.openSideViews.filter((v) => v !== 'side-question')
       if (this.rightView === 'side-question') {
         this.rightView = 'home'
         this.lastSidePanelView = 'home'

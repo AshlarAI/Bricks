@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 249 (2026/12/02)
+
+- Move side-panel and browser tabs into a global top-bar tab strip with `+` launcher, `Maximize`/`Minimize` icons, and right-pane width alignment; fix multi-tab creation races with monotonic `BrowserState.state_seq` and clean terminal/side-view tab lifecycle.
+- Upgrade the embedded browser address bar to a Chromium-style Google omnibox, add tab screenshot capture to composer attachments and a downloads menu backed by CEF `on_download`, remove the raw agent ID from the browser banner, disable UI zooming, and enable `SecretStorage::Mock` to avoid repeated macOS Keychain prompts on ad-hoc builds.
+- Convert plain-text pastes over 10,000 characters into `pasted.txt` file attachments in the composer, and inspect both `error_type` and `code` in `classify_stream_error` for context overflow detection.
+
 ### Commit 248 (2026/12/01)
 
 - Type stream errors with `StreamErrorKind` and `BricksError::StreamInterrupted`, add 240s stream idle and 90s response timeouts with clean provider cancellation, add mid-stream retry with UI notice, persist interrupted partial responses, and retain the latest tool progress in `ProgressSink`.

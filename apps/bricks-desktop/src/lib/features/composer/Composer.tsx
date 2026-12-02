@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { hintIndex } from './hints'
+import { nextPastedFilename, shouldAttachPastedText, utf8ToBase64 } from './pastedText'
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview'
 import { Button } from '$lib/components/ui/button'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
@@ -482,6 +483,21 @@ export function Composer({ conversation }: ComposerProps) {
     }
   }
 
+  // Consume images queued from other panels (e.g. embedded browser screenshot capture).
+  const pendingImageCount = useApp((s) => s.pendingComposerImages.length)
+  useEffect(() => {
+    if (pendingImageCount === 0) return
+    const queued = app.takePendingComposerImages()
+    for (const item of queued) {
+      const binary = atob(item.dataBase64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      const blob = new Blob([bytes], { type: 'image/png' })
+      void addImage(blob, item.name)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingImageCount])
+
   function removeAttachment(id: string) {
     const targetOwner = owner
     const current = readDraft(targetOwner)
@@ -539,8 +555,18 @@ export function Composer({ conversation }: ComposerProps) {
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     if (!editable || sending) return
     const items = Array.from(e.clipboardData?.items ?? [])
-    // Plain text keeps the default paste behaviour.
-    if (items.some((i) => i.kind === 'string' && i.type === 'text/plain')) return
+    // Large plain-text pastes (> 10,000 chars) become a `pasted.txt` file attachment.
+    if (items.some((i) => i.kind === 'string' && i.type === 'text/plain')) {
+      const plain = e.clipboardData?.getData('text/plain') ?? ''
+      if (shouldAttachPastedText(plain)) {
+        e.preventDefault()
+        const targetOwner = owner
+        const name = nextPastedFilename(readDraft(targetOwner).attachments.map((a) => a.name))
+        const data = utf8ToBase64(plain)
+        importInto(targetOwner, name, 'file', (draftId) => attachmentImportBytes(draftId, name, data))
+      }
+      return
+    }
     const image = items.find((i) => i.kind === 'file' && i.type.startsWith('image/'))
     const file = image?.getAsFile()
     if (!file) return

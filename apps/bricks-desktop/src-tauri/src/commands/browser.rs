@@ -106,6 +106,27 @@ pub async fn browser_open_external(
 }
 
 #[tauri::command]
+pub async fn browser_capture_screenshot(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+) -> IpcResult<String> {
+    state.browser.capture_screenshot(tab_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn browser_clear_downloads(state: State<'_, AppState>) -> IpcResult<BrowserState> {
+    Ok(state.browser.clear_downloads())
+}
+
+#[tauri::command]
+pub async fn browser_reveal_download(state: State<'_, AppState>, path: String) -> IpcResult<()> {
+    let browser = Arc::clone(&state.browser);
+    tauri::async_runtime::spawn_blocking(move || browser.reveal_download(&path))
+        .await
+        .map_err(spawn_err)?
+}
+
+#[tauri::command]
 pub async fn browser_set_bounds(
     state: State<'_, AppState>,
     x: f64,

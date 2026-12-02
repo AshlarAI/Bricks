@@ -1,48 +1,47 @@
-// Integrated browser panel for the right column: tab bar, navigation toolbar,
+// Integrated browser panel for the right column: navigation toolbar (omnibox,
+// screenshot-to-attachments camera button, downloads menu, open-external),
 // agent-control banner, and native child webview viewport.
+// Browser tabs live in the global top-bar SidePanelTabBar.
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
   BotIcon,
+  CameraIcon,
+  CheckCircle2Icon,
+  DownloadIcon,
   ExternalLinkIcon,
+  FolderOpenIcon,
   GlobeIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
   RotateCwIcon,
-  XIcon,
+  Trash2Icon,
+  XCircleIcon,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '$lib/components/ui/dropdown-menu'
 import { Input } from '$lib/components/ui/input'
-import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Separator } from '$lib/components/ui/separator'
 import { Spinner } from '$lib/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '$lib/components/ui/tooltip'
 import EmptyState from '$lib/layout/EmptyState'
-import type { BrowserTabInfo } from '$lib/ipc/client'
+import { app } from '$lib/state/app'
 import { browser, useBrowser } from '$lib/state/browser'
-import { cn } from '$lib/utils'
 import BrowserViewport from './BrowserViewport'
-
-function tabDisplayTitle(tab: BrowserTabInfo): string {
-  const title = tab.title.trim()
-  if (title) return title
-  const rawUrl = tab.url.trim()
-  if (rawUrl) {
-    try {
-      const parsed = new URL(rawUrl)
-      if (parsed.hostname) return parsed.hostname
-    } catch {
-      // Keep raw url fallback when not a complete URL.
-    }
-    return rawUrl
-  }
-  return t('browser.newTab')
-}
+import { resolveOmniboxInput } from './omnibox'
 
 const DEFAULT_BROWSER_URL = 'https://www.google.com'
 
@@ -50,19 +49,35 @@ export interface BrowserPanelProps {
   onHome?: () => void
 }
 
-export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
+function screenshotFilename(url?: string): string {
+  let host = 'browser'
+  if (url) {
+    try {
+      const parsed = new URL(url)
+      if (parsed.hostname) host = parsed.hostname.replace(/[^a-z0-9.-]/gi, '-')
+    } catch {
+      // Keep default prefix.
+    }
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  return `${host}-${stamp}.png`
+}
+
+export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
   useLanguage()
   const state = useBrowser((s) => s.state)
   const activeTab = useBrowser((s) => s.activeTab)
   const error = useBrowser((s) => s.error)
 
   const [draftUrl, setDraftUrl] = useState(activeTab?.url ?? '')
+  const [capturing, setCapturing] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const editingUrlRef = useRef(false)
   const lastTabIdRef = useRef<string | null>(activeTab?.id ?? null)
   const autoOpenedRef = useRef(false)
 
   useEffect(() => {
+    if (browser.isCreatingTab) return
     let cancelled = false
     void browser.refresh().then((next) => {
       if (cancelled || autoOpenedRef.current || browser.isCreatingTab) return
@@ -87,10 +102,12 @@ export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
 
   const hasTabs = state.tabs.length > 0
   const showAgentBanner = Boolean(activeTab?.controlled_by_agent || state.agent_paused)
+  const downloads = state.downloads ?? []
+  const hasActiveDownloads = downloads.some((d) => d.status === 'downloading')
 
   const handleSubmitUrl = (e: FormEvent) => {
     e.preventDefault()
-    const target = draftUrl.trim()
+    const target = resolveOmniboxInput(draftUrl)
     if (!target) return
     editingUrlRef.current = false
     inputRef.current?.blur()
@@ -106,102 +123,21 @@ export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
     }
   }
 
+  const handleCaptureScreenshot = async () => {
+    if (!activeTab || capturing) return
+    setCapturing(true)
+    try {
+      const dataBase64 = await browser.captureScreenshot(activeTab.id)
+      if (!dataBase64) return
+      app.attachImageToComposer(screenshotFilename(activeTab.url), dataBase64)
+      toast.success(t('browser.screenshotAttached'))
+    } finally {
+      setCapturing(false)
+    }
+  }
+
   return (
     <section aria-label={t('common.browser')} className="flex h-full min-h-0 flex-col bg-background">
-      {/* Tab bar */}
-      <div className="flex shrink-0 items-center gap-1.5 px-2 py-1.5">
-        {onHome && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('sidePanel.backHome')}
-                className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-                onClick={onHome}
-              >
-                <ArrowLeftIcon aria-hidden="true" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              {t('sidePanel.backHome')}
-            </TooltipContent>
-          </Tooltip>
-        )}
-        <ScrollArea className="min-w-0 flex-1" orientation="horizontal">
-          <div className="flex items-center gap-1" role="tablist" aria-label={t('browser.tabs')}>
-            {state.tabs.map((tab) => {
-              const selected = tab.id === activeTab?.id
-              const label = tabDisplayTitle(tab)
-              return (
-                <div
-                  key={tab.id}
-                  className={cn(
-                    'group flex max-w-48 min-w-20 shrink items-center rounded-full border border-transparent text-ui transition-colors',
-                    selected
-                      ? 'border-border/60 bg-element-selected text-foreground shadow-2xs'
-                      : 'text-muted-foreground hover:bg-element-hover',
-                  )}
-                >
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    role="tab"
-                    aria-selected={selected}
-                    title={tab.url || label}
-                    className="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-full pr-1.5 pl-2.5 text-xs font-normal hover:bg-transparent focus-visible:-outline-offset-2"
-                    onClick={() => void browser.activateTab(tab.id)}
-                  >
-                    {tab.loading ? (
-                      <Spinner className="size-3.5" aria-label={t('browser.loading')} />
-                    ) : (
-                      <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-                    {tab.controlled_by_agent && (
-                      <BotIcon className="size-3 shrink-0 text-primary" aria-hidden="true" />
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('browser.closeTab', { title: label })}
-                    title={t('common.close')}
-                    className="mr-1 size-5 shrink-0 rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:-outline-offset-2"
-                    onClick={() => void browser.closeTab(tab.id)}
-                  >
-                    <XIcon className="size-3" aria-hidden="true" />
-                  </Button>
-                </div>
-              )
-            })}
-          </div>
-        </ScrollArea>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t('browser.newTab')}
-              className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-              onClick={() => void browser.createTab(DEFAULT_BROWSER_URL)}
-            >
-              <PlusIcon aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            {t('browser.newTab')}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-
-      <Separator />
-
       {/* Navigation bar */}
       {hasTabs && (
         <>
@@ -265,8 +201,9 @@ export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
                 type="text"
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
-                onFocus={() => {
+                onFocus={(e) => {
                   editingUrlRef.current = true
+                  e.currentTarget.select()
                 }}
                 onBlur={() => {
                   editingUrlRef.current = false
@@ -277,6 +214,116 @@ export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
                 className="h-7 rounded-full bg-muted/50 px-3 text-xs"
               />
             </form>
+
+            {/* Capture current tab screenshot and attach to Bricks composer */}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('browser.captureScreenshot')}
+                  disabled={!activeTab || capturing}
+                  onClick={() => void handleCaptureScreenshot()}
+                >
+                  {capturing ? (
+                    <Spinner className="size-3.5" aria-hidden="true" />
+                  ) : (
+                    <CameraIcon aria-hidden="true" />
+                  )}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" sideOffset={6}>
+                {t('browser.captureScreenshot')}
+              </TooltipContent>
+            </Tooltip>
+
+            {/* Downloads menu */}
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('browser.downloads')}
+                      className="relative"
+                    >
+                      {hasActiveDownloads ? (
+                        <Spinner className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <DownloadIcon aria-hidden="true" />
+                      )}
+                      {downloads.length > 0 && !hasActiveDownloads && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1 right-1 size-1.5 rounded-full bg-primary"
+                        />
+                      )}
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={6}>
+                  {t('browser.downloads')}
+                </TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end" className="w-64">
+                <DropdownMenuLabel className="flex items-center justify-between text-xs">
+                  <span>{t('browser.downloads')}</span>
+                  {downloads.some((d) => d.status !== 'downloading') && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('browser.clearDownloads')}
+                      title={t('browser.clearDownloads')}
+                      className="size-5 text-muted-foreground hover:text-foreground"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        void browser.clearDownloads()
+                      }}
+                    >
+                      <Trash2Icon className="size-3" aria-hidden="true" />
+                    </Button>
+                  )}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {downloads.length === 0 ? (
+                  <p className="px-2 py-3 text-center text-xs text-muted-foreground">
+                    {t('browser.noDownloads')}
+                  </p>
+                ) : (
+                  downloads.slice(0, 12).map((dl) => (
+                    <DropdownMenuItem
+                      key={dl.id}
+                      disabled={dl.status !== 'completed' || !dl.path}
+                      onSelect={() => {
+                        if (dl.status === 'completed' && dl.path) void browser.revealDownload(dl.path)
+                      }}
+                      className="flex items-center gap-2 text-xs"
+                    >
+                      {dl.status === 'downloading' ? (
+                        <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+                      ) : dl.status === 'completed' ? (
+                        <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+                      ) : (
+                        <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate" title={dl.path ?? dl.filename}>
+                        {dl.filename}
+                      </span>
+                      {dl.path && dl.status === 'completed' && (
+                        <FolderOpenIcon
+                          className="size-3 shrink-0 text-muted-foreground"
+                          aria-label={t('browser.revealInFolder')}
+                        />
+                      )}
+                    </DropdownMenuItem>
+                  ))
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
 
             <Tooltip>
               <TooltipTrigger asChild>
@@ -300,21 +347,14 @@ export function BrowserPanel({ onHome }: BrowserPanelProps = {}) {
         </>
       )}
 
-      {/* Agent-control banner */}
+      {/* Agent-control banner (without raw agent ID) */}
       {showAgentBanner && (
         <>
           <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-2.5 py-1.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <Badge variant={state.agent_paused ? 'secondary' : 'default'}>
-                <BotIcon aria-hidden="true" />
-                <span>{state.agent_paused ? t('browser.agentPaused') : t('browser.controlledByAgent')}</span>
-              </Badge>
-              {activeTab?.controlled_by_agent && (
-                <span className="min-w-0 truncate text-xs text-muted-foreground">
-                  {activeTab.controlled_by_agent}
-                </span>
-              )}
-            </div>
+            <Badge variant={state.agent_paused ? 'secondary' : 'default'}>
+              <BotIcon aria-hidden="true" />
+              <span>{state.agent_paused ? t('browser.agentPaused') : t('browser.controlledByAgent')}</span>
+            </Badge>
             {state.agent_paused ? (
               <Button
                 type="button"

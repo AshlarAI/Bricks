@@ -10,6 +10,7 @@
 		height: 100%;
 		overflow: clip;
 		overscroll-behavior: none;
+		touch-action: pan-x pan-y;
 	}
 	/* Override react-resizable-panels' inline overflow: hidden so drag-selection cannot scroll clipped panes. */
 	[data-slot='resizable-panel'] {

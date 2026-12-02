@@ -5,6 +5,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { AppInfo } from './bindings/AppInfo'
 import type { BrowserBounds } from './bindings/BrowserBounds'
+import type { BrowserDownload } from './bindings/BrowserDownload'
 import type { BrowserState } from './bindings/BrowserState'
 import type { ChangeJournalInfo } from './bindings/ChangeJournalInfo'
 import type { ChangeRecord } from './bindings/ChangeRecord'
@@ -502,6 +503,11 @@ export const browserReload = (tabId?: string | null) =>
   call<BrowserState>('browser_reload', { tabId: tabId ?? null })
 export const browserOpenExternal = (tabId?: string | null) =>
   call<void>('browser_open_external', { tabId: tabId ?? null })
+export const browserCaptureScreenshot = (tabId?: string | null) =>
+  call<string>('browser_capture_screenshot', { tabId: tabId ?? null })
+export const browserClearDownloads = () => call<BrowserState>('browser_clear_downloads')
+export const browserRevealDownload = (path: string) => call<void>('browser_reveal_download', { path })
+export type { BrowserDownload }
 export const browserSetBounds = (bounds: BrowserBounds) =>
   call<void>('browser_set_bounds', {
     x: bounds.x,

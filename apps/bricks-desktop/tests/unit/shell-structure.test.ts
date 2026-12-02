@@ -72,17 +72,20 @@ describe('TopBar: the icons show the state of each panel', () => {
 		expect(collapsed).not.toContain('git-compare');
 		expect(collapsed).not.toContain('book-open');
 		expect(collapsed).not.toContain('globe');
+		expect(collapsed).not.toContain('maximize');
 		expect(collapsed).not.toContain('maximize-2');
 
 		const expandable = icons(
 			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: false }),
 		);
-		expect(expandable).toContain('maximize-2');
+		expect(expandable).toContain('maximize');
+		expect(expandable).not.toContain('maximize-2');
 
 		const expanded = icons(
 			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: true }),
 		);
-		expect(expanded).toContain('minimize-2');
+		expect(expanded).toContain('minimize');
+		expect(expanded).not.toContain('minimize-2');
 	});
 
 	it('the toggles carry their names for assistive technology, and no text is written', () => {

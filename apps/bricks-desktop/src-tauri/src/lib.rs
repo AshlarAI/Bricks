@@ -20,7 +20,10 @@ tauri_runtime_cef::cef_win_dll_entry_point!(run);
 pub fn run() {
     tauri::Builder::default()
         .runtime(
-            tauri_runtime_cef::Cef::default().disable_reload_shortcuts(!cfg!(debug_assertions)),
+            tauri_runtime_cef::Cef::default()
+                .disable_reload_shortcuts(!cfg!(debug_assertions))
+                // Avoid repeated macOS Keychain password prompts on ad-hoc signed builds.
+                .secret_storage(tauri_runtime_cef::SecretStorage::Mock),
         )
         .plugin(tauri::single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -55,6 +58,7 @@ pub fn run() {
                     tauri::window::Color(255, 255, 255, 255)
                 };
                 let _ = window.set_background_color(Some(bg));
+                let _ = window.set_zoom(1.0);
                 #[cfg(debug_assertions)]
                 if let Some(res) = tauri_runtime_cef::start_mcp_bridge_from_env(window.as_ref()) {
                     match res {
@@ -208,6 +212,9 @@ pub fn run() {
             commands::browser::browser_forward,
             commands::browser::browser_reload,
             commands::browser::browser_open_external,
+            commands::browser::browser_capture_screenshot,
+            commands::browser::browser_clear_downloads,
+            commands::browser::browser_reveal_download,
             commands::browser::browser_set_bounds,
             commands::browser::browser_set_visible,
             commands::browser::browser_agent_pause,

@@ -381,14 +381,33 @@ export function AppShell({
     }
   }, [rightIsOverlay, rightOpen, setRightOpen, scheduleEmit])
 
+  const rightPaneWidth = expandedRight
+    ? Math.max(0, bodyWidth - (sides.left ?? 0))
+    : rightInline
+      ? (sides.right ?? rightWidth)
+      : 0
+
   const controls: ShellControls = useMemo(
     () => ({
       leftPressed: leftIsOverlay ? leftOverlay : leftOpen,
       rightPressed: rightIsOverlay ? rightOverlay : rightOpen,
+      rightPaneWidth: rightPaneWidth > 0 ? Math.round(rightPaneWidth) : 0,
       onToggleLeft: left ? toggleLeft : undefined,
       onToggleRight: right ? toggleRight : undefined,
     }),
-    [leftIsOverlay, leftOverlay, leftOpen, rightIsOverlay, rightOverlay, rightOpen, left, right, toggleLeft, toggleRight],
+    [
+      leftIsOverlay,
+      leftOverlay,
+      leftOpen,
+      rightIsOverlay,
+      rightOverlay,
+      rightOpen,
+      rightPaneWidth,
+      left,
+      right,
+      toggleLeft,
+      toggleRight,
+    ],
   )
 
   return (

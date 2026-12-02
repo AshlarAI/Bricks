@@ -10,7 +10,7 @@ import { Button } from '$lib/components/ui/button'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
 import EmptyState from '$lib/layout/EmptyState'
-import { useApp } from '$lib/state/app'
+import { app, useApp } from '$lib/state/app'
 import { useTheme } from '$lib/theme/theme'
 import { terminals, useTerminals } from './terminals'
 
@@ -72,7 +72,12 @@ export function TerminalPanel({ onHide, onHome }: TerminalPanelProps) {
   }
 
   function close(id: string) {
-    if (projectId) terminals.close(projectId, id)
+    if (!projectId) return
+    const remaining = list.filter((s) => s.id !== id)
+    terminals.close(projectId, id)
+    if (remaining.length === 0) {
+      app.closeSideView('terminal')
+    }
   }
 
   function create() {

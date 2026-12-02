@@ -6,8 +6,8 @@ pub mod snapshot;
 pub mod tools;
 
 use crate::contract::{
-    BrowserBounds, BrowserPreferences, BrowserState, BrowserTabInfo, DesktopEvent, IpcErrorCode,
-    IpcResult,
+    BrowserBounds, BrowserDownload, BrowserPreferences, BrowserState, BrowserTabInfo, DesktopEvent,
+    IpcErrorCode, IpcResult,
 };
 use crate::engine::hub::Hub;
 use crate::services::{error, invalid, not_found};
@@ -148,6 +148,37 @@ fn to_tauri_rect(bounds: BrowserBounds) -> Rect {
     }
 }
 
+fn unique_download_path(dir: &std::path::Path, filename: &str, active_paths: &[String]) -> PathBuf {
+    let is_taken = |p: &std::path::Path| -> bool {
+        if p.exists() {
+            return true;
+        }
+        let s = p.to_string_lossy();
+        active_paths.iter().any(|active| active == s.as_ref())
+    };
+    let candidate = dir.join(filename);
+    if !is_taken(&candidate) {
+        return candidate;
+    }
+    let path = std::path::Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    let ext = path.extension().and_then(|e| e.to_str());
+    for i in 1..1000 {
+        let next_name = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({i}).{ext}"),
+            _ => format!("{stem} ({i})"),
+        };
+        let next = dir.join(next_name);
+        if !is_taken(&next) {
+            return next;
+        }
+    }
+    candidate
+}
+
 struct BrowserTab {
     info: BrowserTabInfo,
     webview: tauri::Webview,
@@ -163,6 +194,9 @@ struct BrowserInner {
     agent_paused: bool,
     panel_requested: bool,
     next_tab_seq: u64,
+    downloads: Vec<BrowserDownload>,
+    next_download_seq: u64,
+    state_seq: u64,
 }
 
 impl BrowserInner {
@@ -175,16 +209,34 @@ impl BrowserInner {
             agent_paused: false,
             panel_requested: false,
             next_tab_seq: 1,
+            downloads: Vec::new(),
+            next_download_seq: 1,
+            state_seq: 0,
         }
     }
 
-    fn snapshot(&self) -> BrowserState {
+    fn snapshot(&mut self) -> BrowserState {
+        self.state_seq += 1;
         BrowserState {
             tabs: self.tabs.iter().map(|t| t.info.clone()).collect(),
             active_tab_id: self.active_tab_id.clone(),
             visible: self.visible,
             agent_paused: self.agent_paused,
             panel_requested: self.panel_requested,
+            downloads: self.downloads.clone(),
+            state_seq: self.state_seq,
+        }
+    }
+
+    fn current_snapshot(&self) -> BrowserState {
+        BrowserState {
+            tabs: self.tabs.iter().map(|t| t.info.clone()).collect(),
+            active_tab_id: self.active_tab_id.clone(),
+            visible: self.visible,
+            agent_paused: self.agent_paused,
+            panel_requested: self.panel_requested,
+            downloads: self.downloads.clone(),
+            state_seq: self.state_seq,
         }
     }
 
@@ -257,7 +309,7 @@ impl BrowserService {
     }
 
     pub fn state(&self) -> BrowserState {
-        self.inner.lock().snapshot()
+        self.inner.lock().current_snapshot()
     }
 
     fn publish_state(&self, state: BrowserState) {
@@ -320,6 +372,7 @@ impl BrowserService {
         let tab_id_load = tab_id.clone();
 
         let weak_new_win = Arc::downgrade(self);
+        let weak_download = Arc::downgrade(self);
 
         let builder =
             tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(parsed_url.clone()))
@@ -354,6 +407,12 @@ impl BrowserService {
                         });
                     }
                     NewWindowResponse::Deny
+                })
+                .on_download(move |_wv, event| {
+                    let Some(svc) = weak_download.upgrade() else {
+                        return false;
+                    };
+                    svc.handle_download_event(event)
                 })
                 .on_permission_request(|_wv, kind| decide_permission(kind));
 
@@ -615,6 +674,171 @@ impl BrowserService {
             })
     }
 
+    pub async fn capture_screenshot(&self, tab_id: Option<&str>) -> IpcResult<String> {
+        let cdp = {
+            let inner = self.inner.lock();
+            let resolved = inner
+                .resolve_target_id(tab_id)
+                .ok_or_else(|| not_found("no active browser tab"))?;
+            inner
+                .find_tab(&resolved)
+                .ok_or_else(|| not_found(format!("browser tab '{resolved}' not found")))?
+                .cdp
+                .clone()
+        };
+        let res = cdp
+            .call(
+                "Page.captureScreenshot",
+                serde_json::json!({ "format": "png" }),
+                std::time::Duration::from_secs(15),
+            )
+            .await
+            .map_err(|e| error(IpcErrorCode::Internal, e))?;
+        res.get("data")
+            .and_then(serde_json::Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| {
+                error(
+                    IpcErrorCode::Internal,
+                    "Page.captureScreenshot returned no image data",
+                )
+            })
+    }
+
+    pub fn clear_downloads(&self) -> BrowserState {
+        let state = {
+            let mut inner = self.inner.lock();
+            inner.downloads.retain(|d| d.status == "downloading");
+            inner.snapshot()
+        };
+        self.publish_state(state.clone());
+        state
+    }
+
+    pub fn reveal_download(&self, path: &str) -> IpcResult<()> {
+        let app = self.require_app()?;
+        let target = std::path::PathBuf::from(path);
+        if !target.exists() {
+            return Err(not_found(format!("downloaded file not found: {path}")));
+        }
+        app.opener().reveal_item_in_dir(&target).map_err(|e| {
+            error(
+                IpcErrorCode::Internal,
+                format!("failed to reveal downloaded file: {e}"),
+            )
+        })
+    }
+
+    fn resolve_download_dir(&self) -> Option<PathBuf> {
+        let configured = self.download_location();
+        if !configured.trim().is_empty() {
+            return Some(PathBuf::from(configured.trim()));
+        }
+        self.app
+            .get()
+            .and_then(|app| app.path().download_dir().ok())
+    }
+
+    fn handle_download_event(&self, event: tauri::webview::DownloadEvent<'_>) -> bool {
+        match event {
+            tauri::webview::DownloadEvent::Requested { url, destination } => {
+                let suggested_name = destination
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("download")
+                    .to_string();
+                let started_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let download_dir = self.resolve_download_dir();
+                let state = {
+                    let mut inner = self.inner.lock();
+                    let active_paths: Vec<String> = inner
+                        .downloads
+                        .iter()
+                        .filter(|d| d.status == "downloading")
+                        .filter_map(|d| d.path.clone())
+                        .collect();
+                    let target_path = if let Some(dir) = download_dir {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let unique = unique_download_path(&dir, &suggested_name, &active_paths);
+                        *destination = unique.clone();
+                        Some(unique.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    };
+                    let filename = target_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&suggested_name)
+                        .to_string();
+                    let seq = inner.next_download_seq;
+                    inner.next_download_seq += 1;
+                    inner.downloads.insert(
+                        0,
+                        BrowserDownload {
+                            id: format!("dl_{seq}"),
+                            filename,
+                            url: url.to_string(),
+                            path: target_path,
+                            status: "downloading".to_string(),
+                            started_at,
+                        },
+                    );
+                    inner.downloads.truncate(50);
+                    inner.snapshot()
+                };
+                self.publish_state(state);
+                true
+            }
+            tauri::webview::DownloadEvent::Finished { url, path, success } => {
+                let url_str = url.to_string();
+                let final_path = path.map(|p| p.to_string_lossy().into_owned());
+                let state = {
+                    let mut inner = self.inner.lock();
+                    let idx = final_path
+                        .as_deref()
+                        .and_then(|fp| {
+                            inner.downloads.iter().position(|d| {
+                                d.status == "downloading" && d.path.as_deref() == Some(fp)
+                            })
+                        })
+                        .or_else(|| {
+                            inner
+                                .downloads
+                                .iter()
+                                .rposition(|d| d.url == url_str && d.status == "downloading")
+                        });
+                    if let Some(entry) = idx.and_then(|i| inner.downloads.get_mut(i)) {
+                        entry.status = if success {
+                            "completed".to_string()
+                        } else {
+                            "failed".to_string()
+                        };
+                        if let Some(p) = final_path {
+                            if let Some(name) = std::path::Path::new(&p)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                            {
+                                entry.filename = name.to_string();
+                            }
+                            entry.path = Some(p);
+                        } else if !success {
+                            entry.path = None;
+                        }
+                    }
+                    inner.snapshot()
+                };
+                self.publish_state(state);
+                true
+            }
+            _ => true,
+        }
+    }
+
     pub fn set_bounds(&self, bounds: BrowserBounds) -> IpcResult<()> {
         validate_bounds(bounds)?;
         let active_wv = {
@@ -717,7 +941,7 @@ impl BrowserService {
         let tab = inner
             .find_tab(&id)
             .ok_or_else(|| not_found(format!("browser tab '{id}' not found")))?;
-        Ok((tab.webview.clone(), inner.snapshot()))
+        Ok((tab.webview.clone(), inner.current_snapshot()))
     }
 
     fn on_title_changed(&self, tab_id: &str, title: String) {

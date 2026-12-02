@@ -14,6 +14,7 @@ import StartSplash from '$lib/layout/StartSplash'
 import { LAYOUT_DEFAULTS, LAYOUT_LIMITS } from '$lib/layout/constants'
 import type { ShellLayout } from '$lib/layout/types'
 import { blockReload } from '$lib/layout/reload'
+import { installZoomBlocker } from '$lib/layout/zoom'
 import { initTheme, setTheme, theme, useTheme } from '$lib/theme/theme'
 import { appIconShow, errorMessage, keepAwakeSet } from '$lib/ipc/client'
 import { keepAwakeWanted } from '$lib/state/keepAwake'
@@ -35,6 +36,7 @@ import ChangesPanel from '$lib/features/changes/ChangesPanel'
 import ReaderPanel from '$lib/features/reader/ReaderPanel'
 import BrowserPanel from '$lib/features/browser/BrowserPanel'
 import SidePanelHome from '$lib/features/sidepanel/SidePanelHome'
+import SidePanelTabBar from '$lib/features/sidepanel/SidePanelTabBar'
 import SideQuestionPanel from '$lib/features/sidepanel/SideQuestionPanel'
 import SubagentSidePanel from '$lib/features/sidepanel/SubagentSidePanel'
 import SearchDialog from '$lib/features/navigation/SearchDialog'
@@ -111,6 +113,9 @@ export function App() {
     window.addEventListener('keydown', blockReload)
     return () => window.removeEventListener('keydown', blockReload)
   }, [])
+
+  // Disable webview zooming (pinch-to-zoom, Ctrl/Cmd+wheel, and zoom shortcuts).
+  useEffect(() => installZoomBlocker(), [])
 
   // Startup lifecycle.
   const revealedRef = useRef(false)
@@ -328,6 +333,12 @@ export function App() {
                 search={<SearchDialog />}
                 title={<ConversationTitle conversation={current} />}
                 trailing={<PlusMenu />}
+                rightTabs={
+                  controls.rightPressed && rightView !== 'context' ? (
+                    <SidePanelTabBar onNewTab={goSideHome} />
+                  ) : undefined
+                }
+                rightPaneWidth={controls.rightPressed && rightView !== 'context' ? controls.rightPaneWidth : 0}
               />
             )}
             left={<NavigationPanel />}

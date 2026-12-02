@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderHtml } from './react-test-utils'
 import { hasOccludingOverlay } from '../../src/lib/features/browser/overlayWatcher'
+import { resolveOmniboxInput } from '../../src/lib/features/browser/omnibox'
 import { BrowserStore } from '../../src/lib/state/browser'
 import type { BrowserState } from '../../src/lib/ipc/bindings/BrowserState'
 import TopBar from '../../src/lib/layout/TopBar'
@@ -133,6 +134,8 @@ describe('BrowserStore', () => {
     visible: true,
     agent_paused: false,
     panel_requested: false,
+    downloads: [],
+    state_seq: 1,
     ...overrides,
   })
 
@@ -163,8 +166,16 @@ describe('BrowserStore', () => {
     store.applyState(sampleState({ panel_requested: false }))
     expect(store.openRequests).toBe(1)
 
-    store.applyState(sampleState({ panel_requested: true }))
+    store.applyState(sampleState({ panel_requested: true, state_seq: 4 }))
     expect(store.openRequests).toBe(2)
+  })
+
+  it('ignores stale out-of-order snapshots with a lower state_seq', () => {
+    const store = new BrowserStore()
+    store.applyState(sampleState({ active_tab_id: 'tab-2', state_seq: 5 }))
+    store.applyState(sampleState({ active_tab_id: 'tab-1', state_seq: 4 }))
+    expect(store.state.active_tab_id).toBe('tab-2')
+    expect(store.state.state_seq).toBe(5)
   })
 })
 
@@ -182,10 +193,45 @@ describe('TopBar redesigned right controls', () => {
 
     const iconList = icons(html)
     expect(iconList).toContain('file-text')
-    expect(iconList).toContain('maximize-2')
+    expect(iconList).toContain('maximize')
+    expect(iconList).not.toContain('maximize-2')
     expect(iconList).toContain('panel-right-close')
     expect(iconList).not.toContain('globe')
     expect(html).toContain('aria-pressed="true"')
     expect(visible(html)).toBe('')
+  })
+})
+
+describe('resolveOmniboxInput', () => {
+  it('navigates directly for explicit URLs, domains, and loopback hosts', () => {
+    expect(resolveOmniboxInput('https://github.com/AshlarAI/Bricks')).toBe(
+      'https://github.com/AshlarAI/Bricks',
+    )
+    expect(resolveOmniboxInput('example.com')).toBe('https://example.com')
+    expect(resolveOmniboxInput('docs.rs/tokio?q=select')).toBe('https://docs.rs/tokio?q=select')
+    expect(resolveOmniboxInput('localhost:3000')).toBe('http://localhost:3000')
+    expect(resolveOmniboxInput('127.0.0.1:8080/health')).toBe('http://127.0.0.1:8080/health')
+    expect(resolveOmniboxInput('[::1]:5173')).toBe('http://[::1]:5173')
+    expect(resolveOmniboxInput('about:blank')).toBe('about:blank')
+  })
+
+  it('turns plain words, phrases, and search operators into Google searches', () => {
+    expect(resolveOmniboxInput('weather')).toBe('https://www.google.com/search?q=weather')
+    expect(resolveOmniboxInput('rust tokio select')).toBe(
+      'https://www.google.com/search?q=rust%20tokio%20select',
+    )
+    expect(resolveOmniboxInput('site:github.com bricks')).toBe(
+      'https://www.google.com/search?q=site%3Agithub.com%20bricks',
+    )
+    expect(resolveOmniboxInput('site:github.com')).toBe(
+      'https://www.google.com/search?q=site%3Agithub.com',
+    )
+    expect(resolveOmniboxInput('   ')).toBe('')
+  })
+
+  it('passes known dangerous schemes through so backend validation rejects them', () => {
+    expect(resolveOmniboxInput('javascript:alert(1)')).toBe('javascript:alert(1)')
+    expect(resolveOmniboxInput('file:///etc/passwd')).toBe('file:///etc/passwd')
+    expect(resolveOmniboxInput('data:text/html,hi')).toBe('data:text/html,hi')
   })
 })

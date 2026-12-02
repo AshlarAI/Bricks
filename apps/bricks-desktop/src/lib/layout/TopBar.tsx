@@ -2,8 +2,8 @@ import type { ReactNode } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
   FileTextIcon,
-  Maximize2Icon,
-  Minimize2Icon,
+  MaximizeIcon,
+  MinimizeIcon,
   MoveLeftIcon,
   MoveRightIcon,
   PanelLeftCloseIcon,
@@ -32,6 +32,10 @@ export interface TopBarProps {
   actions?: ReactNode
   /** Overflow menu rendered at the left of the right-side control group (PlusMenu). */
   trailing?: ReactNode
+  /** Global side-panel tab strip rendered in the top bar when the right pane is open. */
+  rightTabs?: ReactNode
+  /** Live inline pixel width of the right pane so `trailing` and `Context` align over the chat column. */
+  rightPaneWidth?: number
   /** Visibility of the left panel. Its toggle sits at the top left, shown only when onToggleLeft is set. */
   leftPressed?: boolean
   onToggleLeft?: () => void
@@ -90,6 +94,8 @@ export function TopBar({
   canGoForward = false,
   actions,
   trailing,
+  rightTabs,
+  rightPaneWidth = 0,
   leftPressed = false,
   onToggleLeft,
   contextPressed = false,
@@ -136,7 +142,7 @@ export function TopBar({
         {title}
       </div>
 
-      {/* Right controls: PlusMenu, Context toggle, optional fullscreen expand toggle, and side panel toggle. */}
+      {/* Right controls: PlusMenu, Context toggle, global side-panel tabs, Maximize/Minimize, and side panel toggle. */}
       <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">
         {actions}
         {trailing}
@@ -150,26 +156,43 @@ export function TopBar({
             onclick={onToggleContext}
           />
         )}
-        {onToggleSideExpand && (
-          <PanelToggle
-            ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
-            tooltipShow={t('layout.expandSidePanel')}
-            tooltipHide={t('layout.restoreSidePanel')}
-            pressed={sideExpanded}
-            icon={sideExpanded ? Minimize2Icon : Maximize2Icon}
-            onclick={onToggleSideExpand}
-          />
-        )}
-        {onToggleRight && (
-          <PanelToggle
-            ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
-            tooltipShow={t('layout.showSidePanel')}
-            tooltipHide={t('layout.hideSidePanel')}
-            pressed={rightPressed}
-            icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
-            onclick={onToggleRight}
-          />
-        )}
+        <div
+          data-tauri-drag-region
+          className={cn(
+            'flex shrink-0 items-center gap-1',
+            rightTabs && rightPaneWidth > 0 && 'justify-between pl-2',
+            rightTabs && rightPaneWidth === 0 && 'max-w-[45vw] min-w-0 pl-2',
+          )}
+          style={
+            rightTabs && rightPaneWidth > 0
+              ? { width: `${Math.max(120, rightPaneWidth)}px` }
+              : undefined
+          }
+        >
+          {rightTabs}
+          <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
+            {onToggleSideExpand && (
+              <PanelToggle
+                ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
+                tooltipShow={t('layout.expandSidePanel')}
+                tooltipHide={t('layout.restoreSidePanel')}
+                pressed={sideExpanded}
+                icon={sideExpanded ? MinimizeIcon : MaximizeIcon}
+                onclick={onToggleSideExpand}
+              />
+            )}
+            {onToggleRight && (
+              <PanelToggle
+                ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
+                tooltipShow={t('layout.showSidePanel')}
+                tooltipHide={t('layout.hideSidePanel')}
+                pressed={rightPressed}
+                icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
+                onclick={onToggleRight}
+              />
+            )}
+          </div>
+        </div>
       </div>
     </header>
   )

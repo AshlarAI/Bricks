@@ -11,6 +11,8 @@ export const EMPTY_BROWSER_STATE: BrowserState = {
   visible: false,
   agent_paused: false,
   panel_requested: false,
+  downloads: [],
+  state_seq: 0,
 }
 
 export class BrowserStore extends ObservableStore {
@@ -33,6 +35,11 @@ export class BrowserStore extends ObservableStore {
   }
 
   applyState(next: BrowserState): void {
+    const nextSeq = next.state_seq ?? 0
+    const curSeq = this.state.state_seq ?? 0
+    if (nextSeq > 0 && curSeq > 0 && nextSeq < curSeq) {
+      return
+    }
     this.state = next
     this.error = null
     if (next.panel_requested) {
@@ -140,6 +147,34 @@ export class BrowserStore extends ObservableStore {
   async openExternal(tabId?: string | null): Promise<void> {
     try {
       await ipc.browserOpenExternal(tabId)
+    } catch (e) {
+      this.fail(e)
+    }
+  }
+
+  async captureScreenshot(tabId?: string | null): Promise<string | null> {
+    try {
+      return await ipc.browserCaptureScreenshot(tabId)
+    } catch (e) {
+      this.fail(e)
+      return null
+    }
+  }
+
+  async clearDownloads(): Promise<BrowserState | null> {
+    try {
+      const next = await ipc.browserClearDownloads()
+      this.applyState(next)
+      return next
+    } catch (e) {
+      this.fail(e)
+      return null
+    }
+  }
+
+  async revealDownload(path: string): Promise<void> {
+    try {
+      await ipc.browserRevealDownload(path)
     } catch (e) {
       this.fail(e)
     }

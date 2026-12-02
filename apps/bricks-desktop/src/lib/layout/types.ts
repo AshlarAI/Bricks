@@ -30,6 +30,8 @@ export interface ShellLayout {
 export interface ShellControls {
 	leftPressed: boolean;
 	rightPressed: boolean;
+	/** Live inline pixel width of the right pane (0 when closed or overlay), used to align top-bar tabs. */
+	rightPaneWidth?: number;
 	onToggleLeft?: () => void;
 	onToggleRight?: () => void;
 }
