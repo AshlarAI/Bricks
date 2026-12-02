@@ -86,6 +86,8 @@ describe('TopBar: the icons show the state of each panel', () => {
 		);
 		expect(expanded).toContain('minimize');
 		expect(expanded).not.toContain('minimize-2');
+		expect(expanded).not.toContain('file-text');
+		expect(expanded).toContain('panel-right-close');
 	});
 
 	it('the toggles carry their names for assistive technology, and no text is written', () => {

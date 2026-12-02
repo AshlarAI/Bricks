@@ -109,6 +109,96 @@ export function TopBar({
 }: TopBarProps) {
   useLanguage()
 
+  if (!sideExpanded) {
+    return (
+      <header
+        data-tauri-drag-region
+        className={cn('flex shrink-0 items-center gap-2 bg-sidebar pr-2 pl-3', className)}
+        style={{
+          height: `${TOP_BAR.height}px`,
+          paddingLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,
+        }}
+      >
+        <div data-tauri-drag-region className="flex shrink-0 items-center gap-0.5">
+          {onToggleLeft && (
+            <PanelToggle
+              ariaLabel={t('layout.leftPanel')}
+              tooltipShow={t('layout.showTheLeftPanel')}
+              tooltipHide={t('layout.hideTheLeftPanel')}
+              pressed={leftPressed}
+              icon={leftPressed ? PanelLeftCloseIcon : PanelLeftOpenIcon}
+              onclick={onToggleLeft}
+            />
+          )}
+          {onBack && (
+            <TooltipProvider delayDuration={400}>
+              <HistoryArrow label={t('common.previous')} icon={MoveLeftIcon} enabled={canGoBack} onClick={onBack} />
+              <HistoryArrow label={t('common.next')} icon={MoveRightIcon} enabled={canGoForward} onClick={onForward} />
+              {search}
+            </TooltipProvider>
+          )}
+        </div>
+
+        <div data-tauri-drag-region className="ml-3 flex min-w-0 flex-1 items-center">
+          {title}
+        </div>
+
+        {/* Right controls: PlusMenu, Context toggle, global side-panel tabs, Maximize/Minimize, and side panel toggle. */}
+        <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">
+          {actions}
+          {trailing}
+          {onToggleContext && (
+            <PanelToggle
+              ariaLabel={contextPressed ? t('layout.hideContext') : t('layout.showContext')}
+              tooltipShow={t('layout.showContext')}
+              tooltipHide={t('layout.hideContext')}
+              pressed={contextPressed}
+              icon={FileTextIcon}
+              onclick={onToggleContext}
+            />
+          )}
+          <div
+            data-tauri-drag-region
+            className={cn(
+              'flex shrink-0 items-center gap-1',
+              rightTabs && rightPaneWidth > 0 && 'justify-between pl-2',
+              rightTabs && rightPaneWidth === 0 && 'max-w-[45vw] min-w-0 pl-2',
+            )}
+            style={
+              rightTabs && rightPaneWidth > 0
+                ? { width: `min(${Math.max(120, rightPaneWidth)}px, calc(100vw - 320px))` }
+                : undefined
+            }
+          >
+            {rightTabs}
+            <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
+              {onToggleSideExpand && (
+                <PanelToggle
+                  ariaLabel={t('layout.expandSidePanel')}
+                  tooltipShow={t('layout.expandSidePanel')}
+                  tooltipHide={t('layout.restoreSidePanel')}
+                  pressed={false}
+                  icon={MaximizeIcon}
+                  onclick={onToggleSideExpand}
+                />
+              )}
+              {onToggleRight && (
+                <PanelToggle
+                  ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
+                  tooltipShow={t('layout.showSidePanel')}
+                  tooltipHide={t('layout.hideSidePanel')}
+                  pressed={rightPressed}
+                  icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
+                  onclick={onToggleRight}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+    )
+  }
+
   return (
     <header
       data-tauri-drag-region
@@ -129,69 +219,31 @@ export function TopBar({
             onclick={onToggleLeft}
           />
         )}
-        {onBack && (
-          <TooltipProvider delayDuration={400}>
-            <HistoryArrow label={t('common.previous')} icon={MoveLeftIcon} enabled={canGoBack} onClick={onBack} />
-            <HistoryArrow label={t('common.next')} icon={MoveRightIcon} enabled={canGoForward} onClick={onForward} />
-            {search}
-          </TooltipProvider>
-        )}
       </div>
 
-      <div data-tauri-drag-region className="ml-3 flex min-w-0 flex-1 items-center">
-        {title}
-      </div>
-
-      {/* Right controls: PlusMenu, Context toggle, global side-panel tabs, Maximize/Minimize, and side panel toggle. */}
-      <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">
-        {actions}
-        {trailing}
-        {onToggleContext && (
-          <PanelToggle
-            ariaLabel={contextPressed ? t('layout.hideContext') : t('layout.showContext')}
-            tooltipShow={t('layout.showContext')}
-            tooltipHide={t('layout.hideContext')}
-            pressed={contextPressed}
-            icon={FileTextIcon}
-            onclick={onToggleContext}
-          />
-        )}
-        <div
-          data-tauri-drag-region
-          className={cn(
-            'flex shrink-0 items-center gap-1',
-            rightTabs && rightPaneWidth > 0 && 'justify-between pl-2',
-            rightTabs && rightPaneWidth === 0 && 'max-w-[45vw] min-w-0 pl-2',
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-between gap-2">
+        {rightTabs}
+        <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="ml-auto flex shrink-0 items-center gap-1">
+          {onToggleSideExpand && (
+            <PanelToggle
+              ariaLabel={t('layout.restoreSidePanel')}
+              tooltipShow={t('layout.expandSidePanel')}
+              tooltipHide={t('layout.restoreSidePanel')}
+              pressed={true}
+              icon={MinimizeIcon}
+              onclick={onToggleSideExpand}
+            />
           )}
-          style={
-            rightTabs && rightPaneWidth > 0
-              ? { width: `${Math.max(120, rightPaneWidth)}px` }
-              : undefined
-          }
-        >
-          {rightTabs}
-          <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
-            {onToggleSideExpand && (
-              <PanelToggle
-                ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
-                tooltipShow={t('layout.expandSidePanel')}
-                tooltipHide={t('layout.restoreSidePanel')}
-                pressed={sideExpanded}
-                icon={sideExpanded ? MinimizeIcon : MaximizeIcon}
-                onclick={onToggleSideExpand}
-              />
-            )}
-            {onToggleRight && (
-              <PanelToggle
-                ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
-                tooltipShow={t('layout.showSidePanel')}
-                tooltipHide={t('layout.hideSidePanel')}
-                pressed={rightPressed}
-                icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
-                onclick={onToggleRight}
-              />
-            )}
-          </div>
+          {onToggleRight && (
+            <PanelToggle
+              ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
+              tooltipShow={t('layout.showSidePanel')}
+              tooltipHide={t('layout.hideSidePanel')}
+              pressed={rightPressed}
+              icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
+              onclick={onToggleRight}
+            />
+          )}
         </div>
       </div>
     </header>

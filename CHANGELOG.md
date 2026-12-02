@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 250 (2026/12/02)
+
+- Hide the conversation title, overflow menu, and context toggle in `TopBar` when the right side panel is expanded to fullscreen, and flex-fit the tab strip so the Minimize and collapse buttons stay pinned at the far right.
+
 ### Commit 249 (2026/12/02)
 
 - Move side-panel and browser tabs into a global top-bar tab strip with `+` launcher, `Maximize`/`Minimize` icons, and right-pane width alignment; fix multi-tab creation races with monotonic `BrowserState.state_seq` and clean terminal/side-view tab lifecycle.
