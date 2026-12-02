@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 252 (2026/12/02)
+
+- Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.2` for the `2026.12.02` release.
+
 ### Commit 251 (2026/12/02)
 
 - Remove the native Windows titlebar (`decorations: false`) and add custom `WindowControls` in `TopBar`, `SettingsPage`, and startup error views with the matching Tauri window permissions.
