@@ -113,10 +113,20 @@ export function TopBar({
   useLanguage()
 
   if (!sideExpanded) {
+    // Reserve space for Windows WindowControls outside the right-pane tab wrapper so
+    // narrow right panes never crush SidePanelTabBar, while wide panes stay inside 100vw.
+    const hasWindowControls = Boolean(windowControls)
+    const rightGroupWidth =
+      rightTabs && rightPaneWidth > 0
+        ? hasWindowControls
+          ? `min(${Math.max(180, rightPaneWidth - 104)}px, calc(100vw - 440px))`
+          : `min(${Math.max(180, rightPaneWidth)}px, calc(100vw - 380px))`
+        : undefined
+
     return (
       <header
         data-tauri-drag-region
-        className={cn('flex shrink-0 items-center gap-2 bg-sidebar pr-2 pl-3', className)}
+        className={cn('flex shrink-0 items-center gap-2 overflow-hidden bg-sidebar pr-2 pl-3', className)}
         style={{
           height: `${TOP_BAR.height}px`,
           paddingLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,
@@ -163,15 +173,12 @@ export function TopBar({
           <div
             data-tauri-drag-region
             className={cn(
-              'flex shrink-0 items-center gap-1',
-              rightTabs && rightPaneWidth > 0 && 'justify-between pl-2',
-              rightTabs && rightPaneWidth === 0 && 'max-w-[45vw] min-w-0 pl-2',
+              'flex min-w-0 items-center gap-1',
+              rightTabs && rightPaneWidth > 0 && 'shrink justify-between pl-2',
+              rightTabs && rightPaneWidth === 0 && 'max-w-[min(45vw,calc(100vw-380px))] shrink pl-2',
+              !rightTabs && 'shrink-0',
             )}
-            style={
-              rightTabs && rightPaneWidth > 0
-                ? { width: `min(${Math.max(120, rightPaneWidth)}px, calc(100vw - 320px))` }
-                : undefined
-            }
+            style={rightGroupWidth ? { width: rightGroupWidth } : undefined}
           >
             {rightTabs}
             <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
@@ -195,9 +202,9 @@ export function TopBar({
                   onclick={onToggleRight}
                 />
               )}
-              {windowControls}
             </div>
           </div>
+          {windowControls}
         </div>
       </header>
     )
@@ -206,7 +213,7 @@ export function TopBar({
   return (
     <header
       data-tauri-drag-region
-      className={cn('flex shrink-0 items-center gap-2 bg-sidebar pr-2 pl-3', className)}
+      className={cn('flex shrink-0 items-center gap-2 overflow-hidden bg-sidebar pr-2 pl-3', className)}
       style={{
         height: `${TOP_BAR.height}px`,
         paddingLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,

@@ -286,6 +286,7 @@ async function runEngine(command: Command, host: SlashHost, line: string): Promi
     case 'answer_question':
       return refused(t('commands.aQuestionIsAnsweredFromIts'))
     case 'inject':
+    case 'dequeue':
       return refused(t('commands.invalidCommand'))
     default: {
       const unknown: never = command

@@ -118,15 +118,22 @@ export function BrowserViewport({ active, children }: BrowserViewportProps) {
     window.addEventListener('resize', scheduleSync, { passive: true })
     window.addEventListener('scroll', scheduleSync, { capture: true, passive: true })
     window.addEventListener('transitionend', scheduleSync, { passive: true })
+    window.addEventListener('animationend', scheduleSync, { capture: true, passive: true })
+
+    // SheetContent slides in with a 500ms keyframe animation; re-sync after it settles
+    // in case animationend is skipped (for example under reduced motion).
+    const settleTimer = window.setTimeout(sync, 550)
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId)
+      window.clearTimeout(settleTimer)
       resizeObserver.disconnect()
       stopOverlays()
       inertObserver.disconnect()
       window.removeEventListener('resize', scheduleSync)
       window.removeEventListener('scroll', scheduleSync, { capture: true })
       window.removeEventListener('transitionend', scheduleSync)
+      window.removeEventListener('animationend', scheduleSync, { capture: true })
     }
   }, [])
 

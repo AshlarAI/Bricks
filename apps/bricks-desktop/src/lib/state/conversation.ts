@@ -56,6 +56,13 @@ export interface UserItem {
   steered?: boolean
 }
 
+/** A user steering message waiting in the active run's queue for the next turn boundary. */
+export interface QueuedMessage {
+  id: string
+  text: string
+  at: number
+}
+
 export interface AssistantItem {
   kind: 'assistant'
   id: string
@@ -612,6 +619,10 @@ export class Conversation extends ObservableStore {
   /** Active run id (`null` when idle). */
   runningRunId: string | null = null
   busy: string | null = null
+  /** Steering messages queued for the next turn boundary of the active run. */
+  queuedMessages: QueuedMessage[] = []
+  /** Queue IDs already delivered or dequeued in the current run (guards against late message_queued). */
+  private consumedQueueIds = new Set<string>()
 
   /** The session's plan (TodoWrite): the latest revision seen, `null` before any. */
   plan: PlanState | null = null
@@ -688,7 +699,7 @@ export class Conversation extends ObservableStore {
     this.storedRuns = opened.run_records ?? []
     const userItemIds = this.loadHistory(opened.history)
     for (const [index, id] of userItemIds) this.userIndexes.set(id, index)
-    this.attachRecords(this.storedRuns, userItemIds)
+    this.attachRecords(this.storedRuns, userItemIds, opened.recent_events)
     this.replay(opened.recent_events)
     // Envelopes up to the snapshot are already in this view: a later delivery of one is ignored.
     this.lastSeq = Math.max(this.lastSeq, opened.last_seq)
@@ -755,6 +766,12 @@ export class Conversation extends ObservableStore {
     const trimmed = text.trim()
     if (!trimmed) return
     await sessionCommand(this.sessionId, { type: 'inject', text: trimmed })
+  }
+
+  /** Removes a queued steering message before it is delivered to the next turn. */
+  async dequeue(id: string): Promise<void> {
+    if (!id) return
+    await sessionCommand(this.sessionId, { type: 'dequeue', id })
   }
 
   /** Where a user message is in the active history, for a `revise`; `null` when unknown. */
@@ -859,6 +876,10 @@ export class Conversation extends ObservableStore {
     this.context = s.context
     this.contextStale = false
     this.runningRunId = s.activity.state === 'running' ? s.activity.run_id : null
+    if (this.runningRunId === null) {
+      this.queuedMessages = []
+      this.consumedQueueIds.clear()
+    }
     this.busy = s.activity.state === 'busy' ? s.activity.what : null
     this.approvals.clear()
     for (const a of s.pending_approvals) this.approvals.set(a.approval_id, a)
@@ -1094,11 +1115,49 @@ export class Conversation extends ObservableStore {
   /**
    * Places the stored runs on their messages. A record whose `user_index` is
    * proven gives its run to that user message and to the items after it, up to
-   * the next user message; its summary (files, commands, time) is the record's;
-   * its end is a « bilan » item after the response. A record without a proven
-   * index stays unplaced: nothing is matched by text.
+   * the next record's user message (or the end of the timeline for the last
+   * record), keeping mid-run steered user messages attached to the same run;
+   * its summary (files, commands, time) is the record's; its end is a « bilan »
+   * item after the response. A record without a proven index stays unplaced:
+   * nothing is matched by text.
    */
-  private attachRecords(records: RunRecord[], userItemIds: Map<number, string>) {
+  private attachRecords(records: RunRecord[], userItemIds: Map<number, string>, recent: Envelope[] = []) {
+    const stopUserIds = new Set<string>()
+    for (const record of records) {
+      if (record.user_index == null) continue
+      const id = userItemIds.get(record.user_index)
+      if (id) stopUserIds.add(id)
+    }
+    // Never absorb the active (unrecorded) run's prompt into the previous finished run.
+    if (this.runningRunId) {
+      const activeStart = [...recent]
+        .reverse()
+        .find((e) => e.type === 'run_started' && e.run_id === this.runningRunId)
+      if (activeStart && activeStart.type === 'run_started') {
+        const prompt = activeStart.prompt.trim()
+        const activeUser =
+          prompt !== ''
+            ? this.items.findLast(
+                (i): i is UserItem =>
+                  i.kind === 'user' && !stopUserIds.has(i.id) && i.text.trim() === prompt,
+              )
+            : activeStart.attachments.length > 0
+              ? this.items.findLast(
+                  (i): i is UserItem =>
+                    i.kind === 'user' &&
+                    !stopUserIds.has(i.id) &&
+                    i.text.trim() === '' &&
+                    i.attachments.length > 0,
+                )
+              : undefined
+        if (activeUser) stopUserIds.add(activeUser.id)
+      } else {
+        const lastUnrecorded = this.items.findLast(
+          (i): i is UserItem => i.kind === 'user' && !stopUserIds.has(i.id),
+        )
+        if (lastUnrecorded) stopUserIds.add(lastUnrecorded.id)
+      }
+    }
     for (const record of records) {
       if (record.user_index == null || this.runs.has(record.run_id)) continue
       const id = userItemIds.get(record.user_index)
@@ -1109,9 +1168,17 @@ export class Conversation extends ObservableStore {
       this.runs.set(record.run_id, storedRun(record, item.text))
       this.recordedRuns.add(record.run_id)
       let end = at + 1
-      for (; end < this.items.length && this.items[end].kind !== 'user'; end++) {
+      for (; end < this.items.length; end++) {
         const own = this.items[end]
-        if (own.kind !== 'run_end' && !own.runId) own.runId = record.run_id
+        if (
+          own.kind === 'run_end' ||
+          (own.kind === 'user' &&
+            (stopUserIds.has(own.id) || (own.runId !== undefined && own.runId !== record.run_id)))
+        ) {
+          break
+        }
+        if (!own.runId) own.runId = record.run_id
+        if (own.kind === 'user') own.steered = true
       }
       if (record.finished_at != null) {
         this.items.splice(end, 0, { kind: 'run_end', id: localId('r'), runId: record.run_id })
@@ -1126,19 +1193,49 @@ export class Conversation extends ObservableStore {
    * finished run only the run summary data is rebuilt (no text twice).
    */
   private replay(recent: Envelope[]) {
-    if (recent.length === 0) return
-    const lastRun = [...recent].reverse().find((e) => e.type === 'run_started')
     const running = this.runningRunId
-    if (running && lastRun && lastRun.run_id === running) {
-      const prompt = lastRun.type === 'run_started' ? lastRun.prompt : ''
-      const idx = this.items.findLastIndex((i) => i.kind === 'user' && i.text === prompt)
-      if (idx >= 0) this.items = this.items.slice(0, idx)
+    if (running) {
+      const lastRun = [...recent].reverse().find((e) => e.type === 'run_started' && e.run_id === running)
+      if (lastRun && lastRun.type === 'run_started') {
+        const prompt = lastRun.prompt.trim()
+        const idx =
+          prompt !== ''
+            ? this.items.findLastIndex(
+                (i) => i.kind === 'user' && (!i.runId || i.runId === running) && i.text.trim() === prompt,
+              )
+            : lastRun.attachments.length > 0
+              ? this.items.findLastIndex(
+                  (i) =>
+                    i.kind === 'user' &&
+                    (!i.runId || i.runId === running) &&
+                    i.text.trim() === '' &&
+                    i.attachments.length > 0,
+                )
+              : -1
+        if (idx >= 0) this.items = this.items.slice(0, idx)
+      } else if (!this.runs.has(running)) {
+        const firstAt = recent.find((e) => e.run_id === running)?.at ?? Date.now()
+        this.runs.set(running, {
+          runId: running,
+          prompt: '',
+          model: this.model,
+          reasoning: this.reasoning ?? undefined,
+          startedAt: firstAt,
+          approvalsUnsatisfied: [],
+          files: new Map(),
+          fileSummaries: [],
+          commands: [],
+          workedMs: null,
+          usage: null,
+        })
+      }
       for (const env of recent) {
         if (env.run_id === running || !env.run_id) this.applyEnvelope(env)
         else this.lastSeq = Math.max(this.lastSeq, env.seq)
       }
       return
     }
+    if (recent.length === 0) return
     // Idle: rebuild run/agent bookkeeping and the end card, not the text.
     for (const env of recent) {
       switch (env.type) {
@@ -1148,6 +1245,8 @@ export class Conversation extends ObservableStore {
         case 'tool_started':
         case 'tool_progress':
         case 'tool_finished':
+        case 'message_queued':
+        case 'message_dequeued':
         case 'message_injected':
         case 'notice':
           this.lastSeq = Math.max(this.lastSeq, env.seq)
@@ -1189,6 +1288,8 @@ export class Conversation extends ObservableStore {
         if (env.warnings.length > 0) itemsMutated = true
         break
       case 'run_started':
+        this.queuedMessages = []
+        this.consumedQueueIds.clear()
         this.startRun(env, true)
         itemsMutated = true
         break
@@ -1388,7 +1489,34 @@ export class Conversation extends ObservableStore {
         this.reasoning = env.requested ?? null
         this.effectiveReasoning = env.effective ?? null
         break
+      case 'message_queued':
+        if (this.lastRejection?.command === 'inject') this.lastRejection = null
+        if (
+          this.runningRunId !== null &&
+          !this.consumedQueueIds.has(env.id) &&
+          !this.queuedMessages.some((m) => m.id === env.id)
+        ) {
+          this.queuedMessages = [...this.queuedMessages, { id: env.id, text: env.text, at: env.at }]
+        }
+        break
+      case 'message_dequeued':
+        if (this.lastRejection?.command === 'dequeue') this.lastRejection = null
+        this.consumedQueueIds.add(env.id)
+        this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
+        break
       case 'message_injected':
+        if (env.id) {
+          this.consumedQueueIds.add(env.id)
+          this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
+        } else {
+          const idx = this.queuedMessages.findIndex((m) => m.text === env.text)
+          if (idx >= 0) {
+            this.queuedMessages = [
+              ...this.queuedMessages.slice(0, idx),
+              ...this.queuedMessages.slice(idx + 1),
+            ]
+          }
+        }
         this.closeAssistant()
         if (this.lastRejection?.command === 'inject') this.lastRejection = null
         this.items.push({
@@ -1408,6 +1536,8 @@ export class Conversation extends ObservableStore {
         break
       case 'run_finished': {
         this.closeAssistant()
+        this.queuedMessages = []
+        this.consumedQueueIds.clear()
         const id = runId ?? this.runningRunId
         // Nothing waits once the run is over: a question still open is closed.
         for (let idx = 0; idx < this.items.length; idx += 1) {

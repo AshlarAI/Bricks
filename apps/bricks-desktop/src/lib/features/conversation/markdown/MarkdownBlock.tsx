@@ -49,7 +49,7 @@ export function MarkdownBlock({
       </CodeBlock.Header>
       <Separator className="mt-2.5 bg-border-strong" />
       {preview ? (
-        <ScrollArea viewportClass="max-h-[32rem]" orientation="both">
+        <ScrollArea viewportClass="max-h-[32rem]" orientation="vertical">
           <div className="px-3 pt-1 pb-2">
             <MarkdownView
               source={source}

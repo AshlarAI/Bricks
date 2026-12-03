@@ -2,7 +2,7 @@
 // Mid-run user steering (`Command::Inject`, `Event::MessageInjected`, `SCHEMA_VERSION = 10`):
 // protocol contract, `Conversation.inject`, `apply` / `replay` / `userIndexOf` / `timelineBlocks`,
 // `composerSendState`, and mounted `Composer` UI behaviour while a run is active.
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushReact, mountReact, tickReact, type MountedComponent } from './react-test-utils';
 import { TooltipProvider } from '../../src/lib/components/ui/tooltip';
@@ -397,5 +397,90 @@ describe('Composer UI: mid-run steering and Stop button', () => {
 
 		const editButtons = container.querySelectorAll(`button[aria-label="${t('conversation.editTheMessage')}"]`);
 		expect(editButtons).toHaveLength(1);
+	});
+
+	it('keeps streaming turn-1 deltas in the previous assistant message while a message is queued, then splits cleanly on message_injected', () => {
+		const { conv, feed } = startedConversation();
+
+		conv.apply(feed.next({ type: 'text_delta', text: 'First half ' }));
+		conv.apply(feed.next({ type: 'message_queued', id: 'q-1', text: 'yo' }));
+
+		// Queued message is tracked separately; streaming assistant stays open.
+		expect(conv.queuedMessages).toHaveLength(1);
+		expect(conv.queuedMessages[0]).toMatchObject({ id: 'q-1', text: 'yo' });
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant']);
+		expect((conv.items[1] as AssistantItem).streaming).toBe(true);
+
+		// Remaining deltas of turn 1 stay in the first assistant message.
+		conv.apply(feed.next({ type: 'text_delta', text: 'and second half.' }));
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant']);
+		expect((conv.items[1] as AssistantItem).text).toBe('First half and second half.');
+
+		// At the turn boundary, message_injected closes turn 1, clears the queue, and appends the steered user bubble.
+		conv.apply(feed.next({ type: 'message_injected', id: 'q-1', text: 'yo' }));
+		expect(conv.queuedMessages).toHaveLength(0);
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'user']);
+		expect((conv.items[1] as AssistantItem).streaming).toBe(false);
+		expect((conv.items[1] as AssistantItem).text).toBe('First half and second half.');
+		expect((conv.items[2] as UserItem).text).toBe('yo');
+
+		// Turn 2 streams into a brand new assistant message below the steered bubble.
+		conv.apply(feed.next({ type: 'text_delta', text: 'New reply!' }));
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'user', 'assistant']);
+		expect((conv.items[3] as AssistantItem).text).toBe('New reply!');
+	});
+
+	it('renders the QueuedMessages panel above the composer and supports remove, edit, and send-now', async () => {
+		const { conv, feed } = startedConversation();
+		setupComposerApp(conv);
+
+		const rendered = mountComposer(conv);
+		mounted = rendered.mounted;
+		target = rendered.target;
+
+		flushReact(() => {
+			conv.apply(feed.next({ type: 'message_queued', id: 'q-1', text: 'yo' }));
+			conv.apply(feed.next({ type: 'message_queued', id: 'q-2', text: 'second' }));
+		});
+
+		expect(target.textContent).toContain(t('composer.queuedMessages'));
+		expect(target.textContent).toContain('yo');
+		expect(target.textContent).toContain('second');
+
+		// Remove the second queued message.
+		const removeButtons = target.querySelectorAll<HTMLButtonElement>(
+			`button[aria-label="${t('composer.queuedRemove')}"]`,
+		);
+		expect(removeButtons).toHaveLength(2);
+		await act(async () => {
+			removeButtons[1].click();
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		flushReact(() => {
+			conv.apply(feed.next({ type: 'message_dequeued', id: 'q-2' }));
+		});
+		expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
+			sessionId: SESSION_ID,
+			command: { type: 'dequeue', id: 'q-2' },
+			display: null,
+		});
+		expect(conv.queuedMessages.map((m) => m.id)).toEqual(['q-1']);
+
+		// Edit the remaining queued message: dequeues and puts text into draft.
+		ipc.invoke.mockClear();
+		const editBtn = target.querySelector<HTMLButtonElement>(
+			`button[aria-label="${t('composer.queuedEdit')}"]`,
+		);
+		expect(editBtn?.disabled).toBe(false);
+		await act(async () => {
+			editBtn?.click();
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
+			sessionId: SESSION_ID,
+			command: { type: 'dequeue', id: 'q-1' },
+			display: null,
+		});
+		expect(conv.draft.text).toBe('yo');
 	});
 });

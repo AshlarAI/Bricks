@@ -99,11 +99,20 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
 
   return (
     <div
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
       className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
     >
-      <ScrollArea className="min-w-0 flex-1" orientation="horizontal">
-        <div className="flex items-center gap-1" role="tablist" aria-label={t('browser.tabs')}>
+      <ScrollArea
+        className="min-w-0 flex-1"
+        orientation="horizontal"
+        viewportProps={{ 'data-tauri-drag-region': 'deep' }}
+      >
+        <div
+          data-tauri-drag-region="deep"
+          className="flex items-center gap-1"
+          role="tablist"
+          aria-label={t('browser.tabs')}
+        >
           {browserState.tabs.map((tab) => {
             const selected = rightView === 'browser' && tab.id === activeBrowserTab?.id
             const label = browserTabLabel(tab)
@@ -259,6 +268,7 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
               {t('browser.newTab')}
             </TooltipContent>
           </Tooltip>
+          <div data-tauri-drag-region="deep" className="min-w-4 flex-1 self-stretch" aria-hidden="true" />
         </div>
       </ScrollArea>
     </div>

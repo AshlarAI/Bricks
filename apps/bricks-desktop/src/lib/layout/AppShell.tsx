@@ -44,6 +44,9 @@ export interface AppShellProps {
   onLeftOpenChange?: (open: boolean) => void
   rightOpen?: boolean
   onRightOpenChange?: (open: boolean) => void
+  /** Controlled overlay Sheet visibility for the right panel in < 1200px modes. */
+  rightOverlayOpen?: boolean
+  onRightOverlayOpenChange?: (open: boolean) => void
   /** When true, the right side panel expands to replace the central chat area completely. */
   rightExpanded?: boolean
   /** When false, hides the visible 1px divider between center and right panel (used for Context). */
@@ -84,6 +87,8 @@ export function AppShell({
   onLeftOpenChange,
   rightOpen: rightOpenProp,
   onRightOpenChange,
+  rightOverlayOpen: rightOverlayOpenProp,
+  onRightOverlayOpenChange,
   rightExpanded = false,
   rightDivider = true,
   leftWidth: leftWidthProp,
@@ -173,12 +178,26 @@ export function AppShell({
 
   // Temporary Sheets opened by the user in overlay modes. Closed on every breakpoint change.
   const [leftOverlay, setLeftOverlay] = useState(false)
-  const [rightOverlay, setRightOverlay] = useState(false)
+  const [internalRightOverlay, setInternalRightOverlay] = useState(false)
+  const rightOverlay = rightOverlayOpenProp ?? internalRightOverlay
+  const rightOverlayRef = useRef(rightOverlay)
+  rightOverlayRef.current = rightOverlay
+
+  const rightOverlayControlledRef = useRef(rightOverlayOpenProp !== undefined)
+  rightOverlayControlledRef.current = rightOverlayOpenProp !== undefined
+  const onRightOverlayOpenChangeRef = useRef(onRightOverlayOpenChange)
+  onRightOverlayOpenChangeRef.current = onRightOverlayOpenChange
+
+  const setRightOverlay = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(rightOverlayRef.current) : next
+    if (!rightOverlayControlledRef.current) setInternalRightOverlay(resolved)
+    onRightOverlayOpenChangeRef.current?.(resolved)
+  }, [])
 
   useEffect(() => {
     setLeftOverlay(false)
     setRightOverlay(false)
-  }, [mode])
+  }, [mode, setRightOverlay])
 
   // The settings page covers the window: a Sheet left open would stay above it.
   useEffect(() => {
@@ -186,7 +205,7 @@ export function AppShell({
       setLeftOverlay(false)
       setRightOverlay(false)
     }
-  }, [settingsOpen])
+  }, [settingsOpen, setRightOverlay])
 
   // Inline visibility: preference AND not forced into an overlay.
   const leftInline = Boolean(left) && leftOpen && !leftIsOverlay
@@ -379,7 +398,7 @@ export function AppShell({
       setRightOpen(next)
       scheduleEmit({ rightOpen: next })
     }
-  }, [rightIsOverlay, rightOpen, setRightOpen, scheduleEmit])
+  }, [rightIsOverlay, rightOpen, setRightOpen, setRightOverlay, scheduleEmit])
 
   const rightPaneWidth = expandedRight
     ? Math.max(0, bodyWidth - (sides.left ?? 0))
@@ -447,7 +466,7 @@ export function AppShell({
                       {left}
                     </div>
                   </ResizablePanel>
-                  {leftInline && (
+                  {leftInline && !expandedRight && (
                     <ResizableHandle
                       className="bg-transparent"
                       aria-label={t('layout.resizeTheLeftPanel')}
@@ -524,7 +543,7 @@ export function AppShell({
 
       {left && leftIsOverlay && (
         <Sheet open={leftOverlay} onOpenChange={setLeftOverlay}>
-          <SheetContent side="left" className="gap-0 p-0" style={{ width: 'min(20rem, 88vw)' }}>
+          <SheetContent side="left" showCloseButton={false} className="gap-0 p-0" style={{ width: 'min(20rem, 88vw)' }}>
             <SheetTitle className="sr-only">{t('layout.leftPanel')}</SheetTitle>
             <div className="flex h-full min-h-0 flex-col overflow-clip">{left}</div>
           </SheetContent>
@@ -535,6 +554,7 @@ export function AppShell({
         <Sheet open={rightOverlay} onOpenChange={setRightOverlay}>
           <SheetContent
             side="right"
+            showCloseButton={false}
             className="gap-0 p-0 data-[side=right]:sm:max-w-none"
             style={{ width: `min(${rightWidth}px, 92vw)` }}
           >

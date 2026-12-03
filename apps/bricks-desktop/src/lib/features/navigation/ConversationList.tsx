@@ -275,6 +275,7 @@ export function ConversationList({ projectId, sessions, label, limit, nested = f
       <div
         className={cn(
           'group relative flex items-center rounded-lg transition-colors',
+          editingId !== session.id && 'focus-within:pr-9 hover:pr-9 has-[[data-state=open]]:pr-9',
           current
             ? 'bg-background text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border-subtle)]'
             : 'hover:bg-element-hover',
@@ -305,7 +306,7 @@ export function ConversationList({ projectId, sessions, label, limit, nested = f
               type="button"
               data-session-item={session.id}
               className={cn(
-                'flex min-w-0 items-center gap-2 rounded-lg py-1.5 pr-2 text-left group-focus-within:pr-9 group-hover:pr-9 group-has-[[data-state=open]]:pr-9',
+                'flex min-w-0 items-center gap-2 rounded-lg py-1.5 pr-2 text-left',
                 hasForks ? 'shrink' : 'flex-1',
                 fork ? (nested ? 'pl-14' : 'pl-8') : nested ? 'pl-8' : 'pl-2',
               )}

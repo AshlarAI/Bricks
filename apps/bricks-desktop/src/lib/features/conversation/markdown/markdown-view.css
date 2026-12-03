@@ -168,18 +168,18 @@
   line-height: 0;
 }
 .md .fn-ref a,
-.md .footnotes a {
+.md .md-footnotes a {
   color: var(--brand);
   text-decoration: none;
 }
-.md .footnotes {
+.md .md-footnotes {
   margin-top: 0.75rem;
   padding-top: 0.5rem;
   border-top: 1px solid color-mix(in oklab, var(--border) 50%, transparent);
   font-size: 0.8125rem;
   color: var(--muted-foreground);
 }
-.md .footnotes ol {
+.md .md-footnotes ol {
   margin: 0;
 }
 .md .file-ref {

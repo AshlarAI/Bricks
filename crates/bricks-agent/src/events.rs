@@ -64,6 +64,12 @@ pub enum AgentEvent {
     TurnStart {
         turn: u32,
     },
+    /// A user steering message queued during the run was delivered into the
+    /// conversation history at a turn boundary.
+    MessageInjected {
+        id: String,
+        text: String,
+    },
     TurnComplete {
         turn: u32,
         stop_reason: StopReason,
@@ -268,7 +274,10 @@ impl AgentStream {
     pub fn inject_message(&self, message: String) {
         let mut inner = self.controls.inner.lock();
         if !inner.finished && !message.trim().is_empty() {
-            inner.messages.push(message);
+            inner.messages.push(QueuedMessage {
+                id: None,
+                text: message,
+            });
         }
     }
 
@@ -356,9 +365,16 @@ pub const MAX_PENDING_MESSAGES: usize = 32;
 /// One injected message, at most (UTF-8 bytes).
 pub const MAX_INJECTED_BYTES: usize = 16 * 1024;
 
+#[derive(Debug, Clone)]
+pub(crate) struct QueuedMessage {
+    pub(crate) id: Option<String>,
+    pub(crate) text: String,
+}
+
 #[derive(Default)]
 struct ControlState {
-    messages: Vec<String>,
+    messages: Vec<QueuedMessage>,
+    next_message_id: u64,
     pending: std::collections::HashMap<String, tokio::sync::oneshot::Sender<PermissionDecision>>,
     finished: bool,
 }
@@ -380,6 +396,24 @@ impl StreamControls {
     /// under the same lock as the end of the run, so an accepted message is
     /// always read (the run continues for it) and a refused one never is.
     pub(crate) fn try_inject(&self, message: String) -> std::result::Result<(), InjectRefusal> {
+        self.try_inject_inner(message, false).map(|_| ())
+    }
+
+    /// Queue a user steering message with a stable queue id so the UI can
+    /// track, edit, or cancel it until the next turn boundary consumes it.
+    pub(crate) fn try_inject_user(
+        &self,
+        message: String,
+    ) -> std::result::Result<String, InjectRefusal> {
+        self.try_inject_inner(message, true)
+            .map(|id| id.expect("user steering message always gets an id"))
+    }
+
+    fn try_inject_inner(
+        &self,
+        message: String,
+        assign_id: bool,
+    ) -> std::result::Result<Option<String>, InjectRefusal> {
         if message.trim().is_empty() {
             return Err(InjectRefusal::Empty);
         }
@@ -393,8 +427,27 @@ impl StreamControls {
         if inner.messages.len() >= MAX_PENDING_MESSAGES {
             return Err(InjectRefusal::QueueFull);
         }
-        inner.messages.push(message);
-        Ok(())
+        let id = if assign_id {
+            inner.next_message_id += 1;
+            Some(format!("q-{}", inner.next_message_id))
+        } else {
+            None
+        };
+        inner.messages.push(QueuedMessage {
+            id: id.clone(),
+            text: message,
+        });
+        Ok(id)
+    }
+
+    /// Remove a pending user steering message by id before it is drained.
+    pub(crate) fn remove_queued(&self, id: &str) -> Option<String> {
+        let mut inner = self.inner.lock();
+        let pos = inner
+            .messages
+            .iter()
+            .position(|m| m.id.as_deref() == Some(id))?;
+        Some(inner.messages.remove(pos).text)
     }
 
     /// Messages accepted and not read yet.
@@ -402,7 +455,7 @@ impl StreamControls {
         self.inner.lock().messages.len()
     }
 
-    pub(crate) fn drain_messages(&self) -> Vec<String> {
+    pub(crate) fn drain_messages(&self) -> Vec<QueuedMessage> {
         std::mem::take(&mut self.inner.lock().messages)
     }
 

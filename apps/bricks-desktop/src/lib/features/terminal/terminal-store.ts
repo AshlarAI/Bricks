@@ -33,10 +33,12 @@ export class TerminalStore extends ObservableStore {
   seed(projectId: string, sessionId: string | null): void {
     if (this.#seeded.has(projectId)) return
     this.#seeded.add(projectId)
+    if (this.list(projectId).length > 0) return
     this.create(projectId, sessionId)
   }
 
   create(projectId: string, sessionId: string | null): TerminalSession {
+    this.#seeded.add(projectId)
     const session = new TerminalSession(projectId, sessionId, this.#deps)
     this.#unsubscribes.set(
       session.id,

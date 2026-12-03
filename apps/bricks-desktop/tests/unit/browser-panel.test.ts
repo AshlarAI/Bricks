@@ -114,6 +114,34 @@ describe('hasOccludingOverlay', () => {
     // Conservative fallback when viewport element is unavailable.
     expect(hasOccludingOverlay(null, false, false)).toBe(true)
   })
+
+  it('treats intersecting open tooltips and Sonner toasts as occluding', () => {
+    const viewport = document.createElement('div')
+    viewport.getBoundingClientRect = () => makeRect(600, 80, 500, 700)
+    document.body.appendChild(viewport)
+
+    const tooltip = document.createElement('div')
+    tooltip.setAttribute('data-slot', 'tooltip-content')
+    tooltip.setAttribute('data-state', 'open')
+    tooltip.getBoundingClientRect = () => makeRect(620, 90, 120, 32)
+    document.body.appendChild(tooltip)
+    expect(hasOccludingOverlay(viewport, false, false)).toBe(true)
+
+    tooltip.setAttribute('data-state', 'delayed-open')
+    expect(hasOccludingOverlay(viewport, false, false)).toBe(true)
+
+    tooltip.setAttribute('data-state', 'closed')
+    expect(hasOccludingOverlay(viewport, false, false)).toBe(false)
+
+    const toast = document.createElement('li')
+    toast.setAttribute('data-sonner-toast', '')
+    toast.getBoundingClientRect = () => makeRect(800, 700, 300, 60)
+    document.body.appendChild(toast)
+    expect(hasOccludingOverlay(viewport, false, false)).toBe(true)
+
+    toast.getBoundingClientRect = () => makeRect(20, 700, 300, 60)
+    expect(hasOccludingOverlay(viewport, false, false)).toBe(false)
+  })
 })
 
 describe('BrowserStore', () => {

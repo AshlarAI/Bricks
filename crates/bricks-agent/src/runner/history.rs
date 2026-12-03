@@ -12,14 +12,28 @@ pub(super) fn push_message(agent: &Agent, msg: Message) {
 }
 
 /// Preserve injected input in both histories at a valid conversation boundary.
-pub(super) fn inject_pending(agent: &Agent, controls: Option<&crate::events::StreamControls>) {
+pub(super) async fn inject_pending(
+    agent: &Agent,
+    controls: Option<&crate::events::StreamControls>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
+) {
     if let Some(controls) = controls {
         for message in controls.drain_messages() {
-            push_message(agent, Message::user(message));
+            push_message(agent, Message::user(message.text.clone()));
             agent
                 .context
                 .lock()
                 .invalidate("a user message was injected");
+            if let Some(id) = message.id {
+                let ev = crate::events::AgentEvent::MessageInjected {
+                    id,
+                    text: message.text,
+                };
+                if let Some(tx) = event_tx {
+                    let _ = tx.send(ev.clone()).await;
+                }
+                agent.emit(ev);
+            }
         }
     }
     if let (Some(jobs), Some(identity)) = (

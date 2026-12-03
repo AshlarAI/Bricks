@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 253 (2026/12/03)
+
+- Add a `QueuedMessages` panel above the composer backed by `message_queued`, `message_dequeued`, and turn-boundary `message_injected` events (`Command::Dequeue`), keeping active assistant streams intact until the turn ends and letting users send now, edit, or remove queued steering messages.
+- Scope `MessageRail` grains to the loaded turn window (20-turn steps), fix macOS fullscreen exit traffic-light padding in `watchFullscreen`, and set the default left sidebar width to `250px`.
+- Fix 22 desktop UI and layout bugs across `AppShell`, `TopBar`, `SidePanelTabBar`, `BrowserViewport`, `overlayWatcher`, `TerminalStore`, `ConversationList`, `SettingsPage`, `McpAppDialog`, `ConversationTimeline`, `MessageRail`, `conversation.ts`, `Composer`, `SkillPicker`, `ModelSelect`, `SvgViewer`, Markdown cards, footnotes, and `.shimmer` status animations.
+
 ### Commit 252 (2026/12/02)
 
 - Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.2` for the `2026.12.02` release.

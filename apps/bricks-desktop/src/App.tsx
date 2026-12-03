@@ -53,14 +53,50 @@ import { prefillDraft } from '$lib/features/conversation/welcome/starters'
 function watchFullscreen(onChange: (fullscreen: boolean) => void): Promise<() => void> {
   try {
     const appWindow = getCurrentWindow()
+    let disposed = false
+    let timers: number[] = []
+
+    const clearTimers = () => {
+      for (const id of timers) window.clearTimeout(id)
+      timers = []
+    }
+
     const sync = () => {
       appWindow.isFullscreen().then(
-        (value) => onChange(value),
+        (value) => {
+          if (!disposed) onChange(value)
+        },
         () => {},
       )
     }
-    sync()
-    return appWindow.onResized(sync).catch(() => () => {})
+
+    // macOS finishes its native fullscreen exit/enter animation (~0.5s) after
+    // the last resize frame, so `isFullscreen()` can still report the previous
+    // state during `onResized`. Re-check shortly after resize/focus changes.
+    const scheduleSync = () => {
+      if (disposed) return
+      sync()
+      clearTimers()
+      for (const delay of [150, 450, 900]) {
+        timers.push(window.setTimeout(sync, delay))
+      }
+    }
+
+    scheduleSync()
+    window.addEventListener('resize', scheduleSync)
+    document.addEventListener('visibilitychange', scheduleSync)
+
+    return Promise.all([
+      appWindow.onResized(scheduleSync).catch(() => () => {}),
+      appWindow.onFocusChanged(scheduleSync).catch(() => () => {}),
+    ]).then(([unlistenResize, unlistenFocus]) => () => {
+      disposed = true
+      clearTimers()
+      window.removeEventListener('resize', scheduleSync)
+      document.removeEventListener('visibilitychange', scheduleSync)
+      unlistenResize()
+      unlistenFocus()
+    })
   } catch {
     return Promise.resolve(() => {})
   }
@@ -99,6 +135,7 @@ export function App() {
 
   const [leftOpen, setLeftOpen] = useState(true)
   const [rightOpen, setRightOpen] = useState(true)
+  const [rightOverlayOpen, setRightOverlayOpen] = useState(false)
   const [rightExpanded, setRightExpanded] = useState(false)
   const [leftWidth, setLeftWidth] = useState<number>(LAYOUT_DEFAULTS.leftWidth)
   const [rightWidth, setRightWidth] = useState<number>(LAYOUT_DEFAULTS.rightWidth)
@@ -207,9 +244,20 @@ export function App() {
     rightView === 'side-question' ||
     rightView === 'subagent'
 
+  const openRightPanel = useCallback(() => {
+    setRightOpen(true)
+    setRightOverlayOpen(true)
+  }, [])
+
+  const hideRightPanel = useCallback(() => {
+    setRightExpanded(false)
+    setRightOpen(false)
+    setRightOverlayOpen(false)
+  }, [])
+
   useEffect(() => {
-    if (isActiveSideView) setRightOpen(true)
-  }, [isActiveSideView])
+    if (isActiveSideView) openRightPanel()
+  }, [rightView, isActiveSideView, openRightPanel])
 
   // Exit fullscreen when the side panel closes or returns to home/context.
   useEffect(() => {
@@ -222,17 +270,17 @@ export function App() {
   useEffect(() => {
     if (openRequests > 0) {
       app.setRightView('reader')
-      setRightOpen(true)
+      openRightPanel()
     }
-  }, [openRequests])
+  }, [openRequests, openRightPanel])
 
   // Agent browser automation requests automatically reveal the Browser view.
   useEffect(() => {
     if (browserOpenRequests > 0) {
       app.setRightView('browser')
-      setRightOpen(true)
+      openRightPanel()
     }
-  }, [browserOpenRequests])
+  }, [browserOpenRequests, openRightPanel])
 
   const onLayoutChange = useCallback((l: ShellLayout) => {
     app.setPrefs({
@@ -269,10 +317,16 @@ export function App() {
   }, [])
 
   const toggleSideExpand = useCallback(() => {
-    setRightExpanded((v) => !v)
+    setRightExpanded((v) => {
+      const next = !v
+      if (next) {
+        setRightOpen(true)
+      } else {
+        setRightOverlayOpen(true)
+      }
+      return next
+    })
   }, [])
-
-  const canExpandSide = rightOpen && isActiveSideView
 
   return (
     <TooltipProvider>
@@ -297,6 +351,8 @@ export function App() {
             onLeftOpenChange={setLeftOpen}
             rightOpen={rightOpen}
             onRightOpenChange={setRightOpen}
+            rightOverlayOpen={rightOverlayOpen}
+            onRightOverlayOpenChange={setRightOverlayOpen}
             rightExpanded={rightExpanded}
             rightDivider={rightView !== 'context'}
             leftWidth={leftWidth}
@@ -319,6 +375,7 @@ export function App() {
                 onToggleContext={() => {
                   if (controls.rightPressed && app.rightView === 'context') {
                     setRightExpanded(false)
+                    setRightOverlayOpen(false)
                     controls.onToggleRight?.()
                   } else {
                     app.setRightView('context')
@@ -327,11 +384,12 @@ export function App() {
                   }
                 }}
                 sideExpanded={rightExpanded}
-                onToggleSideExpand={canExpandSide ? toggleSideExpand : undefined}
+                onToggleSideExpand={controls.rightPressed && isActiveSideView ? toggleSideExpand : undefined}
                 rightPressed={controls.rightPressed && rightView !== 'context'}
                 onToggleRight={() => {
                   if (controls.rightPressed && app.rightView !== 'context') {
                     setRightExpanded(false)
+                    setRightOverlayOpen(false)
                     controls.onToggleRight?.()
                   } else {
                     if (app.rightView === 'context') {
@@ -398,7 +456,7 @@ export function App() {
               ) : rightView === 'reader' ? (
                 <ReaderPanel conversation={current} onHome={goSideHome} />
               ) : rightView === 'terminal' ? (
-                <TerminalPanel onHide={() => setRightOpen(false)} onHome={goSideHome} />
+                <TerminalPanel onHide={hideRightPanel} onHome={goSideHome} />
               ) : rightView === 'browser' ? (
                 <BrowserPanel onHome={goSideHome} />
               ) : rightView === 'side-question' ? (

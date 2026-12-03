@@ -115,8 +115,8 @@ export function QuestionCard({ question, conversation }: QuestionCardProps) {
           <ItemDescription className="text-caption font-medium text-warning">
             {t('conversation.needsYourInput')}
           </ItemDescription>
-          <ItemTitle>
-            <h2 id={`${uid}-q`} className="text-ui font-medium break-words">
+          <ItemTitle className="max-w-full min-w-0">
+            <h2 id={`${uid}-q`} className="min-w-0 text-ui font-medium [overflow-wrap:anywhere]">
               {question.question}
             </h2>
           </ItemTitle>

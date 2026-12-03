@@ -152,7 +152,7 @@ export function RunEndCard({ item, conversation }: RunEndCardProps) {
                     >
                       <FileIcon path={file.path} />
                       <span
-                        className="min-w-0 shrink-0 truncate font-medium"
+                        className="min-w-0 truncate font-medium"
                         title={file.absolute ?? file.path}
                       >
                         {file.name}

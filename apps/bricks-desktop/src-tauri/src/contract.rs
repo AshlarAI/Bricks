@@ -725,7 +725,7 @@ impl Default for Preferences {
             theme: Theme::System,
             left_open: true,
             right_open: true,
-            left_width: 320,
+            left_width: 250,
             right_width: 560,
             terminal_open: false,
             terminal_height: 240,

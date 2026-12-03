@@ -57,6 +57,11 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
   } | null>(null)
   const pendingJumpKeyRef = useRef<string | null>(null)
   const autoLoadInFlightRef = useRef(false)
+  const scrollingToBottomRef = useRef(false)
+  const scrollToBottomTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const cancelJumpAlignRef = useRef<(() => void) | null>(null)
+  const turnLimitRef = useRef(turnLimit)
+  turnLimitRef.current = turnLimit
 
   if (trackedConv !== conversation) {
     setTrackedConv(conversation)
@@ -67,6 +72,11 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     pendingScrollAdjustRef.current = null
     pendingJumpKeyRef.current = null
     autoLoadInFlightRef.current = false
+    scrollingToBottomRef.current = false
+    clearTimeout(scrollToBottomTimerRef.current)
+    scrollToBottomTimerRef.current = undefined
+    cancelJumpAlignRef.current?.()
+    cancelJumpAlignRef.current = null
   }
 
   const handleViewportRef = useCallback((el: HTMLDivElement | null) => {
@@ -77,10 +87,8 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
   const items = conversation.items
   const convVersion = typeof conversation.getSnapshot === 'function' ? conversation.getSnapshot() : 0
   const running = conversation.running
-  const runningRef = useRef(running)
-  runningRef.current = running
 
-  const { visible, hiddenTurns } = useMemo(
+  const { visible, hiddenTurns, totalTurns } = useMemo(
     () => turnWindow(items, turnLimit),
     [items, turnLimit, convVersion],
   )
@@ -89,15 +97,15 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     [visible, items, conversation, convVersion],
   )
 
-  /** One grain per message sent across the full conversation: the message, its answer, its time. */
+  /** One grain per loaded user message in the visible turn window (grows as earlier turns load). */
   const marks = useMemo(() => {
     const users: UserItem[] = []
-    for (const item of items) {
+    for (const item of visible) {
       if (item.kind === 'user') users.push(item)
     }
     const lastAnswers = new Map<string, string>()
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i]
+    for (let i = visible.length - 1; i >= 0; i--) {
+      const item = visible[i]
       if (item.kind === 'assistant' && item.runId && !lastAnswers.has(item.runId) && item.text.trim()) {
         lastAnswers.set(item.runId, item.text)
       }
@@ -111,11 +119,11 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
         label: truncate(item.text.trim() || t('conversation.message'), 80),
         answer: truncate(answer.trim(), 400),
         at: item.at ?? run?.startedAt ?? null,
-        place: idx + 1,
-        total: users.length,
+        place: hiddenTurns + idx + 1,
+        total: totalTurns,
       }
     })
-  }, [items, conversation, convVersion, language])
+  }, [visible, hiddenTurns, totalTurns, conversation, convVersion, language])
 
   /** The run at work has no block when none of its items is in the view (it started elsewhere). */
   const runningWithoutBlock =
@@ -159,23 +167,119 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
         ? (lastItem.output?.length ?? 0) + (lastItem.progress?.length ?? 0)
         : 0
 
+  const clearScrollingToBottom = useCallback(() => {
+    scrollingToBottomRef.current = false
+    clearTimeout(scrollToBottomTimerRef.current)
+    scrollToBottomTimerRef.current = undefined
+  }, [])
+
   const updateNearBottom = useCallback(() => {
     const el = scrollRef.current
-    if (!el) return
+    if (!el || el.clientHeight === 0 || el.clientWidth === 0) return
     const next = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX
+    if (scrollingToBottomRef.current) {
+      if (next) clearScrollingToBottom()
+      else return
+    }
     nearBottomRef.current = next
     setNearBottom(next)
     if (next) setUnseen(0)
-  }, [])
+  }, [clearScrollingToBottom])
 
-  const scrollToBottom = useCallback((smooth = false) => {
-    const el = scrollRef.current
-    if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
-    nearBottomRef.current = true
-    setNearBottom(true)
-    setUnseen(0)
-  }, [])
+  const scrollToBottom = useCallback(
+    (smooth = false) => {
+      const el = scrollRef.current
+      if (!el || el.clientHeight === 0 || el.clientWidth === 0) return
+      clearScrollingToBottom()
+      if (smooth) {
+        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        if (!reduced) {
+          scrollingToBottomRef.current = true
+          scrollToBottomTimerRef.current = setTimeout(() => {
+            scrollingToBottomRef.current = false
+            scrollToBottomTimerRef.current = undefined
+            updateNearBottom()
+          }, 1200)
+        }
+        el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'auto' : 'smooth' })
+      } else {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'auto' })
+      }
+      nearBottomRef.current = true
+      setNearBottom(true)
+      setUnseen(0)
+    },
+    [clearScrollingToBottom, updateNearBottom],
+  )
+
+  const alignTurnInView = useCallback(
+    (el: HTMLElement, key: string) => {
+      cancelJumpAlignRef.current?.()
+      cancelJumpAlignRef.current = null
+      const findTurn = () => el.querySelector<HTMLElement>(`[data-turn="${CSS.escape(key)}"]`)
+      const turn = findTurn()
+      if (!turn) return false
+      let cancelled = false
+      let rafId = 0
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cancel = () => {
+        cancelled = true
+        cancelAnimationFrame(rafId)
+        clearTimeout(timer)
+        el.removeEventListener('scrollend', onScrollEnd)
+        el.removeEventListener('wheel', cancel)
+        el.removeEventListener('touchstart', cancel)
+        if (cancelJumpAlignRef.current === cancel) cancelJumpAlignRef.current = null
+      }
+      const settle = (remaining: number) => {
+        if (cancelled) return
+        rafId = requestAnimationFrame(() => {
+          if (cancelled || el.clientHeight === 0 || el.clientWidth === 0) {
+            cancel()
+            return
+          }
+          const target = findTurn()
+          if (!target) {
+            cancel()
+            return
+          }
+          const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0
+          const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top - margin
+          if (Math.abs(delta) > 2 && remaining > 0) {
+            el.scrollTop += delta
+            settle(remaining - 1)
+          } else {
+            cancel()
+            updateNearBottom()
+          }
+        })
+      }
+      const onScrollEnd = () => {
+        clearTimeout(timer)
+        el.removeEventListener('scrollend', onScrollEnd)
+        settle(4)
+      }
+
+      cancelJumpAlignRef.current = cancel
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const margin = parseFloat(getComputedStyle(turn).scrollMarginTop) || 0
+      const top =
+        turn.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - margin
+      el.addEventListener('wheel', cancel, { passive: true })
+      el.addEventListener('touchstart', cancel, { passive: true })
+      if (reduced) {
+        el.scrollTo({ top, behavior: 'auto' })
+        settle(4)
+      } else {
+        el.addEventListener('scrollend', onScrollEnd, { once: true })
+        timer = setTimeout(onScrollEnd, 550)
+        el.scrollTo({ top, behavior: 'smooth' })
+      }
+      updateNearBottom()
+      return true
+    },
+    [updateNearBottom],
+  )
 
   const loadEarlier = useCallback(() => {
     const el = scrollRef.current
@@ -194,13 +298,21 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     (key: string) => {
       const needed = turnsRequiredForKey(items, key)
       if (needed === null) return
+      clearScrollingToBottom()
       nearBottomRef.current = false
       setNearBottom(false)
       pendingScrollAdjustRef.current = null
+      if (turnLimitRef.current >= needed) {
+        const el = scrollRef.current
+        if (el && alignTurnInView(el, key)) {
+          pendingJumpKeyRef.current = null
+          return
+        }
+      }
       pendingJumpKeyRef.current = key
       setTurnLimit((prev) => (prev >= needed ? prev : needed))
     },
-    [items],
+    [items, clearScrollingToBottom, alignTurnInView],
   )
 
   useLayoutEffect(() => {
@@ -208,15 +320,8 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     const el = scrollRef.current
     const jumpKey = pendingJumpKeyRef.current
     if (jumpKey && el) {
-      const turn = el.querySelector<HTMLElement>(`[data-turn="${CSS.escape(jumpKey)}"]`)
-      if (turn) {
+      if (alignTurnInView(el, jumpKey)) {
         pendingJumpKeyRef.current = null
-        const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        const margin = parseFloat(getComputedStyle(turn).scrollMarginTop) || 0
-        const top =
-          turn.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - margin
-        el.scrollTo({ top, behavior: reduced ? 'auto' : 'smooth' })
-        updateNearBottom()
         return
       }
     }
@@ -232,7 +337,38 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     } else {
       el.scrollTop += el.scrollHeight - adj.scrollHeight
     }
-  }, [turnLimit, updateNearBottom])
+    if (!adj.key) return
+    // Re-verify anchor position right after paint in case deferred blocks above it expand.
+    let cancelled = false
+    let raf1 = 0
+    let raf2 = 0
+    const cancel = () => {
+      cancelled = true
+      cancelAnimationFrame(raf1)
+      cancelAnimationFrame(raf2)
+      el.removeEventListener('wheel', cancel)
+      el.removeEventListener('touchstart', cancel)
+    }
+    const realign = () => {
+      if (cancelled || el.clientHeight === 0 || el.clientWidth === 0) return
+      const current = listRef.current?.querySelector<HTMLElement>(
+        `[data-block-key="${CSS.escape(adj.key!)}"]`,
+      )
+      if (!current || current.getBoundingClientRect().height === 0) return
+      const delta = current.getBoundingClientRect().top - adj.top
+      if (Math.abs(delta) > 1) el.scrollTop += delta
+    }
+    el.addEventListener('wheel', cancel, { passive: true })
+    el.addEventListener('touchstart', cancel, { passive: true })
+    raf1 = requestAnimationFrame(() => {
+      realign()
+      raf2 = requestAnimationFrame(() => {
+        realign()
+        cancel()
+      })
+    })
+    return cancel
+  }, [turnLimit, alignTurnInView])
 
   const prevConversationRef = useRef(conversation)
   const prevCountRef = useRef(-1)
@@ -293,29 +429,41 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     return () => observer.disconnect()
   }, [scrollEl, hiddenTurns, loadEarlier])
 
-  // Panel resizes: stay at the bottom if we were there. While a run streams,
-  // the rendered answer grows after the text changed (throttled rendering):
-  // a reader following the bottom stays there; only their own scroll stops
-  // it. Content that grows without a run (e.g. a diagram rendered, a tool row
-  // expanded) only updates the state.
+  // Panel resizes and content growth: stay at the bottom if the user hasn't
+  // scrolled away (including async Mermaid/Vega/KaTeX/ToolImage/Markdown renders
+  // after a run finishes). Skip while hidden (`display: none`).
   useEffect(() => {
     const scroller = scrollEl
     const list = listRef.current
     if (!scroller || !list) return
+    const onUserInterrupt = () => {
+      if (!scrollingToBottomRef.current) return
+      clearScrollingToBottom()
+      updateNearBottom()
+    }
+    scroller.addEventListener('wheel', onUserInterrupt, { passive: true })
+    scroller.addEventListener('touchstart', onUserInterrupt, { passive: true })
     const containerObserver = new ResizeObserver(() => {
+      if (scroller.clientHeight === 0 || scroller.clientWidth === 0) return
       if (nearBottomRef.current) scrollToBottom()
     })
     const listObserver = new ResizeObserver(() => {
-      if (nearBottomRef.current && runningRef.current) scrollToBottom()
+      if (scroller.clientHeight === 0 || scroller.clientWidth === 0) return
+      if (nearBottomRef.current) scrollToBottom(scrollingToBottomRef.current)
       else updateNearBottom()
     })
     containerObserver.observe(scroller)
     listObserver.observe(list)
     return () => {
+      scroller.removeEventListener('wheel', onUserInterrupt)
+      scroller.removeEventListener('touchstart', onUserInterrupt)
       containerObserver.disconnect()
       listObserver.disconnect()
+      clearScrollingToBottom()
+      cancelJumpAlignRef.current?.()
+      cancelJumpAlignRef.current = null
     }
-  }, [scrollEl, scrollToBottom, updateNearBottom])
+  }, [scrollEl, scrollToBottom, updateNearBottom, clearScrollingToBottom])
 
   function announcementFor(item: TimelineItem): string | null {
     switch (item.kind) {

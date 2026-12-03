@@ -28,6 +28,8 @@ export interface ModelSelectProps {
   level: string | null
   models: ModelChoice[]
   disabled?: boolean
+  /** Timestamp of the latest async `set_model` / `set_reasoning` rejection from the engine. */
+  rejectedAt?: number | null
   /** Resolves with the refusal message, or `null` when the change is accepted. */
   onPick: (selection: string, level: string | null) => Promise<string | null>
 }
@@ -39,6 +41,7 @@ export function ModelSelect({
   level,
   models,
   disabled = false,
+  rejectedAt = null,
   onPick,
 }: ModelSelectProps) {
   useLanguage()
@@ -63,7 +66,7 @@ export function ModelSelect({
 
   useEffect(() => {
     setOptimistic(null)
-  }, [propSelection, level])
+  }, [propSelection, level, rejectedAt])
 
   const shown =
     optimistic && optimistic.forValue === propSelection && optimistic.forLevel === level

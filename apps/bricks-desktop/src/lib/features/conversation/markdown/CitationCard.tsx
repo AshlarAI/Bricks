@@ -139,7 +139,21 @@ export function CitationCard({
         setOpen(false)
         return
       }
-      setAnchorRect(readRect(anchor))
+      const rect = anchor.getBoundingClientRect()
+      const scroller = anchor.closest<HTMLElement>('[data-conversation-scroll]')
+      if (scroller) {
+        const bounds = scroller.getBoundingClientRect()
+        if (
+          rect.bottom <= bounds.top ||
+          rect.top >= bounds.bottom ||
+          rect.right <= bounds.left ||
+          rect.left >= bounds.right
+        ) {
+          closeImmediately()
+          return
+        }
+      }
+      setAnchorRect({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
     }
     window.addEventListener('scroll', sync, true)
     window.addEventListener('resize', sync)
@@ -147,7 +161,7 @@ export function CitationCard({
       window.removeEventListener('scroll', sync, true)
       window.removeEventListener('resize', sync)
     }
-  }, [open, anchor])
+  }, [open, anchor, closeImmediately])
 
   useEffect(() => () => clearTimers(), [clearTimers])
 
@@ -241,11 +255,16 @@ export function CitationCard({
         onEscapeKeyDown={closeImmediately}
         onPointerDownOutside={closeImmediately}
       >
-        <div className="font-medium">{title}</div>
-        {source?.snippet && <p className="line-clamp-4 text-muted-foreground">{source.snippet}</p>}
-        <Button variant="link" size="xs" className="h-auto justify-start p-0 text-muted-foreground" onClick={visit}>
-          {host}
-          <ExternalLinkIcon data-icon="inline-end" />
+        <div className="min-w-0 font-medium break-words">{title}</div>
+        {source?.snippet && <p className="min-w-0 line-clamp-4 break-words text-muted-foreground">{source.snippet}</p>}
+        <Button
+          variant="link"
+          size="xs"
+          className="h-auto max-w-full min-w-0 justify-start p-0 text-muted-foreground"
+          onClick={visit}
+        >
+          <span className="min-w-0 truncate">{host}</span>
+          <ExternalLinkIcon className="shrink-0" data-icon="inline-end" />
           <span className="sr-only">{t('conversation.opensInTheBrowser')}</span>
         </Button>
       </HoverCardContent>

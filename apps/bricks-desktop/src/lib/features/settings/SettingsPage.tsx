@@ -36,6 +36,7 @@ import { TOP_BAR } from '$lib/layout/constants'
 import WindowControls from '$lib/layout/WindowControls'
 import { useApp } from '$lib/state/app'
 import { ui, useUi } from '$lib/state/ui'
+import { cn } from '$lib/utils'
 import AgentProfilesSettings from './AgentProfilesSettings'
 import AppearanceSettings from './AppearanceSettings'
 import ApplicationSettings from './ApplicationSettings'
@@ -226,7 +227,13 @@ export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
         </Sidebar>
 
         <SidebarInset className="m-2 ml-0 min-h-0 overflow-hidden rounded-xl border border-border">
-          <div data-tauri-drag-region className="flex h-8 shrink-0 items-center justify-end pr-1">
+          <div
+            data-tauri-drag-region
+            className={cn(
+              'flex shrink-0 items-center justify-end',
+              platform === 'windows' ? 'h-10 pt-1 pr-2.5' : 'h-8 pr-1',
+            )}
+          >
             {platform === 'windows' && <WindowControls divider={false} />}
           </div>
           <ScrollArea className="min-h-0 flex-1">

@@ -17,6 +17,10 @@ const FLOATING_SELECTORS = [
   '[data-slot="popover-content"][data-state="open"]',
   '[data-slot="select-content"][data-state="open"]',
   '[data-slot="hover-card-content"][data-state="open"]',
+  '[data-slot="tooltip-content"][data-state="open"]',
+  '[data-slot="tooltip-content"][data-state="delayed-open"]',
+  '[data-slot="tooltip-content"][data-state="instant-open"]',
+  '[data-sonner-toast]',
   '[role="menu"][data-state="open"]',
   '[role="listbox"][data-state="open"]',
 ].join(', ')

@@ -213,6 +213,7 @@ describe('SlashPresent: every view of the binding has a desktop effect', () => {
 const ENGINE: { type: string; registry: boolean; command: Command }[] = [
 	{ type: 'submit', registry: true, command: { type: 'submit', prompt: { blocks: [{ kind: 'text', text: 'Bonjour' }], skills: ['pdf'] } } },
 	{ type: 'inject', registry: false, command: { type: 'inject', text: 'Continuez' } },
+	{ type: 'dequeue', registry: false, command: { type: 'dequeue', id: 'q-1' } },
 	{ type: 'cancel', registry: false, command: { type: 'cancel' } },
 	{ type: 'set_model', registry: true, command: { type: 'set_model', model: 'test/b', reasoning: 'deep' } },
 	{ type: 'set_reasoning', registry: true, command: { type: 'set_reasoning', profile: null } },

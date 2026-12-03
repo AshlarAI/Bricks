@@ -358,8 +358,20 @@ pub enum Event {
     PlanUpdated {
         plan: bricks_tools::todo_write::PlanState,
     },
-    /// User steering message queued into the active run.
+    /// User steering message accepted into the pending queue of the active run.
+    MessageQueued {
+        id: String,
+        text: String,
+    },
+    /// Pending user steering message removed before delivery.
+    MessageDequeued {
+        id: String,
+    },
+    /// User steering message delivered into the conversation history at a turn
+    /// boundary.
     MessageInjected {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         text: String,
     },
     /// Something worth showing that is not an error (retries, configuration
@@ -616,6 +628,8 @@ impl Event {
             Event::SessionSaved => "session_saved",
             Event::TitleChanged { .. } => "title_changed",
             Event::PlanUpdated { .. } => "plan_updated",
+            Event::MessageQueued { .. } => "message_queued",
+            Event::MessageDequeued { .. } => "message_dequeued",
             Event::MessageInjected { .. } => "message_injected",
             Event::Notice { .. } => "notice",
             Event::RunFinished { .. } => "run_finished",
@@ -772,6 +786,9 @@ pub enum Command {
     /// Accepted only while a run is active; rejected otherwise or when the
     /// message is empty, too large, or the queue is full.
     Inject { text: String },
+    /// Remove a pending user steering message from the active run's queue
+    /// before it is delivered to the next model turn.
+    Dequeue { id: String },
     /// Replace a past user message and run again from it: the active
     /// context is cut before that message (the context as it was is kept
     /// as a snapshot, and stays in the raw history), then `prompt` is
@@ -883,6 +900,7 @@ impl Command {
         match self {
             Command::Submit { .. } => "submit",
             Command::Inject { .. } => "inject",
+            Command::Dequeue { .. } => "dequeue",
             Command::Revise { .. } => "revise",
             Command::Cancel => "cancel",
             Command::SetModel { .. } => "set_model",

@@ -294,15 +294,19 @@ async fn command_inject_steers_active_run_and_reaches_next_model_turn() {
     })
     .unwrap();
 
-    let evs = until_event(&mut events, |e| matches!(e, Event::MessageInjected { .. })).await;
+    let evs = until_event(&mut events, |e| matches!(e, Event::MessageQueued { .. })).await;
     assert!(evs.iter().any(|e| matches!(
         &e.event,
-        Event::MessageInjected { text } if text == steering
+        Event::MessageQueued { text, .. } if text == steering
     )));
 
     // Unblock GateTool so turn 1 finishes and turn 2 begins.
     gate.notify_one();
     let rest = until_finished(&mut events).await;
+    assert!(rest.iter().any(|e| matches!(
+        &e.event,
+        Event::MessageInjected { text, .. } if text == steering
+    )));
     assert!(matches!(
         rest.last().unwrap().event,
         Event::RunFinished {
@@ -323,6 +327,90 @@ async fn command_inject_steers_active_run_and_reaches_next_model_turn() {
     assert!(
         turn2_user_texts.iter().any(|t| t == steering),
         "steering message missing from next turn: {turn2_user_texts:?}"
+    );
+
+    ctl.close().await;
+}
+
+#[tokio::test]
+async fn command_dequeue_removes_pending_message_before_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Notify::new());
+    let gate_for_tools = Arc::clone(&gate);
+    let factory: ToolFactory = Arc::new(move || {
+        vec![Box::new(GateTool {
+            gate: Arc::clone(&gate_for_tools),
+        })]
+    });
+
+    let (ctl, mut events, script) = open_controller(
+        &dir,
+        vec![
+            Reply::tool("g1", "Gate", json!({})),
+            Reply::text("normal reply"),
+        ],
+        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(factory),
+    )
+    .await;
+
+    ctl.send(Command::Submit {
+        prompt: Prompt::text("initial task"),
+    })
+    .unwrap();
+
+    until_event(&mut events, |e| matches!(e, Event::ToolStarted { .. })).await;
+
+    let cancelled_msg = "Never mind this";
+    ctl.send(Command::Inject {
+        text: cancelled_msg.to_string(),
+    })
+    .unwrap();
+
+    let queued_evs = until_event(&mut events, |e| matches!(e, Event::MessageQueued { .. })).await;
+    let queued_id = queued_evs
+        .iter()
+        .find_map(|e| match &e.event {
+            Event::MessageQueued { id, text } if text == cancelled_msg => Some(id.clone()),
+            _ => None,
+        })
+        .expect("expected MessageQueued with id");
+
+    ctl.send(Command::Dequeue {
+        id: queued_id.clone(),
+    })
+    .unwrap();
+    let dequeued_evs =
+        until_event(&mut events, |e| matches!(e, Event::MessageDequeued { .. })).await;
+    assert!(dequeued_evs.iter().any(|e| matches!(
+        &e.event,
+        Event::MessageDequeued { id } if id == &queued_id
+    )));
+
+    // Dequeueing the same id again is rejected.
+    assert!(ctl.send(Command::Dequeue { id: queued_id }).is_err());
+
+    gate.notify_one();
+    let rest = until_finished(&mut events).await;
+    assert!(
+        !rest
+            .iter()
+            .any(|e| matches!(&e.event, Event::MessageInjected { .. })),
+        "dequeued message must not be injected"
+    );
+
+    let reqs = script.requests();
+    assert_eq!(reqs.len(), 2);
+    let turn2_user_texts: Vec<String> = reqs[1]
+        .1
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .filter_map(|m| m.get_text().map(str::to_string))
+        .collect();
+    assert!(
+        !turn2_user_texts.iter().any(|t| t == cancelled_msg),
+        "dequeued message leaked into next turn: {turn2_user_texts:?}"
     );
 
     ctl.close().await;

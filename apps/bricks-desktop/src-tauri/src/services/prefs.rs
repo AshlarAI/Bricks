@@ -235,7 +235,7 @@ mod tests {
     fn preferences_round_trip_and_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
         let store = PrefsStore::at(dir.path().join("config.json"));
-        assert_eq!(store.get().left_width, 320, "defaults when absent");
+        assert_eq!(store.get().left_width, 250, "defaults when absent");
         let p = Preferences {
             theme: Theme::Dark,
             left_width: 9_000,

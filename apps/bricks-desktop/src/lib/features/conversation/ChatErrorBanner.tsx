@@ -73,7 +73,7 @@ export function ChatErrorBanner({
         data-slot="chat-error-banner"
         className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 backdrop-blur-md"
       >
-        <Marker className="flex-1 items-center text-ui text-foreground">
+        <Marker className="min-w-[12rem] flex-1 items-center text-ui text-foreground">
           <MarkerIcon className="mt-0 [&>svg]:size-4">
             {error.hookBlocked ? (
               <AnchorIcon aria-hidden="true" data-slot="chat-error-hook-icon" />
@@ -122,10 +122,10 @@ export function ChatErrorBanner({
                 </DialogHeader>
                 <ScrollArea
                   orientation="both"
-                  className="rounded-xl border border-border bg-surface"
+                  className="min-w-0 rounded-xl border border-border bg-surface"
                   viewportClass="max-h-[60vh]"
                 >
-                  <pre className="px-3 py-2 text-ui whitespace-pre-wrap text-muted-foreground">{error.detail}</pre>
+                  <pre className="px-3 py-2 text-ui whitespace-pre-wrap [overflow-wrap:anywhere] text-muted-foreground">{error.detail}</pre>
                 </ScrollArea>
               </DialogContent>
             </Dialog>

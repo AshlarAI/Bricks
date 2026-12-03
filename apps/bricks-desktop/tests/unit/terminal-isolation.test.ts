@@ -750,6 +750,12 @@ describe('terminal isolation', () => {
 			store.seed('p1', null);
 			expect(store.list('p1')).toHaveLength(1);
 		});
+
+		it('does not duplicate a terminal when seed runs after create', () => {
+			store.create('p1', null);
+			store.seed('p1', null);
+			expect(store.list('p1')).toHaveLength(1);
+		});
 	});
 
 	describe('shell lifecycle', () => {

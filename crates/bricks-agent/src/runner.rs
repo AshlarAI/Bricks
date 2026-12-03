@@ -254,7 +254,7 @@ pub(crate) async fn run_prepared_controlled(
             controls.finish();
         }
         repair_interrupted(agent, why);
-        inject_pending(agent, controls.as_deref());
+        inject_pending(agent, controls.as_deref(), Some(&event_tx)).await;
         if !capture.recorded
             && has_valid_run_progress(agent, capture.start_idx, &capture.tool_calls)
         {
@@ -886,7 +886,7 @@ async fn run_loop(
         }
 
         // Inject only between complete rounds, never between tool uses and results.
-        inject_pending(agent, controls);
+        inject_pending(agent, controls, Some(&event_tx)).await;
 
         if turn == 1 {
             agent.request_started();
@@ -1662,7 +1662,7 @@ async fn run_loop(
     if let Some(controls) = controls {
         controls.finish();
     }
-    inject_pending(agent, controls);
+    inject_pending(agent, controls, Some(&event_tx)).await;
     if save_session(agent).await? {
         let session_id = agent.session_id.clone().unwrap_or_default();
         let _ = event_tx

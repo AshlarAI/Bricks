@@ -26,6 +26,7 @@ import {
   type Conversation,
   type Draft,
   type DraftAttachment,
+  type QueuedMessage,
   type UserItem,
 } from '$lib/state/conversation'
 import ChatErrorBanner from '$lib/features/conversation/ChatErrorBanner'
@@ -55,6 +56,7 @@ import ContextGauge from '$lib/features/context/ContextGauge'
 import CommandPalette from '$lib/features/commands/CommandPalette'
 import QuitDialog from '$lib/features/commands/QuitDialog'
 import MentionPalette from './MentionPalette'
+import { QueuedMessages } from './QueuedMessages'
 import SkillPicker from './SkillPicker'
 import { selectionAfterRun, toggleSkill } from './skills'
 import { MentionFiles, useMentionFiles } from './mention-files'
@@ -743,6 +745,85 @@ export function Composer({ conversation }: ComposerProps) {
     createdForRef.current = null
   }
 
+  const [queueBusy, setQueueBusy] = useState(false)
+
+  async function removeQueued(message: QueuedMessage) {
+    if (!conversation || queueBusy) return
+    setRefusal(null)
+    setQueueBusy(true)
+    try {
+      await conversation.dequeue(message.id)
+    } catch (e) {
+      setRefusal(errorMessage(e))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  async function editQueued(message: QueuedMessage) {
+    if (!conversation || queueBusy) return
+    const originOwner = owner
+    setRefusal(null)
+    setQueueBusy(true)
+    try {
+      await conversation.dequeue(message.id)
+      updateDraft(originOwner, (curr) => ({
+        text: curr.text.trim() ? `${message.text}\n${curr.text}` : message.text,
+      }))
+      requestAnimationFrame(() => editorRef.current?.focus())
+    } catch (e) {
+      setRefusal(errorMessage(e))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
+  async function sendQueuedNow(message: QueuedMessage) {
+    if (!conversation || queueBusy) return
+    const target = conversation
+    setRefusal(null)
+    setQueueBusy(true)
+    try {
+      await target.dequeue(message.id)
+      const submitNow = () =>
+        app.command(target.sessionId, {
+          type: 'submit',
+          prompt: { blocks: [{ kind: 'text', text: message.text }] },
+        })
+      if (!target.running) {
+        const submitErr = await submitNow()
+        if (submitErr) setRefusal(submitErr)
+        return
+      }
+      // Watch the target conversation directly so the submit still fires even
+      // if the user switches tabs before `run_finished` arrives.
+      let submitted = false
+      const unsubscribe = target.subscribe(() => {
+        if (submitted || target.running) return
+        submitted = true
+        unsubscribe()
+        void submitNow()
+      })
+      const cancelErr = await app.command(target.sessionId, { type: 'cancel' })
+      if (cancelErr) {
+        submitted = true
+        unsubscribe()
+        setRefusal(cancelErr)
+        return
+      }
+      if (!target.running && !submitted) {
+        submitted = true
+        unsubscribe()
+        const submitErr = await submitNow()
+        if (submitErr) setRefusal(submitErr)
+      }
+    } catch (e) {
+      setRefusal(errorMessage(e))
+    } finally {
+      setQueueBusy(false)
+    }
+  }
+
   async function inject() {
     if (!canInject || !conversation) {
       if (running && blocked) setRefusal(t('composer.removeTheFailedAttachmentsToSend'))
@@ -765,6 +846,8 @@ export function Composer({ conversation }: ComposerProps) {
   }
 
   async function send() {
+    setDismissedFor(null)
+    setMentionDismissedFor(null)
     if (isSlashLine) return runSlashDraft()
     if (running) return inject()
     if (!canSend) {
@@ -1116,12 +1199,14 @@ export function Composer({ conversation }: ComposerProps) {
 
   function openSkills() {
     setRefusal(null)
+    if (paletteOpen) setDismissedFor(draft.text)
+    if (mentionOpen) setMentionDismissedFor(draft.text)
     setSkillsOpen(true)
   }
 
-  function closeSkills() {
+  function closeSkills(restoreFocus = true) {
     setSkillsOpen(false)
-    editorRef.current?.focus()
+    if (restoreFocus) editorRef.current?.focus()
   }
 
   /** Adds a skill to the next message, or removes it when already chosen (no file is touched). */
@@ -1144,7 +1229,7 @@ export function Composer({ conversation }: ComposerProps) {
   const paletteItems: SlashCommandInfo[] = slashCommands
     ? filterCommands(slashCommands, paletteName ?? '')
     : []
-  const paletteOpen = paletteName !== null && editable && dismissedFor !== draft.text
+  const paletteOpen = !skillsOpen && paletteName !== null && editable && dismissedFor !== draft.text
   const activeIndex = Math.min(paletteIndex, Math.max(paletteItems.length - 1, 0))
   const activeCommand: SlashCommandInfo | undefined = paletteItems[activeIndex]
   const paletteListShown =
@@ -1159,7 +1244,7 @@ export function Composer({ conversation }: ComposerProps) {
   const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null)
 
   const mention: MentionToken | null = editable ? mentionAt(draft.text, caret) : null
-  const mentionOpen = mention !== null && !paletteOpen && mentionDismissedFor !== draft.text
+  const mentionOpen = !skillsOpen && mention !== null && !paletteOpen && mentionDismissedFor !== draft.text
   const mentionActiveIndex = Math.min(mentionIndex, Math.max(filesState.items.length - 1, 0))
   const mentionActive: ProjectFileEntry | undefined = filesState.items[mentionActiveIndex]
 
@@ -1263,6 +1348,8 @@ export function Composer({ conversation }: ComposerProps) {
     const next = removeMention(current.text, token)
     updateDraft(targetOwner, () => ({ text: next.text }))
     setMentionIndex(0)
+    setDismissedFor(null)
+    setMentionDismissedFor(null)
     moveCaret(next.caret)
     const path = projectEntryPath(root.path, entry.path)
     let found: 'file' | 'folder' | 'missing'
@@ -1376,6 +1463,9 @@ export function Composer({ conversation }: ComposerProps) {
     updateDraft(owner, () => ({ text: value }))
     setPaletteIndex(0)
     setMentionIndex(0)
+    setDismissedFor(null)
+    setMentionDismissedFor(null)
+    if (skillsOpen) setSkillsOpen(false)
     setCaret(nextCaret)
     // Typing `/` opens the palette: a list that failed to load is asked again then.
     if (value === '/') void slashRegistry.load()
@@ -1405,6 +1495,9 @@ export function Composer({ conversation }: ComposerProps) {
   useEffect(() => {
     const saved = cursor.end()
     if (saved) updateDraftFor(saved.owner, setLocalDraft, () => ({ text: saved.text }))
+    setDismissedFor(null)
+    setMentionDismissedFor(null)
+    setSkillsOpen(false)
     // A new conversation's text: the caret is at its end until the editor reports otherwise.
     setCaret(draftTextRef.current.length)
     editorRef.current?.focus()
@@ -1489,6 +1582,16 @@ export function Composer({ conversation }: ComposerProps) {
             </div>
           )}
 
+          {conversation && conversation.queuedMessages.length > 0 && (
+            <QueuedMessages
+              messages={conversation.queuedMessages}
+              busy={queueBusy || sending}
+              onSendNow={(msg) => void sendQueuedNow(msg)}
+              onEdit={(msg) => void editQueued(msg)}
+              onRemove={(msg) => void removeQueued(msg)}
+            />
+          )}
+
           <div
             className={cn(
               'relative z-10 mx-1 mt-1 flex flex-col rounded-xl border border-border bg-card shadow-composer transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-md',
@@ -1533,13 +1636,16 @@ export function Composer({ conversation }: ComposerProps) {
             )}
 
             {dragging && (
-              <p className="px-4 pt-3 text-sm text-muted-foreground">
+              <p className={cn('px-4 pt-3 text-sm text-muted-foreground', running ? 'pr-20' : 'pr-12')}>
                 {t('composer.dropTheFilesToAttachThem')}
               </p>
             )}
 
             {draft.attachments.length > 0 && (
-              <ul className="flex flex-wrap gap-1.5 px-3 pt-2.5 pr-12" aria-label={t('common.attachments')}>
+              <ul
+                className={cn('flex flex-wrap gap-1.5 px-3 pt-2.5', running ? 'pr-20' : 'pr-12')}
+                aria-label={t('common.attachments')}
+              >
                 {draft.attachments.map((attachment) => (
                   <li key={attachment.id}>
                     <AttachmentChip
@@ -1554,7 +1660,7 @@ export function Composer({ conversation }: ComposerProps) {
 
             {draft.skills.length > 0 && (
               <ul
-                className="flex flex-wrap gap-1.5 px-3 pt-2.5 pr-12"
+                className={cn('flex flex-wrap gap-1.5 px-3 pt-2.5', running ? 'pr-20' : 'pr-12')}
                 aria-label={t('composer.skillsForTheNextMessage')}
               >
                 {draft.skills.map((name) => (
@@ -1684,6 +1790,13 @@ export function Composer({ conversation }: ComposerProps) {
               level={effortEffective}
               models={app.models}
               disabled={!editable}
+              rejectedAt={
+                conversation?.lastRejection &&
+                (conversation.lastRejection.command === 'set_model' ||
+                  conversation.lastRejection.command === 'set_reasoning')
+                  ? conversation.lastRejection.at
+                  : null
+              }
               onPick={pickModel}
             />
             <div className="ml-auto flex items-center gap-1.5">

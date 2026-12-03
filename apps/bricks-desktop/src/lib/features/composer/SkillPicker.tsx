@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Command, CommandInput, CommandItem, CommandList } from '$lib/components/ui/command'
 import { Button } from '$lib/components/ui/button'
-import { XIcon } from 'lucide-react'
+import { CheckIcon, XIcon } from 'lucide-react'
 import { app } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
 import { errorMessage, skillsCatalog } from '$lib/ipc/client'
@@ -19,7 +19,7 @@ export interface SkillPickerProps {
   projectId: string | null
   selected: string[]
   onToggle: (name: string) => void
-  onClose: () => void
+  onClose: (restoreFocus?: boolean) => void
 }
 
 export function SkillPicker({ conversation, projectId, selected, onToggle, onClose }: SkillPickerProps) {
@@ -32,7 +32,10 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
   const [catalogListing, setCatalogListing] = useState<SkillsListing | null>(null)
   /** When the latest request was sent: only an engine answer after it counts. */
   const [requestedAt, setRequestedAt] = useState(() => Date.now())
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   /** Requests in flight: an answer to a superseded request is dropped. */
   const seqRef = useRef(0)
   /** The pause after typing, before the request. */
@@ -103,10 +106,22 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
     }
   }, [scheduleRequest])
 
+  useEffect(() => {
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target
+      if (target instanceof Node && containerRef.current?.contains(target)) return
+      onCloseRef.current(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [])
+
   return (
     <div
+      ref={containerRef}
       role="group"
       aria-label={t('composer.skillsForTheNextMessage')}
+      onKeyDown={onEscape}
       className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-float"
     >
       <Command shouldFilter={false} className="bg-transparent p-0">
@@ -137,25 +152,29 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
                 : t('composer.noUsableSkillsHere')}
             </p>
           ) : (
-            choices.map((skill) => (
-              <CommandItem
-                key={skill.name}
-                value={skill.name}
-                onSelect={() => onToggle(skill.name)}
-                data-checked={selected.includes(skill.name)}
-                className="gap-2"
-              >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-mono text-sm">{skill.name}</span>
-                  {skill.description && (
-                    <span className="truncate text-xs text-muted-foreground">{skill.description}</span>
+            choices.map((skill) => {
+              const isSelected = selected.includes(skill.name)
+              return (
+                <CommandItem
+                  key={skill.name}
+                  value={skill.name}
+                  onSelect={() => onToggle(skill.name)}
+                  data-checked={isSelected}
+                  className="gap-2"
+                >
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-mono text-sm">{skill.name}</span>
+                    {skill.description && (
+                      <span className="truncate text-xs text-muted-foreground">{skill.description}</span>
+                    )}
+                  </span>
+                  {skill.active && (
+                    <span className="shrink-0 text-xs text-muted-foreground">{t('composer.active')}</span>
                   )}
-                </span>
-                {skill.active && (
-                  <span className="shrink-0 text-xs text-muted-foreground">{t('composer.active')}</span>
-                )}
-              </CommandItem>
-            ))
+                  {isSelected && <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />}
+                </CommandItem>
+              )
+            })
           )}
         </CommandList>
       </Command>
@@ -169,7 +188,7 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
             <span className="break-words">{t('composer.onlyTheFirstResultsAreShown')}</span>
           )}
         </div>
-        <Button variant="ghost" size="sm" onClick={onClose} onKeyDown={onEscape}>
+        <Button variant="ghost" size="sm" onClick={() => onClose(true)} onKeyDown={onEscape}>
           <XIcon aria-hidden="true" />
           {t('common.close')}
         </Button>

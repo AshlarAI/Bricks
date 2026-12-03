@@ -467,7 +467,9 @@ export type Event =
   | { type: 'session_saved' }
   | { type: 'title_changed'; title: string }
   | { type: 'plan_updated'; plan: PlanState }
-  | { type: 'message_injected'; text: string }
+  | { type: 'message_queued'; id: string; text: string }
+  | { type: 'message_dequeued'; id: string }
+  | { type: 'message_injected'; id?: string; text: string }
   | { type: 'notice'; message: string }
   | {
       type: 'run_finished'
@@ -625,6 +627,7 @@ export interface Prompt {
 export type Command =
   | { type: 'submit'; prompt: Prompt }
   | { type: 'inject'; text: string }
+  | { type: 'dequeue'; id: string }
   /**
    * Replaces the user message at `user_index` (among the user-role messages of the
    * active history; `original` is its text as shown) and runs again from it.

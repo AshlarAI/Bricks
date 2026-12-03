@@ -5,6 +5,7 @@
 // reports about its sandbox (`ui/report`) is shown under it.
 import { useEffect, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '$lib/components/ui/dialog'
+import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import * as ipc from '$lib/ipc/client'
 
@@ -100,48 +101,52 @@ export function McpAppDialog({ server, tool, projectId, onClose }: McpAppDialogP
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-4 sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-4 overflow-hidden sm:max-w-2xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle>
             {server} · {tool}
           </DialogTitle>
         </DialogHeader>
-        {error ? (
-          <p role="alert" className="text-sm text-pretty text-destructive">
-            {error}
-          </p>
-        ) : html ? (
-          <iframe
-            ref={frameRef}
-            title={t('settings.mcpAppFrame', { tool })}
-            sandbox="allow-scripts"
-            referrerPolicy="no-referrer"
-            srcDoc={html}
-            className="h-80 w-full rounded-lg border border-border bg-white"
-          />
-        ) : null}
-        {report && (
-          <div className="flex flex-col gap-1">
-            <span className="text-caption font-medium text-muted-foreground">
-              {t('settings.mcpAppIsolation')}
-            </span>
-            <pre className="rounded-lg bg-muted p-2 font-mono text-caption whitespace-pre-wrap">
-              {Object.entries(report)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join('\n')}
-            </pre>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="flex flex-col gap-4 pr-3">
+            {error ? (
+              <p role="alert" className="text-sm text-pretty text-destructive">
+                {error}
+              </p>
+            ) : html ? (
+              <iframe
+                ref={frameRef}
+                title={t('settings.mcpAppFrame', { tool })}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                srcDoc={html}
+                className="h-80 w-full shrink-0 rounded-lg border border-border bg-white"
+              />
+            ) : null}
+            {report && (
+              <div className="flex flex-col gap-1">
+                <span className="text-caption font-medium text-muted-foreground">
+                  {t('settings.mcpAppIsolation')}
+                </span>
+                <pre className="rounded-lg bg-muted p-2 font-mono text-caption whitespace-pre-wrap">
+                  {Object.entries(report)
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join('\n')}
+                </pre>
+              </div>
+            )}
+            {calls.length > 0 && (
+              <div className="flex flex-col gap-1">
+                <span className="text-caption font-medium text-muted-foreground">
+                  {t('settings.mcpAppCalls')}
+                </span>
+                <pre className="rounded-lg bg-muted p-2 font-mono text-caption whitespace-pre-wrap">
+                  {calls.join('\n')}
+                </pre>
+              </div>
+            )}
           </div>
-        )}
-        {calls.length > 0 && (
-          <div className="flex flex-col gap-1">
-            <span className="text-caption font-medium text-muted-foreground">
-              {t('settings.mcpAppCalls')}
-            </span>
-            <pre className="rounded-lg bg-muted p-2 font-mono text-caption whitespace-pre-wrap">
-              {calls.join('\n')}
-            </pre>
-          </div>
-        )}
+        </ScrollArea>
       </DialogContent>
     </Dialog>
   )

@@ -44,9 +44,11 @@ function plain(text: string): string {
 export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps) {
   const language = useLanguage()
   const [active, setActive] = useState<string | null>(null)
+  const [hovered, setHovered] = useState<{ key: string; left: number; top: number } | null>(null)
 
   const marksRef = useRef(marks)
   marksRef.current = marks
+  const cancelAlignRef = useRef<(() => void) | null>(null)
 
   const turnOf = useCallback(
     (key: string): HTMLElement | null => {
@@ -59,7 +61,7 @@ export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps)
   const measure = useCallback(() => {
     const el = scroller
     const currentMarks = marksRef.current
-    if (!el || currentMarks.length === 0) return
+    if (!el || el.clientHeight === 0 || el.clientWidth === 0 || currentMarks.length === 0) return
     const line = el.getBoundingClientRect().top + el.clientHeight * 0.35
     let current: string | null = null
     let firstRendered: string | null = null
@@ -80,17 +82,22 @@ export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps)
     const el = scroller
     if (!el) return
     let frame = 0
-    const onScroll = () => {
+    const scheduleMeasure = () => {
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
         measure()
       })
     }
-    el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('scroll', scheduleMeasure, { passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
+    ro?.observe(el)
     return () => {
-      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scroll', scheduleMeasure)
+      ro?.disconnect()
       cancelAnimationFrame(frame)
+      cancelAlignRef.current?.()
+      cancelAlignRef.current = null
     }
   }, [scroller, measure])
 
@@ -99,6 +106,8 @@ export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps)
   }, [scroller, marks.length, measure])
 
   function go(key: string) {
+    cancelAlignRef.current?.()
+    cancelAlignRef.current = null
     const turn = turnOf(key)
     if (!turn) {
       if (onJumpToTurn) {
@@ -113,8 +122,73 @@ export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps)
     const margin = parseFloat(getComputedStyle(turn).scrollMarginTop) || 0
     const top =
       turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - margin
-    scroller.scrollTo({ top, behavior: reduced ? 'auto' : 'smooth' })
+    let cancelled = false
+    let rafId = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cancel = () => {
+      cancelled = true
+      cancelAnimationFrame(rafId)
+      clearTimeout(timer)
+      scroller.removeEventListener('scrollend', onScrollEnd)
+      scroller.removeEventListener('wheel', cancel)
+      scroller.removeEventListener('touchstart', cancel)
+      if (cancelAlignRef.current === cancel) cancelAlignRef.current = null
+    }
+    const settle = (remaining: number) => {
+      if (cancelled) return
+      rafId = requestAnimationFrame(() => {
+        if (cancelled || scroller.clientHeight === 0 || scroller.clientWidth === 0) {
+          cancel()
+          return
+        }
+        const currentTurn = turnOf(key)
+        if (!currentTurn) {
+          cancel()
+          return
+        }
+        const currentMargin = parseFloat(getComputedStyle(currentTurn).scrollMarginTop) || 0
+        const delta =
+          currentTurn.getBoundingClientRect().top - scroller.getBoundingClientRect().top - currentMargin
+        if (Math.abs(delta) > 2 && remaining > 0) {
+          scroller.scrollTop += delta
+          settle(remaining - 1)
+        } else {
+          cancel()
+        }
+      })
+    }
+    const onScrollEnd = () => {
+      clearTimeout(timer)
+      scroller.removeEventListener('scrollend', onScrollEnd)
+      settle(4)
+    }
+    cancelAlignRef.current = cancel
+    scroller.addEventListener('wheel', cancel, { passive: true })
+    scroller.addEventListener('touchstart', cancel, { passive: true })
+    if (reduced) {
+      scroller.scrollTo({ top, behavior: 'auto' })
+      settle(4)
+    } else {
+      scroller.addEventListener('scrollend', onScrollEnd, { once: true })
+      timer = setTimeout(onScrollEnd, 550)
+      scroller.scrollTo({ top, behavior: 'smooth' })
+    }
     setActive(key)
+  }
+
+  function positionCard(button: HTMLButtonElement, key: string) {
+    const rect = button.getBoundingClientRect()
+    const cardEl = button.querySelector<HTMLElement>(':scope > span[aria-hidden="true"]')
+    const cardHeight = cardEl?.getBoundingClientRect().height || 120
+    const pad = 8
+    const centerY = rect.top + rect.height / 2
+    const maxTop = Math.max(pad, window.innerHeight - cardHeight - pad)
+    const top = Math.min(Math.max(pad, centerY - cardHeight / 2), maxTop)
+    setHovered({ key, left: rect.right + 4, top })
+  }
+
+  function clearCard(key: string) {
+    setHovered((curr) => (curr?.key === key ? null : curr))
   }
 
   /** One tab stop for the whole rail: the arrows move between grains, Enter goes. */
@@ -147,42 +221,50 @@ export function MessageRail({ marks, scroller, onJumpToTurn }: MessageRailProps)
   if (marks.length <= 1) return null
 
   return (
-    <nav
-      aria-label={t('conversation.messageRail')}
-      className="pointer-events-none absolute top-1/2 left-1 z-10 hidden max-h-[70%] -translate-y-1/2 flex-col items-center @[54rem]:flex"
-    >
-      {marks.map((mark, index) => (
-        <button
-          key={mark.key}
-          type="button"
-          data-mark={mark.key}
-          tabIndex={focusable === mark.key ? 0 : -1}
-          className="group pointer-events-auto relative flex h-3.5 min-h-1 w-7 shrink items-center justify-center focus-visible:outline-none"
-          aria-label={`${mark.label} · ${position(mark)}`}
-          aria-current={active === mark.key ? 'true' : undefined}
-          onClick={() => go(mark.key)}
-          onKeyDown={(event) => onKeyDown(event, index)}
-        >
-          <span
-            className={cn(
-              'h-1.5 w-3 rounded-full transition-[background-color,transform] duration-150 group-hover:scale-125 group-focus-visible:ring-2 group-focus-visible:ring-ring',
-              active === mark.key ? 'bg-foreground/55' : 'bg-muted-foreground/25 group-hover:bg-muted-foreground/60',
-            )}
-          />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none invisible absolute top-1/2 left-8 z-20 flex w-72 -translate-y-1/2 flex-col gap-1.5 rounded-2xl border border-border-subtle bg-popover px-4 py-3 text-left text-popover-foreground opacity-0 shadow-float transition-opacity duration-100 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100"
+    <div className="pointer-events-none absolute inset-y-0 left-1 z-10 hidden items-center @[54rem]:flex">
+      <nav
+        aria-label={t('conversation.messageRail')}
+        onScroll={() => setHovered(null)}
+        className="scrollbar-none pointer-events-auto flex max-h-[70%] flex-col items-center overflow-y-auto py-1"
+      >
+        {marks.map((mark, index) => (
+          <button
+            key={mark.key}
+            type="button"
+            data-mark={mark.key}
+            tabIndex={focusable === mark.key ? 0 : -1}
+            className="group relative flex h-3.5 min-h-2.5 w-7 shrink-0 items-center justify-center focus-visible:outline-none"
+            aria-label={`${mark.label} · ${position(mark)}`}
+            aria-current={active === mark.key ? 'true' : undefined}
+            onClick={() => go(mark.key)}
+            onMouseEnter={(event) => positionCard(event.currentTarget, mark.key)}
+            onMouseLeave={() => clearCard(mark.key)}
+            onFocus={(event) => positionCard(event.currentTarget, mark.key)}
+            onBlur={() => clearCard(mark.key)}
+            onKeyDown={(event) => onKeyDown(event, index)}
           >
-            <span className="truncate text-ui font-medium">{mark.label}</span>
-            {mark.answer && <span className="line-clamp-3 text-compact text-muted-foreground">{plain(mark.answer)}</span>}
-            <span className="mt-0.5 flex items-center justify-between gap-3 text-caption text-muted-foreground tabular-nums">
-              <span>{position(mark)}</span>
-              {mark.at && <span className="truncate">{when.format(new Date(mark.at))}</span>}
+            <span
+              className={cn(
+                'h-1.5 w-3 rounded-full transition-[background-color,transform] duration-150 group-hover:scale-125 group-focus-visible:ring-2 group-focus-visible:ring-ring',
+                active === mark.key ? 'bg-foreground/55' : 'bg-muted-foreground/25 group-hover:bg-muted-foreground/60',
+              )}
+            />
+            <span
+              aria-hidden="true"
+              style={hovered?.key === mark.key ? { left: hovered.left, top: hovered.top } : undefined}
+              className="pointer-events-none invisible fixed z-30 flex w-72 flex-col gap-1.5 rounded-2xl border border-border-subtle bg-popover px-4 py-3 text-left text-popover-foreground opacity-0 shadow-float transition-opacity duration-100 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100"
+            >
+              <span className="truncate text-ui font-medium">{mark.label}</span>
+              {mark.answer && <span className="line-clamp-3 text-compact text-muted-foreground">{plain(mark.answer)}</span>}
+              <span className="mt-0.5 flex items-center justify-between gap-3 text-caption text-muted-foreground tabular-nums">
+                <span>{position(mark)}</span>
+                {mark.at && <span className="truncate">{when.format(new Date(mark.at))}</span>}
+              </span>
             </span>
-          </span>
-        </button>
-      ))}
-    </nav>
+          </button>
+        ))}
+      </nav>
+    </div>
   )
 }
 

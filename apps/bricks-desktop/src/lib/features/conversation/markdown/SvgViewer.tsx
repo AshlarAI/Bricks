@@ -358,12 +358,11 @@ export function SvgViewer({
   function renderViewport(fullscreen = false) {
     return (
       <div
-        className={cn('relative overflow-hidden', !fullscreen && 'mx-auto w-full')}
-        style={
-          fullscreen
-            ? { height: `calc(100dvh - ${showSource && source !== undefined ? '25rem' : '8rem'})` }
-            : inlineStyle
-        }
+        className={cn(
+          'relative overflow-hidden',
+          fullscreen ? 'min-h-48 w-full flex-1' : 'mx-auto w-full',
+        )}
+        style={fullscreen ? undefined : inlineStyle}
       >
         <div className="size-full origin-center" style={{ transform }}>
           <iframe
@@ -394,11 +393,17 @@ export function SvgViewer({
     )
   }
 
-  function renderSourceView() {
+  function renderSourceView(fullscreen = false) {
     if (!showSource || source === undefined) return null
     return (
-      <CodeBlock.Root size="sm" className="rounded-none border-0 border-t border-border bg-code-bg text-code-foreground">
-        <CodeBlock.Content lineNumbers className="max-h-80">
+      <CodeBlock.Root
+        size="sm"
+        className={cn(
+          'rounded-none border-0 border-t border-border bg-code-bg text-code-foreground',
+          fullscreen && 'shrink-0',
+        )}
+      >
+        <CodeBlock.Content lineNumbers className={fullscreen ? 'max-h-[35dvh]' : 'max-h-80'}>
           {sourceLines.map((line, index) => (
             <CodeBlock.Line key={index} code={line} />
           ))}
@@ -430,13 +435,13 @@ export function SvgViewer({
         {!expanded && renderSourceView()}
       </figure>
       <Dialog open={expanded && options.allowFullscreen} onOpenChange={setExpanded}>
-        <DialogContent className="flex h-[100dvh] w-screen max-w-none flex-col gap-2 rounded-none sm:max-w-none">
-          <DialogHeader>
+        <DialogContent className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col gap-2 overflow-y-auto rounded-none sm:max-w-none">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="text-center text-ui">{title}</DialogTitle>
           </DialogHeader>
-          {renderControls(true)}
+          <div className="shrink-0">{renderControls(true)}</div>
           {frame.svg && renderViewport(true)}
-          {renderSourceView()}
+          {renderSourceView(true)}
         </DialogContent>
       </Dialog>
     </>

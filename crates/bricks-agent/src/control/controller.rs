@@ -1943,14 +1943,34 @@ impl Controller {
                 let Some((run_id, controls)) = self.active_stream_controls() else {
                     return self.reject(&cmd, "no run is in progress".into());
                 };
-                match controls.try_inject(text.clone()) {
-                    Ok(()) => {
-                        self.inner
-                            .queue
-                            .push_now(Some(&run_id), Event::MessageInjected { text: text.clone() });
+                match controls.try_inject_user(text.clone()) {
+                    Ok(id) => {
+                        self.inner.queue.push_now(
+                            Some(&run_id),
+                            Event::MessageQueued {
+                                id,
+                                text: text.clone(),
+                            },
+                        );
                         Ok(())
                     }
                     Err(refusal) => self.reject(&cmd, refusal.to_string()),
+                }
+            }
+            Command::Dequeue { ref id } => {
+                let Some((run_id, controls)) = self.active_stream_controls() else {
+                    return self.reject(&cmd, "no run is in progress".into());
+                };
+                if controls.remove_queued(id).is_some() {
+                    self.inner
+                        .queue
+                        .push_now(Some(&run_id), Event::MessageDequeued { id: id.clone() });
+                    Ok(())
+                } else {
+                    self.reject(
+                        &cmd,
+                        "queued message not found or already delivered".into(),
+                    )
                 }
             }
             Command::Compact | Command::ClearContext | Command::Resume { .. } => {
@@ -2543,6 +2563,10 @@ async fn translate(
                     status: Some(tool_status_name(status).into()),
                 }
             }
+            AgentEvent::MessageInjected { id, text } => Event::MessageInjected {
+                id: Some(id),
+                text,
+            },
             AgentEvent::TurnComplete { usage, .. } => {
                 turns += 1;
                 Event::Usage {
