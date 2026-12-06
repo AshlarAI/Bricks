@@ -10,6 +10,7 @@ readme = "../../README.md"
 
 [dependencies]
 bricks-types = { workspace = true }
+bricks-docs = { workspace = true }
 bricks-provider = { workspace = true }
 bricks-tools = { workspace = true }
 bricks-skills = { workspace = true }

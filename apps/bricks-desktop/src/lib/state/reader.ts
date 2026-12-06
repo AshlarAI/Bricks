@@ -126,7 +126,6 @@ export class ReaderTab {
   readonly path: string
   /** The path sent to Rust for every window of this tab. */
   readonly request: string
-  readonly isMarkdown: boolean
   readonly isSvg: boolean
 
   /** The canonical absolute path once Rust has read the file; until then the path asked. */
@@ -157,12 +156,16 @@ export class ReaderTab {
     this.request = init.request
     this.title = baseName(init.path) || baseName(init.request)
     this.id = `${init.sessionId}|${init.agentId}|${init.request}`
-    this.isMarkdown = MARKDOWN.test(init.path)
     this.isSvg = /\.svg$/i.test(init.path)
     this.opsOf = opsOf
     this.itemsOf = itemsOf
     this.fullPath = init.request
     this.keys = [init.request]
+  }
+
+  /** Whether the tab renders a Markdown preview (native `.md` or extracted document). */
+  get isMarkdown(): boolean {
+    return MARKDOWN.test(this.path) || this.language === 'markdown'
   }
 
   /** Whether the path was given relative to the workspace. */

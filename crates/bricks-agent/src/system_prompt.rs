@@ -362,15 +362,16 @@ fn english_list(items: &[&str]) -> String {
 }
 
 /// Exploration, editing, and shell guidance naming only the announced tools
-/// among `Glob`, `Grep`, `Read`, `Edit`, `Write`, and `Bash`.
+/// among `Glob`, `Grep`, `Read`, `Edit`, `Write`, `DocBuild`, and `Bash`.
 fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     let explore: Vec<&str> = ["Glob", "Grep", "Read"]
         .into_iter()
         .filter(|t| has(t))
         .collect();
     let edit: Vec<&str> = ["Edit", "Write"].into_iter().filter(|t| has(t)).collect();
-    let shell =
-        has("Bash").then_some("Bash (including background work) when dedicated tools do not fit");
+    let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
+    let shell = has("Bash")
+        .then_some("Bash (including background work) when dedicated tools do not fit".to_string());
 
     let explore_part = (!explore.is_empty()).then(|| {
         format!(
@@ -378,18 +379,32 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
             english_list(&explore)
         )
     });
-    let edit_part = (!edit.is_empty())
-        .then(|| format!("{} after reading the relevant context", english_list(&edit)));
+    let mut use_parts: Vec<String> = Vec::new();
+    if !edit.is_empty() {
+        use_parts.push(format!(
+            "{} after reading the relevant context",
+            english_list(&edit)
+        ));
+    }
+    if let Some(doc) = doc_build {
+        use_parts.push(doc);
+    }
+    if let Some(sh) = shell {
+        use_parts.push(sh);
+    }
+    let use_refs: Vec<&str> = use_parts.iter().map(String::as_str).collect();
+    let use_part = match use_refs.as_slice() {
+        [] => None,
+        [one] => Some(one.to_string()),
+        [first, second] => Some(format!("{first}, and {second}")),
+        [rest @ .., end] => Some(format!("{}, and {end}", rest.join(", "))),
+    };
 
-    match (explore_part, edit_part, shell) {
-        (Some(ex), Some(ed), Some(sh)) => Some(format!("- {ex}; use {ed}, and {sh}.")),
-        (Some(ex), Some(ed), None) => Some(format!("- {ex}; use {ed}.")),
-        (Some(ex), None, Some(sh)) => Some(format!("- {ex}; use {sh}.")),
-        (Some(ex), None, None) => Some(format!("- {ex}.")),
-        (None, Some(ed), Some(sh)) => Some(format!("- Use {ed}, and {sh}.")),
-        (None, Some(ed), None) => Some(format!("- Use {ed}.")),
-        (None, None, Some(sh)) => Some(format!("- Use {sh}.")),
-        (None, None, None) => None,
+    match (explore_part, use_part) {
+        (Some(ex), Some(us)) => Some(format!("- {ex}; use {us}.")),
+        (Some(ex), None) => Some(format!("- {ex}.")),
+        (None, Some(us)) => Some(format!("- Use {us}.")),
+        (None, None) => None,
     }
 }
 
@@ -708,6 +723,7 @@ mod tests {
         "Read",
         "Edit",
         "Write",
+        "DocBuild",
         "Bash",
         "browser_read_page",
         "memory_search",
@@ -750,6 +766,7 @@ mod tests {
                     "Read",
                     "Edit",
                     "Write",
+                    "DocBuild",
                     "Bash",
                     "memory_search",
                     "memory_write",
@@ -835,6 +852,7 @@ mod tests {
             "Edit",
             "ApplyPatch",
             "Write",
+            "DocBuild",
             "Bash",
             "Job",
             "ViewImage",
@@ -876,6 +894,20 @@ mod tests {
         assert!(
             f.contains(
                 "- Use Edit after reading the relevant context, and Bash (including background work) when dedicated tools do not fit."
+            ),
+            "{f}"
+        );
+
+        let f = bricks_foundation(&tools(&["DocBuild"]));
+        assert!(
+            f.contains("- Use DocBuild for office and PDF documents."),
+            "{f}"
+        );
+
+        let f = bricks_foundation(&tools(&["Read", "DocBuild"]));
+        assert!(
+            f.contains(
+                "- Explore with Read, batching independent lookups; use DocBuild for office and PDF documents."
             ),
             "{f}"
         );

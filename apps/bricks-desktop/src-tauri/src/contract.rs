@@ -372,12 +372,13 @@ pub struct SavedAttachment {
     pub bytes: u64,
 }
 
-/// Kind of an attachment copy: an image sent as an image block, or UTF-8 text.
+/// Kind of an attachment copy: an image sent as an image block, UTF-8 text, or a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AttachmentKind {
     Image,
     Text,
+    Document,
 }
 
 /// Where an attachment copy is kept: a draft (not sent yet) or a session.

@@ -9,6 +9,7 @@ tools:
     - Write
     - Edit
     - ApplyPatch
+    - DocBuild
     - Agent
     - Managent
     - Messagent

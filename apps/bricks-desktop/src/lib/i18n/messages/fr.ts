@@ -787,6 +787,7 @@ export const fr: Record<MessageKey, Message> = {
 	'permissions.ask': 'Demander',
 	'permissions.commandsAndSubAgents': 'Commandes et sous-agents',
 	'permissions.everythingAllowed': 'Tout autorisé',
+	'permissions.executeRecommended': 'EXECUTE (recommandé)',
 	'permissions.network': 'Réseau',
 	'permissions.notChosen': 'Non choisi',
 	'permissions.perAction': 'Par action',

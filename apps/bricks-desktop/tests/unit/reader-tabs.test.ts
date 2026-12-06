@@ -270,4 +270,24 @@ describe('windows', () => {
 		reader.rememberScroll('absent', 5);
 		expect(tab.scrollTop).toBe(120);
 	});
+
+	it('a document rendered as markdown enables preview mode once loaded', async () => {
+		const pending = manualRead();
+		const reader = new ReaderStore(pending.read);
+		const tab = reader.open({ ...target, path: '/Users/test/Desktop/Outils-Bricks.docx', absolute: '/Users/test/Desktop/Outils-Bricks.docx' });
+		expect(tab.isMarkdown).toBe(false);
+		expect(tab.modes).toEqual(['source']);
+		pending.pending[0].resolve({
+			path: '/Users/test/Desktop/Outils-Bricks.docx',
+			start: 1,
+			lines: ['# Title', '', 'Body'],
+			totalLines: 3,
+			truncated: false,
+			language: 'markdown',
+			absolute: '/Users/test/Desktop/Outils-Bricks.docx',
+		});
+		await settle();
+		expect(tab.isMarkdown).toBe(true);
+		expect(tab.modes).toEqual(['source', 'preview']);
+	});
 });

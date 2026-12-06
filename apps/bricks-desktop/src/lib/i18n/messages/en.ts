@@ -788,6 +788,7 @@ export const en = {
 	'permissions.ask': 'Ask',
 	'permissions.commandsAndSubAgents': 'Commands and sub-agents',
 	'permissions.everythingAllowed': 'Everything allowed',
+	'permissions.executeRecommended': 'EXECUTE (recommended)',
 	'permissions.network': 'Network',
 	'permissions.notChosen': 'Not chosen',
 	'permissions.perAction': 'Per action',

@@ -1,0 +1,24 @@
+[package]
+name = "bricks-docs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust native document reader and builder (PDF, DOCX, XLSX, PPTX, ODT, ODS) for Bricks"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+calamine = "0.39"
+umya-spreadsheet = "2"
+docx-rs = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+lopdf = "0.34"
+pdf-extract = "0.7"
+printpdf = "0.7"
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -19,6 +19,8 @@ use bricks_types::{ContentBlock, ImageSource};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+const MAX_ATTACHED_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
+
 /// Bounds of what one submission attaches.
 #[derive(Debug, Clone, Copy)]
 pub struct AttachLimits {
@@ -126,6 +128,45 @@ pub fn convert(
                 let budget = limits
                     .max_file_bytes
                     .min(limits.max_total_bytes.saturating_sub(total));
+                if bricks_docs::detect_format(&abs).is_some() {
+                    drop(file);
+                    if size > MAX_ATTACHED_DOCUMENT_BYTES {
+                        return Err(format!(
+                            "document `{path}` is too large ({} MB max)",
+                            MAX_ATTACHED_DOCUMENT_BYTES / (1024 * 1024)
+                        ));
+                    }
+                    let max_chars = (budget as usize).min(bricks_docs::DEFAULT_MAX_CHARS);
+                    let out = bricks_docs::read_document(
+                        &abs,
+                        &bricks_docs::ReadDocOptions {
+                            max_chars: Some(max_chars),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| format!("cannot read document `{path}`: {e}"))?;
+                    let rendered = out.render_text();
+                    let sha = bricks_tools::preview::sha256_hex(rendered.as_bytes());
+                    let fmt = out.format.as_str();
+                    let note = out.truncated.then(|| {
+                        "document excerpt attached; use Read with pages/sheet/range/slides for more".to_string()
+                    });
+                    total += rendered.len() as u64;
+                    blocks.push(ContentBlock::Text {
+                        text: format!(
+                            "<attached_document path=\"{path}\" format=\"{fmt}\" bytes=\"{size}\" sha256=\"{sha}\"{}>\n{rendered}\n</attached_document>",
+                            if out.truncated { " truncated=\"true\"" } else { "" }
+                        ),
+                    });
+                    infos.push(AttachmentInfo {
+                        kind: "document".into(),
+                        path: path.clone(),
+                        bytes: size,
+                        sha256: Some(sha),
+                        note,
+                    });
+                    continue;
+                }
                 // One byte past the budget tells that the file is cut: the rest
                 // of a large file is never read.
                 let read = read_at_most(file, budget + 1, path)?;

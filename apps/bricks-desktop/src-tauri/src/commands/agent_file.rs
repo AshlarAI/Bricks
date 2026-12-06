@@ -85,14 +85,16 @@ pub(crate) fn agent_root_of(
 /// the workspace of the agent: the file itself when it exists, otherwise its
 /// nearest existing folder under `root`. `path` is absolute or relative to
 /// `root`. It may not leave `root`: no `..`, no absolute path outside it, and no
-/// symbolic link leading outside it (a broken link included). Reads the file
-/// system only.
+/// symbolic link leading outside it (a broken link included) — except an
+/// absolute path to a supported document outside `root`. Reads the file system
+/// only.
 pub fn resolve_reveal_target(root: &Path, path: &str) -> IpcResult<PathBuf> {
     let root = std::fs::canonicalize(root).map_err(|e| IpcError {
         code: IpcErrorCode::FolderMissing,
         message: tr!(msg::THE_AGENTS_WORKSPACE_IS_NO_LONGER, e = e),
     })?;
-    let mut existing = candidate_of(&root, path)?;
+    let candidate = candidate_of(&root, path)?;
+    let mut existing = candidate.clone();
     // The deepest existing entry: a missing file or folder is replaced by its parent.
     loop {
         match std::fs::symlink_metadata(&existing) {
@@ -113,7 +115,16 @@ pub fn resolve_reveal_target(root: &Path, path: &str) -> IpcResult<PathBuf> {
         _ => io_error(&tr!(msg::READING, path = path), e),
     })?;
     if !resolved.starts_with(&root) {
-        return Err(outside(path));
+        let allowed_doc = Path::new(path).is_absolute()
+            && ((existing == candidate
+                && resolved.is_file()
+                && bricks_docs::is_document_file(&resolved))
+                || (existing != candidate
+                    && resolved.is_dir()
+                    && bricks_docs::detect_format_from_path(&candidate).is_some()));
+        if !allowed_doc {
+            return Err(outside(path));
+        }
     }
     Ok(resolved)
 }
@@ -251,6 +262,63 @@ mod tests {
             &f.root,
             outside.to_str().unwrap()
         )));
+    }
+
+    #[test]
+    fn an_absolute_document_outside_the_root_resolves_for_reveal() {
+        let f = fixture();
+        let doc = f.outside.join("report.docx");
+        bricks_docs::build_document(
+            &doc,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                blocks: vec![bricks_docs::DocBlock::Paragraph {
+                    text: "External report".to_string(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let got = resolve_reveal_target(&f.root, doc.to_str().unwrap()).unwrap();
+        assert_eq!(got, canon(&doc));
+
+        let deleted_doc = f.outside.join("missing.docx");
+        let got_parent = resolve_reveal_target(&f.root, deleted_doc.to_str().unwrap()).unwrap();
+        assert_eq!(got_parent, canon(&f.outside));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_disguised_as_document_to_non_document_outside_is_refused() {
+        let f = fixture();
+        let fake = f.outside.join("fake.docx");
+        std::os::unix::fs::symlink(f.outside.join("secret.txt"), &fake).unwrap();
+        assert!(invalid_code(resolve_reveal_target(
+            &f.root,
+            fake.to_str().unwrap()
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_symlink_to_document_outside_is_refused() {
+        let f = fixture();
+        let doc = f.outside.join("report.docx");
+        bricks_docs::build_document(
+            &doc,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                blocks: vec![bricks_docs::DocBlock::Paragraph {
+                    text: "External report".to_string(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&doc, f.root.join("lien.docx")).unwrap();
+        assert!(invalid_code(resolve_reveal_target(&f.root, "lien.docx")));
     }
 
     #[test]

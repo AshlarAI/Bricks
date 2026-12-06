@@ -4,6 +4,7 @@ exclude = ["examples/benchmark"]
 members = [
     "crates/bricks",
     "crates/bricks-types",
+    "crates/bricks-docs",
     "crates/bricks-provider",
     "crates/bricks-tools",
     "crates/bricks-tools-derive",
@@ -103,6 +104,7 @@ proc-macro2 = "1"
 # Workspace crates
 bricks = { path = "crates/bricks", version = "2026.12.2" }
 bricks-types = { path = "crates/bricks-types", version = "2026.12.2" }
+bricks-docs = { path = "crates/bricks-docs", version = "2026.12.2" }
 bricks-provider = { path = "crates/bricks-provider", version = "2026.12.2" }
 bricks-tools = { path = "crates/bricks-tools", version = "2026.12.2" }
 bricks-tools-derive = { path = "crates/bricks-tools-derive", version = "2026.12.2" }

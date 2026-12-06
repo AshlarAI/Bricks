@@ -12,12 +12,13 @@ impl Tool for FileReadTool {
         "Read"
     }
     fn description(&self) -> &str {
-        "Read a file from the filesystem: text, an image (PNG, JPEG, GIF or WebP, up to \
-         3.75 MB), or a video (MP4, MOV, WebM or AVI, up to 20 MB) that you see itself. \
-         When the relevant region of a file is already known (for example after Grep), pass \
-         offset and limit to read only that slice. Do not re-read a file right after modifying \
-         it with Edit or Write just to verify the write; those tools already return an error \
-         if the modification fails."
+        "Read a file from the filesystem: text, native documents (PDF, DOCX, ODT, \
+         XLSX/XLS/XLSB/ODS, PPTX), images (PNG, JPEG, GIF or WebP, up to 3.75 MB), or \
+         videos (MP4, MOV, WebM or AVI, up to 20 MB). When the relevant region of a file is \
+         already known (for example after Grep), pass offset and limit to read only that slice; \
+         for documents, optional pages (PDF), sheet and range (spreadsheets), or slides (PPTX) \
+         can narrow the slice. Do not re-read a file right after modifying it with Edit or Write \
+         just to verify the write; those tools already return an error if the modification fails."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::ReadOnly
@@ -31,8 +32,12 @@ impl Tool for FileReadTool {
             "type": "object",
             "properties": {
                 "file_path": { "type": "string", "description": "Path to the file, absolute or relative to the working directory" },
-                "offset": { "type": "integer", "minimum": 0, "description": "1-based line number to start reading from (default 1)" },
-                "limit": { "type": "integer", "description": "Number of lines to read" }
+                "offset": { "type": "integer", "minimum": 0, "description": "1-based line number (or row/paragraph index for documents) to start reading from (default 1)" },
+                "limit": { "type": "integer", "description": "Number of lines (or rows/paragraphs for documents) to read" },
+                "pages": { "type": "string", "description": "1-based page range for PDFs (e.g. \"1-5\" or \"2,4\")" },
+                "sheet": { "type": "string", "description": "Sheet name or 1-based sheet index for spreadsheets" },
+                "range": { "type": "string", "description": "A1 cell range for spreadsheets (e.g. \"A1:F50\")" },
+                "slides": { "type": "string", "description": "1-based slide range for PowerPoint presentations (e.g. \"1-8\")" }
             },
             "required": ["file_path"]
         })
@@ -45,6 +50,10 @@ impl Tool for FileReadTool {
             file_path: String,
             offset: Option<usize>,
             limit: Option<usize>,
+            pages: Option<String>,
+            sheet: Option<String>,
+            range: Option<String>,
+            slides: Option<String>,
         }
 
         let input: Input = match crate::tool_feedback::parse_input(self, &input) {
@@ -65,11 +74,21 @@ impl Tool for FileReadTool {
                 input.file_path
             ));
         }
+        let doc_size = match tokio::fs::metadata(&resolved).await {
+            Ok(meta) if !meta.is_file() => {
+                return ToolResult::error(format!("{} is not a regular file.", input.file_path));
+            }
+            Ok(meta) => meta.len(),
+            Err(e) => {
+                return ToolResult::error(format!("Cannot inspect {}: {e}", input.file_path));
+            }
+        };
 
-        // Images and videos are shown to the model; offset and limit are for text.
+        // Images, videos, and native documents have dedicated readers.
         enum MediaKind {
             Image,
             Video,
+            Document,
             Other,
         }
         let head = resolved.clone();
@@ -78,6 +97,8 @@ impl Tool for FileReadTool {
                 MediaKind::Image
             } else if crate::view_video::starts_like_video(&head) {
                 MediaKind::Video
+            } else if bricks_docs::is_document_file(&head) {
+                MediaKind::Document
             } else {
                 MediaKind::Other
             }
@@ -102,6 +123,44 @@ impl Tool for FileReadTool {
                     ));
                 }
                 return crate::view_video::view(resolved.clone(), &input.file_path, ctx).await;
+            }
+            MediaKind::Document => {
+                const MAX_DOCUMENT_READ_BYTES: u64 = 50 * 1024 * 1024;
+                if doc_size > MAX_DOCUMENT_READ_BYTES {
+                    return ToolResult::error(format!(
+                        "{} is too large to read as a document ({} MB max).",
+                        input.file_path,
+                        MAX_DOCUMENT_READ_BYTES / (1024 * 1024)
+                    ));
+                }
+                let doc_path = resolved.clone();
+                let doc_opts = bricks_docs::ReadDocOptions {
+                    pages: input.pages,
+                    sheet: input.sheet,
+                    range: input.range,
+                    slides: input.slides,
+                    offset: input.offset,
+                    limit: input.limit,
+                    max_chars: None,
+                };
+                return match tokio::task::spawn_blocking(move || {
+                    bricks_docs::read_document(&doc_path, &doc_opts)
+                })
+                .await
+                {
+                    Ok(Ok(out)) => ToolResult::success(out.render_text()).with_metadata(
+                        serde_json::json!({
+                            "format": out.format.as_str(),
+                            "truncated": out.truncated,
+                        }),
+                    ),
+                    Ok(Err(e)) => {
+                        ToolResult::error(format!("Cannot parse document {}: {e}", input.file_path))
+                    }
+                    Err(e) => {
+                        ToolResult::error(format!("Cannot parse document {}: {e}", input.file_path))
+                    }
+                };
             }
             MediaKind::Other => {}
         }
@@ -508,12 +567,23 @@ mod tests {
             r.content
         );
         assert_eq!(r.images.len(), 1);
-        // Another binary file is still named by its type.
+        // A generic binary file is still named by its type.
+        let bin = tmp.path().join("prog.bin");
+        std::fs::write(&bin, b"\x7FELF\0\0binary").unwrap();
+        let r = read(&bin, serde_json::json!({})).await;
+        assert!(
+            !r.is_error && r.content.contains("binary file"),
+            "{}",
+            r.content
+        );
+        assert!(r.images.is_empty());
+
+        // A corrupt PDF triggers native document parsing and reports a clean parse error.
         let pdf = tmp.path().join("d.pdf");
         std::fs::write(&pdf, b"%PDF-1.7\n\0\0binary").unwrap();
         let r = read(&pdf, serde_json::json!({})).await;
         assert!(
-            !r.is_error && r.content.contains("binary file"),
+            r.is_error && r.content.contains("Cannot parse document"),
             "{}",
             r.content
         );
@@ -610,6 +680,21 @@ mod tests {
     fn read_contract_keeps_single_file_schema_and_targeted_guidance() {
         let desc = FileReadTool.description();
         assert!(desc.contains("offset") && desc.contains("limit"), "{desc}");
+        assert!(
+            desc.contains("PDF")
+                && desc.contains("DOCX")
+                && desc.contains("ODT")
+                && desc.contains("XLSX")
+                && desc.contains("PPTX"),
+            "{desc}"
+        );
+        assert!(
+            desc.contains("pages")
+                && desc.contains("sheet")
+                && desc.contains("range")
+                && desc.contains("slides"),
+            "{desc}"
+        );
         assert!(desc.contains("Grep"), "{desc}");
         assert!(desc.contains("Edit") && desc.contains("Write"), "{desc}");
         assert!(!desc.contains("CodeScout"), "{desc}");
@@ -617,10 +702,137 @@ mod tests {
         let schema = FileReadTool.input_schema();
         assert_eq!(schema["required"], serde_json::json!(["file_path"]));
         let props = schema["properties"].as_object().unwrap();
-        assert_eq!(props.len(), 3);
+        assert_eq!(props.len(), 7);
         assert!(props.contains_key("file_path"));
         assert!(props.contains_key("offset"));
         assert!(props.contains_key("limit"));
+        assert!(props.contains_key("pages"));
+        assert!(props.contains_key("sheet"));
+        assert!(props.contains_key("range"));
+        assert!(props.contains_key("slides"));
+    }
+
+    #[tokio::test]
+    async fn reads_native_documents_with_slicing_and_falls_back_on_text_named_pdf() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Text file with a .pdf extension must still read as text.
+        let fake_pdf = tmp.path().join("notes.pdf");
+        std::fs::write(&fake_pdf, "plain text line\n").unwrap();
+        let fake_res = read(&fake_pdf, serde_json::json!({})).await;
+        assert!(!fake_res.is_error, "{}", fake_res.content);
+        assert!(fake_res.content.contains("1 | plain text line"), "{}", fake_res.content);
+
+        // Multi-page PDF with pages parameter.
+        let pdf_path = tmp.path().join("multi.pdf");
+        bricks_docs::build_document(
+            &pdf_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                title: Some("Multi Page".into()),
+                blocks: vec![
+                    bricks_docs::DocBlock::Paragraph {
+                        text: "Page one marker".into(),
+                    },
+                    bricks_docs::DocBlock::PageBreak,
+                    bricks_docs::DocBlock::Paragraph {
+                        text: "Page two marker".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pdf_res = read(&pdf_path, serde_json::json!({ "pages": "2" })).await;
+        assert!(!pdf_res.is_error, "{}", pdf_res.content);
+        assert!(pdf_res.content.contains("Page two marker"), "{}", pdf_res.content);
+        assert!(!pdf_res.content.contains("Page one marker"), "{}", pdf_res.content);
+
+        // DOCX read.
+        let docx_path = tmp.path().join("memo.docx");
+        bricks_docs::build_document(
+            &docx_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                markdown: Some("# Summary\n\nWord body text.\n".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let docx_res = read(&docx_path, serde_json::json!({})).await;
+        assert!(!docx_res.is_error, "{}", docx_res.content);
+        assert!(docx_res.content.contains("Word body text."), "{}", docx_res.content);
+
+        // XLSX read with sheet and range slicing.
+        let xlsx_path = tmp.path().join("data.xlsx");
+        bricks_docs::build_document(
+            &xlsx_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                sheets: vec![
+                    bricks_docs::SheetSpec {
+                        name: "First".into(),
+                        headers: vec!["Key".into(), "Val".into()],
+                        rows: vec![vec![serde_json::json!("alpha"), serde_json::json!(1)]],
+                        column_widths: vec![],
+                    },
+                    bricks_docs::SheetSpec {
+                        name: "Second".into(),
+                        headers: vec!["Key".into(), "Val".into()],
+                        rows: vec![
+                            vec![serde_json::json!("beta"), serde_json::json!(2)],
+                            vec![serde_json::json!("gamma"), serde_json::json!(3)],
+                        ],
+                        column_widths: vec![],
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let xlsx_res = read(
+            &xlsx_path,
+            serde_json::json!({ "sheet": "Second", "range": "A1:B2" }),
+        )
+        .await;
+        assert!(!xlsx_res.is_error, "{}", xlsx_res.content);
+        assert!(xlsx_res.content.contains("beta"), "{}", xlsx_res.content);
+        assert!(!xlsx_res.content.contains("gamma"), "{}", xlsx_res.content);
+
+        // PPTX read with slides slicing.
+        let pptx_path = tmp.path().join("deck.pptx");
+        bricks_docs::build_document(
+            &pptx_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                slides: vec![
+                    bricks_docs::SlideSpec {
+                        title: "Intro Slide".into(),
+                        subtitle: None,
+                        bullets: vec![],
+                        body: Some("Slide one body".into()),
+                        notes: None,
+                    },
+                    bricks_docs::SlideSpec {
+                        title: "Closing Slide".into(),
+                        subtitle: None,
+                        bullets: vec![],
+                        body: Some("Slide two body".into()),
+                        notes: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pptx_res = read(&pptx_path, serde_json::json!({ "slides": "2" })).await;
+        assert!(!pptx_res.is_error, "{}", pptx_res.content);
+        assert!(pptx_res.content.contains("Closing Slide"), "{}", pptx_res.content);
+        assert!(!pptx_res.content.contains("Intro Slide"), "{}", pptx_res.content);
     }
 
     #[tokio::test]

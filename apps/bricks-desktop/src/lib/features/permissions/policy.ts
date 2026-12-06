@@ -12,7 +12,7 @@ import type {
 
 export const PROFILE_OPTIONS: ReadonlyArray<{ value: PermissionProfile; label: string; detail: string }> = [
 	{ value: 'ask', label: 'ASK', get detail() { return t('permissions.readsAllowedTheRestAsked') } },
-	{ value: 'execute', label: 'EXECUTE', get detail() { return t('permissions.everythingAllowed') } },
+	{ value: 'execute', get label() { return t('permissions.executeRecommended') }, get detail() { return t('permissions.everythingAllowed') } },
 	{ value: 'custom', label: 'CUSTOM', get detail() { return t('permissions.rulesPerActionAndPerTool') } }
 ];
 

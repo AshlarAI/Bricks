@@ -4,6 +4,7 @@ pub mod apply_patch;
 pub mod bash;
 pub mod code_stats;
 pub use code_stats::RunCancel;
+pub mod doc_build;
 pub mod file_edit;
 pub mod file_history;
 pub mod file_lock;
@@ -563,14 +564,15 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
     tools
 }
 
-/// File system tools: Read (text, images, and videos), Write, Edit, ApplyPatch,
-/// Glob, Grep, CodeStats.
+/// File system tools: Read (text, documents, images, and videos), Write, Edit,
+/// ApplyPatch, DocBuild, Glob, Grep, CodeStats.
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(file_read::FileReadTool),
         Box::new(file_write::FileWriteTool),
         Box::new(file_edit::FileEditTool),
         Box::new(apply_patch::ApplyPatchTool),
+        Box::new(doc_build::DocBuildTool),
         Box::new(glob_tool::GlobTool),
         Box::new(grep_tool::GrepTool),
         Box::new(code_stats::CodeStatsTool),

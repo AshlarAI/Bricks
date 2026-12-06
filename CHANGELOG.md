@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 255 (2026/12/06)
+
+- Add the pure-Rust `bricks-docs` crate to read PDF, DOCX, ODT, XLSX, XLS, XLSB, ODS, and PPTX files and to create or edit XLSX, DOCX, PPTX (with OOXML `notesMaster` support for speaker notes), and PDF documents natively.
+- Extend `Read` with document slicing options (`pages`, `sheet`, `range`, `slides`), add the `DocBuild` tool (`PermissionLevel::Write`, denied in read-only `explore` sub-agents), and extract attached documents in `bricks-agent`.
+- Support `AttachmentKind::Document`, Markdown preview and Finder reveal for documents inside or outside the workspace in `ReaderPanel`, `DocBuild` timeline rendering, and label the `EXECUTE` permission profile as recommended in Settings.
+
 ### Commit 254 (2026/12/06)
 
 - Purge dead compaction code, set `CompressionLevel::Minimal` by default with a `GeneralSettings` selector, upgrade compaction prompts and `summary_max_tokens` (`12,000`), add `ReadSessionHistory`, and restore active read files post-compaction with targeted `ReadFileState` invalidation.

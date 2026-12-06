@@ -28,7 +28,7 @@ const custom: SessionPolicy = {
 describe('labels and options', () => {
 	it('offers the three profiles in order, named as the engine names them', () => {
 		expect(PROFILE_OPTIONS.map((o) => o.value)).toEqual(['ask', 'execute', 'custom']);
-		expect(PROFILE_OPTIONS.map((o) => o.label)).toEqual(['ASK', 'EXECUTE', 'CUSTOM']);
+		expect(PROFILE_OPTIONS.map((o) => o.label)).toEqual(['ASK', 'EXECUTE (recommandé)', 'CUSTOM']);
 	});
 
 	it('offers the three effects, in French', () => {
@@ -43,7 +43,7 @@ describe('labels and options', () => {
 	it('labels a policy by its profile, or as not chosen', () => {
 		expect(profileLabel(unchosenPolicy())).toBe('Non choisi');
 		expect(profileLabel(null)).toBe('Non choisi');
-		expect(profileLabel({ ...custom, profile: 'execute', chosen: true })).toBe('EXECUTE');
+		expect(profileLabel({ ...custom, profile: 'execute', chosen: true })).toBe('EXECUTE (recommandé)');
 		expect(profileLabel(custom)).toBe('CUSTOM');
 		expect(effectLabel('allow')).toBe('Autoriser');
 		expect(effectLabel('deny')).toBe('Refuser');

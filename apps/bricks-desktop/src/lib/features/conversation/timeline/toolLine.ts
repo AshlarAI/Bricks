@@ -43,7 +43,7 @@ type Verb = 'read' | 'edit' | 'search' | 'run' | 'fetch' | 'inspect' | 'stop';
 
 const VERB_OF: Record<string, Verb> = {
 	Read: 'read', ViewImage: 'read',
-	Write: 'edit', Edit: 'edit', MultiEdit: 'edit', ApplyPatch: 'edit', NotebookEdit: 'edit',
+	Write: 'edit', Edit: 'edit', MultiEdit: 'edit', ApplyPatch: 'edit', NotebookEdit: 'edit', DocBuild: 'edit',
 	Grep: 'search', Glob: 'search', Search: 'search',
 	Bash: 'run', bash: 'run', Shell: 'run', PowerShell: 'run',
 	WebFetch: 'fetch', WebSearch: 'fetch'

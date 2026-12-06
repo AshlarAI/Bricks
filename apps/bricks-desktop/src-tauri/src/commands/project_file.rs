@@ -5,12 +5,14 @@
 //! Relative paths stay confined to the project folder (`read_window`); absolute
 //! paths (`read_any_window`) are canonicalized without `..` and opened in the
 //! same read-only window (never reading more than `READ_LIMIT` bytes, refusing
-//! binary and non UTF-8 content). A window holds the whole file read.
+//! binary and non UTF-8 content, or extracting Markdown for supported
+//! documents). A window holds the whole file read.
 
 use crate::contract::{IpcError, IpcErrorCode, IpcResult, ProjectFileWindow};
 use crate::engine::AppState;
 use crate::git::{is_binary_content, validate_relative_path};
 use crate::i18n::{msg, tr};
+use crate::services::attachments::MAX_DOCUMENT_BYTES;
 use crate::services::{invalid, io_error, join_error, not_found};
 use std::fs::File;
 use std::io::Read;
@@ -92,6 +94,26 @@ pub(crate) fn read_target(
         return Err(invalid(tr!(msg::ISNT_A_FILE, shown = shown)));
     }
 
+    if bricks_docs::detect_format(target).is_some() {
+        if meta.len() > MAX_DOCUMENT_BYTES {
+            return Err(invalid(tr!(
+                msg::DOCUMENT_FILE_TOO_LARGE_MB_AT,
+                detail = MAX_DOCUMENT_BYTES / (1024 * 1024)
+            )));
+        }
+        let output = bricks_docs::read_document(target, &bricks_docs::ReadDocOptions::default())
+            .map_err(|e| doc_read_error(shown, e))?;
+        let text = output.render_text();
+        return build_window(
+            shown,
+            &text,
+            output.truncated,
+            Some("markdown".to_string()),
+            line,
+            end_line,
+        );
+    }
+
     let mut bytes = Vec::new();
     File::open(target)
         .and_then(|file| file.take(READ_LIMIT + 1).read_to_end(&mut bytes))
@@ -114,6 +136,28 @@ pub(crate) fn read_target(
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid(tr!(msg::ISNT_UTF_8_TEXT, shown = shown)))?;
 
+    build_window(shown, text, truncated, language_of(shown), line, end_line)
+}
+
+fn doc_read_error(shown: &str, err: bricks_docs::DocError) -> IpcError {
+    match err {
+        bricks_docs::DocError::Io(io_err) => io_error(&tr!(msg::READING_2, shown = shown), io_err),
+        other => invalid(tr!(
+            msg::TEXT,
+            context = tr!(msg::READING_2, shown = shown),
+            e = other
+        )),
+    }
+}
+
+fn build_window(
+    shown: &str,
+    text: &str,
+    truncated: bool,
+    language: Option<String>,
+    line: Option<u32>,
+    end_line: Option<u32>,
+) -> IpcResult<ProjectFileWindow> {
     let mut lines: Vec<String> = text
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
@@ -136,7 +180,7 @@ pub(crate) fn read_target(
         lines: window,
         total_lines: total,
         truncated,
-        language: language_of(shown),
+        language,
     })
 }
 
@@ -544,5 +588,64 @@ mod tests {
     fn the_png_file_name_falls_back_and_drops_nul_bytes() {
         assert_eq!(png_file_name(""), "diagramme.png");
         assert_eq!(png_file_name("a\0b.svg"), "ab.png");
+    }
+
+    #[test]
+    fn read_window_extracts_markdown_for_xlsx_and_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let xlsx_path = dir.path().join("budget.xlsx");
+        bricks_docs::build_document(
+            &xlsx_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                sheets: vec![bricks_docs::SheetSpec {
+                    name: "Summary".to_string(),
+                    headers: vec!["Item".to_string(), "Amount".to_string()],
+                    rows: vec![vec![serde_json::json!("Hosting"), serde_json::json!(120)]],
+                    column_widths: vec![],
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let xlsx_window = read_window(dir.path(), "budget.xlsx", None, None).unwrap();
+        assert_eq!(xlsx_window.path, "budget.xlsx");
+        assert_eq!(xlsx_window.language.as_deref(), Some("markdown"));
+        assert!(!xlsx_window.lines.is_empty());
+        let joined_xlsx = xlsx_window.lines.join("\n");
+        assert!(joined_xlsx.contains("Hosting"), "{joined_xlsx}");
+
+        let past_end =
+            read_window(dir.path(), "budget.xlsx", Some(xlsx_window.total_lines + 1), None)
+                .unwrap_err();
+        assert_eq!(past_end.code, IpcErrorCode::Invalid);
+
+        let docx_path = dir.path().join("report.docx");
+        bricks_docs::build_document(
+            &docx_path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                title: Some("Quarterly Report".to_string()),
+                markdown: Some("## Highlights\n\nAll systems operational.\n".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let docx_window = read_window(dir.path(), "report.docx", Some(1), None).unwrap();
+        assert_eq!(docx_window.language.as_deref(), Some("markdown"));
+        let joined_docx = docx_window.lines.join("\n");
+        assert!(joined_docx.contains("Quarterly Report"), "{joined_docx}");
+        assert!(
+            joined_docx.contains("All systems operational."),
+            "{joined_docx}"
+        );
+
+        std::fs::write(dir.path().join("corrupt.docx"), b"PK\x03\x04not-a-zip").unwrap();
+        let corrupt = read_window(dir.path(), "corrupt.docx", None, None).unwrap_err();
+        assert_eq!(corrupt.code, IpcErrorCode::Invalid);
     }
 }

@@ -128,9 +128,9 @@ messages! {
     CUA_DRIVER_DOESNT_ANSWER_AFTER_ITS: "Cua Driver doesn’t answer after its launch", "Cua Driver ne répond pas après son lancement";
     DELETING_THE_CONVERSATION: "deleting the conversation", "suppression de la conversation";
     DIAGRAM_TOO_LARGE_TO_SAVE_5: "diagram too large to save (5 MiB at most)", "diagramme trop volumineux pour être enregistré (5 Mio au maximum)";
+    DOCUMENT_FILE_TOO_LARGE_MB_AT: "document too large ({detail} MB at most)", "document trop volumineux (maximum {detail} Mo)";
     DOESNT_EXIST_IN_THE_PROJECT: "`{rel}` doesn’t exist in the project", "`{rel}` n'existe pas dans le projet";
     DRAFT_FULL_ITS_ATTACHMENTS_CANT_EXCEED: "draft full: its attachments can’t exceed {detail} MB", "brouillon plein : ses pièces jointes ne peuvent pas dépasser {detail} Mo";
-    EXCEL_WORKBOOK: "Excel workbook", "classeur Excel";
     FILE_DOESNT_EXIST: "file {origin} doesn’t exist", "le fichier {origin} n'existe pas";
     FILE_TOO_LARGE_MB_AT_MOST: "file too large ({detail} MB at most for an image)", "fichier trop volumineux (maximum {detail} Mo pour une image)";
     FOLDER_IS_NO_LONGER_ACCESSIBLE: "folder {path} is no longer accessible: {e}", "le dossier {path} n'est plus accessible : {e}";
@@ -173,7 +173,6 @@ messages! {
     OPENING_THE_TERMINAL_WAS_INTERRUPTED: "Opening the terminal was interrupted ({e}).", "Ouverture du terminal interrompue ({e}).";
     OUTPUT_CONTEXT: "Output context", "Contexte de sortie";
     PERMISSIONS_ONLY_APPLY_TO_MACOS: "permissions only apply to macOS", "les autorisations ne concernent que macOS";
-    POWERPOINT_PRESENTATION: "PowerPoint presentation", "présentation PowerPoint";
     PREFERENCES: "preferences ({file})", "préférences ({file})";
     PROMOTING_AN_ATTACHMENT: "promoting an attachment", "promotion d'une pièce jointe";
     PROVIDER_IDENTIFIER: "provider identifier", "identifiant du fournisseur";
@@ -216,8 +215,7 @@ messages! {
     UNKNOWN_AGENT_IN_THIS_CONVERSATION: "unknown agent in this conversation", "agent inconnu dans cette conversation";
     UNKNOWN_ISOLATION_MODE: "unknown isolation mode: `{other}`", "mode d'isolation inconnu : `{other}`";
     UNKNOWN_PERMISSION_LEVEL: "unknown permission level: {level}", "niveau de permission inconnu : {level}";
-    UNSUPPORTED_FORMAT_UTF_8_TEXT_PNG: "unsupported format: {what} (UTF-8 text, PNG, JPEG, GIF or WebP only)", "format non pris en charge : {what} (texte UTF-8, PNG, JPEG, GIF ou WebP seulement)";
-    WORD_DOCUMENT: "Word document", "document Word";
+    UNSUPPORTED_FORMAT_UTF_8_TEXT_PNG: "unsupported format: {what} (UTF-8 text, documents, PNG, JPEG, GIF or WebP only)", "format non pris en charge : {what} (texte UTF-8, documents, PNG, JPEG, GIF ou WebP seulement)";
     WRITING_THE_DIAGRAM: "writing the diagram", "écriture du diagramme";
     WRITING_THE_IMAGE: "writing the image", "écriture de l'image";
     WRITING_THE_CODE: "writing the code", "écriture du code";

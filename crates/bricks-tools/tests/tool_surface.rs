@@ -69,6 +69,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
         "Write",
         "Edit",
         "ApplyPatch",
+        "DocBuild",
         "Glob",
         "Grep",
         "CodeStats",
@@ -96,7 +97,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
 
     // `all()` is the coding tools plus the plan.
     let mut coding_and_plan = names(&bricks_tools::coding());
-    assert_eq!(coding_and_plan.len(), 10);
+    assert_eq!(coding_and_plan.len(), 11);
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
     assert_eq!(names(&bricks_tools::planning()), ["TodoWrite"]);

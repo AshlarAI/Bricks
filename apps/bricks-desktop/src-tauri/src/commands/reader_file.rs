@@ -5,9 +5,11 @@
 //!
 //! A path is relative to that workspace (no `..`), or absolute and inside it.
 //! Once every symbolic link is followed, the file must still be inside the
+//! workspace, except for an absolute path to a supported document outside the
 //! workspace. The window itself is the one of `project_file_read`: the whole
 //! file, `READ_LIMIT` bytes read at most, binary and non UTF-8 content
-//! refused. The file can also be revealed in the Finder, nothing more.
+//! refused (except supported documents, which are extracted as Markdown). The
+//! file can also be revealed in the Finder, nothing more.
 
 use crate::commands::agent_file::{agent_root_of, candidate_of, resolve_reveal_target};
 use crate::commands::inspect::open_or_not_found;
@@ -51,9 +53,10 @@ pub(crate) fn reader_root(
     }
 }
 
-/// The window of `path` (relative to `root`, or absolute inside it) asked by
-/// `line` and `end_line` (see `project_file_read`). `root` is the workspace of
-/// the agent, or the project folder.
+/// The window of `path` (relative to `root`, or absolute inside it, or an
+/// absolute path to a supported document outside `root`) asked by `line` and
+/// `end_line` (see `project_file_read`). `root` is the workspace of the agent,
+/// or the project folder.
 pub fn read_in_root(
     root: &Path,
     path: &str,
@@ -65,7 +68,11 @@ pub fn read_in_root(
     let target = canonical_or_missing(&candidate, path)?
         .ok_or_else(|| not_found(tr!(msg::NO_LONGER_EXISTS_THE_FILE_WAS, path = path)))?;
     if !target.starts_with(&root) {
-        return Err(invalid(tr!(msg::LEAVES_THE_WORKSPACE_REFUSED, path = path)));
+        let allowed_doc =
+            Path::new(path).is_absolute() && bricks_docs::is_document_file(&target);
+        if !allowed_doc {
+            return Err(invalid(tr!(msg::LEAVES_THE_WORKSPACE_REFUSED, path = path)));
+        }
     }
     let window = read_target(&target, path, line, end_line)?;
     Ok(ReaderFileWindow {
@@ -420,5 +427,84 @@ mod tests {
             assert!(json.get(key).is_some(), "{key} in {json}");
         }
         assert_eq!(json["language"], "markdown");
+    }
+
+    #[test]
+    fn a_document_in_the_root_reads_as_markdown_with_canonical_path() {
+        let dir = folder();
+        let path = dir.path().join("notes.docx");
+        bricks_docs::build_document(
+            &path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                blocks: vec![bricks_docs::DocBlock::Paragraph {
+                    text: "Reader preview body".to_string(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let read = read_in_root(dir.path(), "notes.docx", None, None).unwrap();
+        assert_eq!(read.window.language.as_deref(), Some("markdown"));
+        assert!(
+            read.window.lines.join("\n").contains("Reader preview body"),
+            "{:?}",
+            read.window.lines
+        );
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        assert_eq!(read.absolute, canonical.to_string_lossy());
+    }
+
+    #[test]
+    fn an_absolute_document_outside_the_root_reads_as_markdown() {
+        let dir = folder();
+        let outside = folder();
+        let path = outside.path().join("external.docx");
+        bricks_docs::build_document(
+            &path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                blocks: vec![bricks_docs::DocBlock::Paragraph {
+                    text: "External desktop doc".to_string(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let read = read_in_root(dir.path(), path.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(read.window.language.as_deref(), Some("markdown"));
+        assert!(
+            read.window.lines.join("\n").contains("External desktop doc"),
+            "{:?}",
+            read.window.lines
+        );
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        assert_eq!(read.absolute, canonical.to_string_lossy());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_symlink_to_document_outside_the_root_is_refused() {
+        let dir = folder();
+        let outside = folder();
+        let path = outside.path().join("external.docx");
+        bricks_docs::build_document(
+            &path,
+            None,
+            &bricks_docs::DocBuildSpec {
+                mode: bricks_docs::DocBuildMode::Create,
+                blocks: vec![bricks_docs::DocBlock::Paragraph {
+                    text: "External desktop doc".to_string(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&path, dir.path().join("lien.docx")).unwrap();
+        let (code, message) = code_of(read_in_root(dir.path(), "lien.docx", None, None));
+        assert_eq!(code, IpcErrorCode::Invalid);
+        assert!(message.contains("leaves the workspace"), "{message}");
     }
 }

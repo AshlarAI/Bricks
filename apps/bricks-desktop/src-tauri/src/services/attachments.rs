@@ -11,12 +11,15 @@
 //! original afterwards changes nothing. The interface never chooses a
 //! destination: it names drafts and sessions by id, and attachments by id.
 //!
-//! Admitted content: UTF-8 text (copies of at most [`MAX_TEXT_BYTES`]), and
-//! PNG, JPEG, GIF or WebP images (inputs up to [`MAX_INPUT_IMAGE_BYTES`],
-//! adaptively compressed via `bricks_tools::image_prep` so stored copies stay
-//! within [`MAX_IMAGE_BYTES`]). The type is read from the bytes, never from the
-//! name or the browser. Any other format is refused with a message that names it
-//! (PDF, Word, archives, other binaries): reading those needs a step of its own.
+//! Admitted content: UTF-8 text (copies of at most [`MAX_TEXT_BYTES`]),
+//! supported documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`,
+//! `PPTX`, copies of at most [`MAX_DOCUMENT_BYTES`]), and PNG, JPEG, GIF or
+//! WebP images (inputs up to [`MAX_INPUT_IMAGE_BYTES`], adaptively compressed
+//! via `bricks_tools::image_prep` so stored copies stay within
+//! [`MAX_IMAGE_BYTES`]). The type is read from the bytes (and extension for
+//! document containers), never from the browser. Any other format is refused
+//! with a message that names it (legacy Word/PowerPoint, ZIP archives, other
+//! binaries).
 //!
 //! Bounds: a draft holds at most [`MAX_DRAFT_BYTES`] of copies, a session at
 //! most [`MAX_SESSION_BYTES`]. A file is read through the handle that was
@@ -59,6 +62,8 @@ pub const MAX_INPUT_IMAGE_BYTES: u64 = bricks_tools::image_prep::MAX_INPUT_FILE_
 /// Largest text kept as a copy. The engine sends at most 256 KiB of a file and
 /// 1 MiB per submit; a copy only needs to hold what can be asked of it.
 pub const MAX_TEXT_BYTES: u64 = 2 * MIB;
+/// Largest document kept as a copy (PDF, Word, Excel, PowerPoint, OpenDocument).
+pub const MAX_DOCUMENT_BYTES: u64 = 20 * MIB;
 /// Copies one draft may hold.
 pub const MAX_DRAFT_BYTES: u64 = 50 * MIB;
 /// Copies one session may hold.
@@ -161,6 +166,26 @@ pub(crate) fn safe_name(name: &str) -> String {
 pub enum Format {
     Image(&'static str),
     Text,
+    Document(bricks_docs::DocFormat),
+}
+
+fn doc_mime(format: bricks_docs::DocFormat) -> &'static str {
+    match format {
+        bricks_docs::DocFormat::Pdf => "application/pdf",
+        bricks_docs::DocFormat::Docx => {
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        }
+        bricks_docs::DocFormat::Odt => "application/vnd.oasis.opendocument.text",
+        bricks_docs::DocFormat::Xlsx => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+        bricks_docs::DocFormat::Xls => "application/vnd.ms-excel",
+        bricks_docs::DocFormat::Xlsb => "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+        bricks_docs::DocFormat::Ods => "application/vnd.oasis.opendocument.spreadsheet",
+        bricks_docs::DocFormat::Pptx => {
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }
+    }
 }
 
 impl Format {
@@ -168,6 +193,7 @@ impl Format {
         match self {
             Format::Image(_) => MAX_INPUT_IMAGE_BYTES,
             Format::Text => MAX_TEXT_BYTES,
+            Format::Document(_) => MAX_DOCUMENT_BYTES,
         }
     }
 
@@ -175,6 +201,7 @@ impl Format {
         match self {
             Format::Image(_) => AttachmentKind::Image,
             Format::Text => AttachmentKind::Text,
+            Format::Document(_) => AttachmentKind::Document,
         }
     }
 
@@ -182,6 +209,7 @@ impl Format {
         match self {
             Format::Image(mime) => mime,
             Format::Text => "text/plain",
+            Format::Document(doc) => doc_mime(doc),
         }
     }
 }
@@ -195,36 +223,20 @@ fn unsupported(what: &str) -> IpcError {
     invalid(tr!(msg::UNSUPPORTED_FORMAT_UTF_8_TEXT_PNG, what = what))
 }
 
-/// What a ZIP container is, by its extension (Office and OpenDocument files
-/// are ZIP containers too).
-fn zip_format(name: &str) -> String {
-    match Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("docx" | "dotx") => tr!(msg::WORD_DOCUMENT),
-        Some("xlsx") => tr!(msg::EXCEL_WORKBOOK),
-        Some("pptx") => tr!(msg::POWERPOINT_PRESENTATION),
-        _ => tr!(msg::ZIP_ARCHIVE),
-    }
-}
-
 /// Recognises the format of a file from its first bytes. A format that is not
 /// admitted is refused, named after what it is.
 pub fn recognise(head: &[u8], name: &str) -> IpcResult<Format> {
     if let Some(mime) = image_mime(head) {
         return Ok(Format::Image(mime));
     }
-    if head.starts_with(b"%PDF-") {
-        return Err(unsupported("PDF"));
+    if let Some(doc) = bricks_docs::detect_format_from_bytes(head, Path::new(name)) {
+        return Ok(Format::Document(doc));
     }
     if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(unsupported(&tr!(msg::OLD_OFFICE_DOCUMENT)));
     }
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-        return Err(unsupported(&zip_format(name)));
+        return Err(unsupported(&tr!(msg::ZIP_ARCHIVE)));
     }
     if head.contains(&0) {
         return Err(unsupported(&tr!(msg::BINARY_FILE)));
@@ -277,6 +289,10 @@ fn check_size(format: Format, size: u64) -> IpcResult<()> {
             msg::TEXT_FILE_TOO_LARGE_MB_AT,
             detail = MAX_TEXT_BYTES / MIB
         ),
+        Format::Document(_) => tr!(
+            msg::DOCUMENT_FILE_TOO_LARGE_MB_AT,
+            detail = MAX_DOCUMENT_BYTES / MIB
+        ),
     }))
 }
 
@@ -294,7 +310,7 @@ fn check_whole(format: Format, content: &[u8]) -> IpcResult<()> {
 /// the engine's image budget (`MAX_IMAGE_RAW_BYTES`, `MAX_IMAGE_DIMENSION`).
 fn prepare_attachment_content(format: Format, content: Vec<u8>) -> IpcResult<(Format, Vec<u8>)> {
     match format {
-        Format::Text => Ok((format, content)),
+        Format::Text | Format::Document(_) => Ok((format, content)),
         Format::Image(_) => {
             let prepared = bricks_tools::image_prep::prepare_image_bytes(
                 &content,
@@ -776,9 +792,12 @@ pub fn attachment_of_copy(path: &Path) -> Option<AttachmentRef> {
         .take(16)
         .read_to_end(&mut head)
         .ok()?;
-    let format = match image_mime(&head) {
-        Some(mime) => Format::Image(mime),
-        None => Format::Text,
+    let format = if let Some(mime) = image_mime(&head) {
+        Format::Image(mime)
+    } else if let Some(doc) = bricks_docs::detect_format_from_bytes(&head, Path::new(name)) {
+        Format::Document(doc)
+    } else {
+        Format::Text
     };
     Some(AttachmentRef {
         id: id.to_string(),
@@ -866,6 +885,12 @@ pub fn preview(dir: &Path, attachment_id: &str) -> IpcResult<AttachmentPreview> 
                 truncated,
             })
         }
+        AttachmentKind::Document => Ok(AttachmentPreview {
+            attachment,
+            data_url: None,
+            text: None,
+            truncated: false,
+        }),
     }
 }
 
@@ -1094,29 +1119,140 @@ mod tests {
     }
 
     #[test]
-    fn pdf_word_archives_and_binaries_are_refused_by_name() {
+    fn documents_are_accepted_while_archives_legacy_office_and_binaries_are_refused() {
         let root = tempfile::tempdir().unwrap();
         let drafts = root.path().join("drafts");
-        let pdf = import_bytes(&drafts, None, "cv.pdf", &b64(b"%PDF-1.7\n1 0 obj")).unwrap_err();
-        assert!(
-            pdf.message.starts_with("unsupported format: PDF"),
-            "{}",
-            pdf.message
+
+        let pdf = import_bytes(&drafts, None, "cv.pdf", &b64(b"%PDF-1.7\n1 0 obj")).unwrap();
+        assert_eq!(pdf.attachment.kind, AttachmentKind::Document);
+        assert_eq!(pdf.attachment.mime, "application/pdf");
+        assert_eq!(pdf.attachment.name, "cv.pdf");
+
+        let word = import_bytes(
+            &drafts,
+            Some(&pdf.draft_id),
+            "lettre.docx",
+            &b64(b"PK\x03\x04rest"),
+        )
+        .unwrap();
+        assert_eq!(word.attachment.kind, AttachmentKind::Document);
+        assert_eq!(
+            word.attachment.mime,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         );
-        let word = import_bytes(&drafts, None, "lettre.docx", &b64(b"PK\x03\x04rest")).unwrap_err();
-        assert!(word.message.contains("Word document"), "{}", word.message);
-        let zip = import_bytes(&drafts, None, "lot.zip", &b64(b"PK\x03\x04rest")).unwrap_err();
+        assert_eq!(word.attachment.name, "lettre.docx");
+
+        let xlsx = import_bytes(
+            &drafts,
+            Some(&pdf.draft_id),
+            "budget.xlsx",
+            &b64(b"PK\x03\x04rest"),
+        )
+        .unwrap();
+        assert_eq!(xlsx.attachment.kind, AttachmentKind::Document);
+        assert_eq!(
+            xlsx.attachment.mime,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        assert_eq!(xlsx.attachment.name, "budget.xlsx");
+
+        let pptx = import_bytes(
+            &drafts,
+            Some(&pdf.draft_id),
+            "deck.pptx",
+            &b64(b"PK\x03\x04rest"),
+        )
+        .unwrap();
+        assert_eq!(pptx.attachment.kind, AttachmentKind::Document);
+        assert_eq!(
+            pptx.attachment.mime,
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+        assert_eq!(pptx.attachment.name, "deck.pptx");
+
+        let xls = import_bytes(
+            &drafts,
+            Some(&pdf.draft_id),
+            "legacy.xls",
+            &b64(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]),
+        )
+        .unwrap();
+        assert_eq!(xls.attachment.kind, AttachmentKind::Document);
+        assert_eq!(xls.attachment.mime, "application/vnd.ms-excel");
+
+        let refused_drafts = root.path().join("refused");
+        let old_doc = import_bytes(
+            &refused_drafts,
+            None,
+            "old.doc",
+            &b64(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1]),
+        )
+        .unwrap_err();
+        assert!(
+            old_doc.message.contains("old Office document"),
+            "{}",
+            old_doc.message
+        );
+        let zip = import_bytes(&refused_drafts, None, "lot.zip", &b64(b"PK\x03\x04rest")).unwrap_err();
         assert!(zip.message.contains("ZIP archive"), "{}", zip.message);
-        let bin = import_bytes(&drafts, None, "a.dat", &b64(&[1, 2, 0, 3])).unwrap_err();
+        let bin = import_bytes(&refused_drafts, None, "a.bin", &b64(&[1, 2, 0, 3])).unwrap_err();
         assert!(bin.message.contains("binary file"), "{}", bin.message);
-        let latin =
-            import_bytes(&drafts, None, "a.txt", &b64(&[0x63, 0xE9, 0x20, 0xFF])).unwrap_err();
+        let latin = import_bytes(
+            &refused_drafts,
+            None,
+            "a.txt",
+            &b64(&[0x63, 0xE9, 0x20, 0xFF]),
+        )
+        .unwrap_err();
         assert!(
             latin.message.contains("non-UTF-8 text"),
             "{}",
             latin.message
         );
-        assert!(!drafts.exists(), "nothing is kept");
+        assert!(!refused_drafts.exists(), "nothing is kept");
+    }
+
+    #[test]
+    fn a_document_over_its_copy_cap_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let drafts = root.path().join("drafts");
+        let big = root.path().join("huge.pdf");
+        sparse(&big, b"%PDF-1.7\n", MAX_DOCUMENT_BYTES + 1);
+        let err = import_path(&drafts, None, big.to_str().unwrap()).unwrap_err();
+        assert!(
+            err.message.contains("document too large"),
+            "{}",
+            err.message
+        );
+        assert!(!drafts.exists(), "nothing is written");
+    }
+
+    #[test]
+    fn a_document_preview_and_session_resolution_preserve_document_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let drafts = root.path().join("drafts");
+        let sessions = root.path().join("sessions");
+        let session = "20260101-120000-abcdef";
+        std::fs::create_dir_all(session_files(&sessions, session)).unwrap();
+
+        let doc = import_bytes(&drafts, None, "memo.pdf", &b64(b"%PDF-1.7\n1 0 obj")).unwrap();
+        let draft_dir = draft_attachments(&drafts, &doc.draft_id);
+        let shown = preview(&draft_dir, &doc.attachment.id).unwrap();
+        assert_eq!(shown.attachment.kind, AttachmentKind::Document);
+        assert_eq!(shown.attachment.mime, "application/pdf");
+        assert!(shown.data_url.is_none());
+        assert!(shown.text.is_none());
+        assert!(!shown.truncated);
+
+        let promoted = promote(&drafts, &sessions, &doc.draft_id, session).unwrap();
+        assert_eq!(promoted.len(), 1);
+        assert_eq!(promoted[0].kind, AttachmentKind::Document);
+        assert_eq!(promoted[0].mime, "application/pdf");
+
+        let session_dir = session_attachments(&session_files(&sessions, session));
+        let resolved = resolve(&session_dir, &[doc.attachment.id]).unwrap();
+        assert_eq!(resolved[0].kind, AttachmentKind::Document);
+        assert!(resolved[0].path.ends_with("-memo.pdf"));
     }
 
     #[test]

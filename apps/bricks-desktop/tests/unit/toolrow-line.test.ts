@@ -2,7 +2,7 @@
 // approval trace: state, interruption, duration in ms. Reducer cases use hand-built envelopes.
 import { describe, expect, it } from 'vitest';
 import { setLanguage } from '../../src/lib/i18n/i18n';
-import { summarizeInput } from '../../src/lib/features/conversation/format';
+import { attachmentKind, summarizeInput } from '../../src/lib/features/conversation/format';
 import { Conversation, type ToolItem } from '../../src/lib/state/conversation';
 import {
 	TOOL_LINE_LABEL,
@@ -201,5 +201,28 @@ describe('Bash unified actions in summarizeInput and toolTitle', () => {
 		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'running')).toBe('Stopping job_1');
 		expect(toolTitle('Bash', { action: 'stop', job_id: 'job_1' }, 'done')).toBe('Stopped job_1');
 		setLanguage('fr');
+	});
+});
+
+describe('DocBuild in summarizeInput and toolTitle', () => {
+	it('summarizes DocBuild by its file_path', () => {
+		expect(summarizeInput('DocBuild', { file_path: 'reports/q4.docx', mode: 'create' })).toBe('reports/q4.docx');
+	});
+
+	it('formats DocBuild with the edit verb in French and English', () => {
+		setLanguage('fr');
+		expect(toolTitle('DocBuild', { file_path: 'reports/q4.docx' }, 'running')).toBe('Modifie q4.docx');
+		expect(toolTitle('DocBuild', { file_path: 'reports/q4.docx' }, 'done')).toBe('A modifié q4.docx');
+
+		setLanguage('en');
+		expect(toolTitle('DocBuild', { file_path: 'reports/q4.docx' }, 'running')).toBe('Editing q4.docx');
+		expect(toolTitle('DocBuild', { file_path: 'reports/q4.docx' }, 'done')).toBe('Edited q4.docx');
+		setLanguage('fr');
+	});
+
+	it('formats document attachments by extension in attachmentKind', () => {
+		expect(attachmentKind('document', 'report.pdf')).toBe('PDF');
+		expect(attachmentKind('document', 'budget.xlsx')).toBe('XLSX');
+		expect(attachmentKind('document', 'deck.pptx')).toBe('PPTX');
 	});
 });
