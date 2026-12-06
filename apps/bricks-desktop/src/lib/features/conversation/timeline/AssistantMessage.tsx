@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { BrainIcon } from '$lib/components/icons'
 import * as Trace from '$lib/components/ui/trace'
@@ -66,9 +66,9 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
   const [reasoningOpen, setReasoningOpen] = useState<boolean | undefined>(undefined)
   /** Error of the last link or file reference that could not be opened; cleared by the next successful open. */
   const [linkError, setLinkError] = useState<string | null>(null)
-  // The source is followed at most every 80 ms while the answer streams; the
-  // final text is reconciled as soon as the message completes.
-  const throttled = useThrottledValue(currentItem.text, currentItem.streaming, 80)
+  // The source follows incoming chunks every frame (16 ms); the streaming reveal
+  // clock smooths word-by-word pacing on screen and reconciles on completion.
+  const throttled = useThrottledValue(currentItem.text, currentItem.streaming, 16)
 
   // The length in front makes the prefixes of two messages never prefixes of
   // each other, so their heading and note ids cannot collide.
@@ -79,6 +79,7 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
   const hasText = part !== 'reasoning'
   /** The model is still reasoning: the message streams and no answer text has come yet. */
   const thinkingNow = currentItem.streaming && currentItem.text.trim().length === 0
+  const throttledThinking = useThrottledValue(currentItem.thinking, thinkingNow, 16)
   /** Sub-agent branches keep reasoning collapsed by default while allowing manual open. */
   const isSubAgentBranch = conversation?.ownAgentId != null
   /** « Réfléchit » while it lasts, then « A réfléchi pendant 5s » when it was followed live. */
@@ -89,20 +90,23 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
     return lasted ? t('conversation.thoughtFor', { value: lasted }) : t('conversation.thought')
   })()
 
-  function openFile(ref: FileReference) {
-    const projectId = conversation?.projectId
-    if (!projectId && !isAbsoluteFilePath(ref.path)) {
-      setLinkError(t('conversation.thisConversationIsntAttachedToAny'))
-      return
-    }
-    setLinkError(null)
-    ui.open('file', {
-      projectId: projectId ?? '',
-      path: ref.path,
-      line: ref.line !== undefined ? String(ref.line) : undefined,
-      endLine: ref.endLine !== undefined ? String(ref.endLine) : undefined,
-    })
-  }
+  const projectId = conversation?.projectId
+  const openFile = useCallback(
+    (ref: FileReference) => {
+      if (!projectId && !isAbsoluteFilePath(ref.path)) {
+        setLinkError(t('conversation.thisConversationIsntAttachedToAny'))
+        return
+      }
+      setLinkError(null)
+      ui.open('file', {
+        projectId: projectId ?? '',
+        path: ref.path,
+        line: ref.line !== undefined ? String(ref.line) : undefined,
+        endLine: ref.endLine !== undefined ? String(ref.endLine) : undefined,
+      })
+    },
+    [projectId],
+  )
 
   return (
     <article className="flex min-w-0 flex-col gap-1.5" aria-busy={currentItem.streaming}>
@@ -121,30 +125,36 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
                 <Trace.Title>{thinkingLabel}</Trace.Title>
               </Trace.Line>
             </Trace.CollapsibleTrigger>
-            <Trace.CollapsibleContent className="text-xs whitespace-pre-wrap">
-              {currentItem.thinking}
+            <Trace.CollapsibleContent className="max-h-64 overflow-y-auto">
+              <MarkdownView
+                source={thinkingNow ? throttledThinking : currentItem.thinking}
+                streaming={thinkingNow}
+                idPrefix={`${idPrefix}-thinking`}
+                onFile={openFile}
+                onLinkResult={setLinkError}
+                className="text-xs leading-relaxed text-muted-foreground"
+              />
             </Trace.CollapsibleContent>
           </Trace.Collapsible>
         </Trace.Root>
       )}
 
       {!hasText ? null : currentItem.text ? (
-        <>
-          <MarkdownView
-            source={currentItem.streaming ? throttled : currentItem.text}
-            streaming={currentItem.streaming}
-            idPrefix={idPrefix}
-            onFile={openFile}
-            onLinkResult={setLinkError}
-            sources={sources}
-          />
-          {linkError && (
-            <p className="text-xs break-words text-destructive" role="alert">
-              {t('conversation.theLinkCouldNotBeOpened', { linkError })}
-            </p>
-          )}
-        </>
+        <MarkdownView
+          source={currentItem.streaming ? throttled : currentItem.text}
+          streaming={currentItem.streaming}
+          idPrefix={idPrefix}
+          onFile={openFile}
+          onLinkResult={setLinkError}
+          sources={sources}
+        />
       ) : null}
+
+      {linkError && (
+        <p className="text-xs break-words text-destructive" role="alert">
+          {t('conversation.theLinkCouldNotBeOpened', { linkError })}
+        </p>
+      )}
     </article>
   )
 }

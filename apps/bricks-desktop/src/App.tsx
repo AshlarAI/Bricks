@@ -15,6 +15,7 @@ import StartSplash from '$lib/layout/StartSplash'
 import { LAYOUT_DEFAULTS, LAYOUT_LIMITS } from '$lib/layout/constants'
 import type { ShellLayout } from '$lib/layout/types'
 import { blockReload } from '$lib/layout/reload'
+import { installDropNavigationBlocker } from '$lib/layout/drop'
 import { installZoomBlocker } from '$lib/layout/zoom'
 import { initTheme, setTheme, theme, useTheme } from '$lib/theme/theme'
 import { appIconShow, errorMessage, keepAwakeSet } from '$lib/ipc/client'
@@ -155,6 +156,8 @@ export function App() {
 
   // Disable webview zooming (pinch-to-zoom, Ctrl/Cmd+wheel, and zoom shortcuts).
   useEffect(() => installZoomBlocker(), [])
+
+  useEffect(() => installDropNavigationBlocker(), [])
 
   // Startup lifecycle.
   const revealedRef = useRef(false)

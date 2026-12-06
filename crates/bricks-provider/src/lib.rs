@@ -46,8 +46,8 @@ pub use decimal::Decimal;
 pub use modality::{Capabilities, ProtocolSupport, protocol_support};
 pub use pricing::{DEFAULT_TARIFF, Pricing};
 pub use provider::{
-    ConfiguredProvider, ProviderBuilder, REASONING_PROFILE_OPTION, SESSION_ID_OPTION, USER_AGENT,
-    session_header,
+    ConfiguredProvider, ProviderBuilder, REASONING_PROFILE_OPTION, SESSION_ID_OPTION,
+    SKIP_CACHE_WRITE_OPTION, USER_AGENT, session_header,
 };
 pub use registry::{ModelRef, ProviderRegistry, ResolvedModel};
 pub use stream::StreamAccumulator;
@@ -327,7 +327,8 @@ pub struct CompletionRequest {
     pub temperature: Option<f32>,
     pub stop_sequences: Vec<String>,
     /// Engine-level options an adapter understands: `tool_choice = "required"`
-    /// (forced tool call) and `reasoning_profile` (profile id for this call).
+    /// (forced tool call), `reasoning_profile` (profile id for this call), and
+    /// `skip_cache_write` (boolean to skip message prompt-cache write markers).
     /// Everything else a model needs is configuration, not request options.
     pub options: ProviderOptions,
     /// Output modalities the caller needs. Empty means text only. A modality
@@ -348,6 +349,20 @@ impl CompletionRequest {
             options: ProviderOptions::default(),
             output_modalities: Vec::new(),
         }
+    }
+
+    /// Whether prompt-cache write markers on messages should be skipped (e.g.
+    /// for one-off auxiliary or compaction requests).
+    pub fn skip_cache_write(&self) -> bool {
+        self.options
+            .get::<bool>(SKIP_CACHE_WRITE_OPTION)
+            .unwrap_or(false)
+    }
+
+    /// Set [`SKIP_CACHE_WRITE_OPTION`] on this request.
+    pub fn with_skip_cache_write(mut self, skip: bool) -> Self {
+        self.options.set(SKIP_CACHE_WRITE_OPTION, skip);
+        self
     }
 }
 

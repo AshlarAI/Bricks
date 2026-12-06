@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 254 (2026/12/06)
+
+- Purge dead compaction code, set `CompressionLevel::Minimal` by default with a `GeneralSettings` selector, upgrade compaction prompts and `summary_max_tokens` (`12,000`), add `ReadSessionHistory`, and restore active read files post-compaction with targeted `ReadFileState` invalidation.
+- Switch microcompaction to late token-pressure and idle-time triggers, add Anthropic last-message `cache_control` breakpoints (`skip_cache_write` on auxiliary calls), and wire pure-Rust adaptive image compression (`image_prep`) into `Read` and Desktop attachments.
+- Add incremental Markdown streaming with word-by-word reveal and foundation formatting guidance, block local `file://` drop navigation in the main webview, and replace the welcome screen backdrop with an organic hollowed WebGL `DotGrid`.
+
 ### Commit 253 (2026/12/03)
 
 - Add a `QueuedMessages` panel above the composer backed by `message_queued`, `message_dequeued`, and turn-boundary `message_injected` events (`Command::Dequeue`), keeping active assistant streams intact until the turn ends and letting users send now, edit, or remove queued steering messages.

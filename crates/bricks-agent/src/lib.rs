@@ -13,6 +13,7 @@ pub mod permission;
 pub mod reporters;
 mod request_env;
 pub(crate) mod runner;
+pub mod session_history_tool;
 pub mod skills;
 pub mod subagent;
 pub mod system_prompt;
@@ -915,11 +916,7 @@ impl Agent {
         if let Some(s) = self.last_system.lock().clone() {
             return Some(s);
         }
-        let names: Vec<String> = self
-            .tool_list()
-            .iter()
-            .map(|t| t.name().to_string())
-            .collect();
+        let names = runner::offered_tool_names(self);
         let base = match &self.prompt_options {
             Some(o) => {
                 let mut o = o.clone();
@@ -1284,6 +1281,7 @@ pub struct AgentBuilder {
     tool_result_budget: Option<usize>,
     turns_elapsed_cadence: u32,
     compression_level: Option<bricks_compression::CompressionLevel>,
+    default_compression_level: Option<bricks_compression::CompressionLevel>,
     context_policy: Option<context::ContextPolicy>,
     compression_config: Option<bricks_compression::CompressionConfig>,
     compression_rules: Option<Arc<bricks_compression::RuleSet>>,
@@ -1333,6 +1331,7 @@ impl Default for AgentBuilder {
             tool_result_budget: None,
             turns_elapsed_cadence: 10,
             compression_level: None,
+            default_compression_level: None,
             context_policy: None,
             compression_config: None,
             compression_rules: None,
@@ -1613,6 +1612,16 @@ impl AgentBuilder {
         self
     }
 
+    /// Fallback tool-output compression level used when neither
+    /// [`Self::compression_level`] nor `.bricks/config.json` specifies one.
+    pub fn default_compression_level(
+        mut self,
+        level: Option<bricks_compression::CompressionLevel>,
+    ) -> Self {
+        self.default_compression_level = level;
+        self
+    }
+
     /// Pre-populate conversation history (for provider switching mid-session).
     pub fn with_messages(mut self, msgs: Vec<Message>) -> Self {
         self.initial_messages = Some(msgs);
@@ -1751,8 +1760,11 @@ impl AgentBuilder {
         let compression_level = self
             .compression_level
             .or(bricks.compression_level)
+            .or(self.default_compression_level)
             .unwrap_or_default();
         let initial = self.initial_messages.unwrap_or_default();
+        let raw_history = Arc::new(parking_lot::Mutex::new(initial.clone()));
+        let snapshots = Arc::new(parking_lot::Mutex::new(Vec::new()));
 
         let mut own_plan = false;
         // TodoWrite's plan: the given one, else this instance's own — kept
@@ -1777,6 +1789,15 @@ impl AgentBuilder {
         // with jobs; otherwise the tools' own one becomes the agent's.
         // Tools on different registries are refused here, before any call.
         let mut tools = assemble_jobs(self.tools, &self.extensions)?;
+        if !tools
+            .iter()
+            .any(|t| t.name() == session_history_tool::READ_SESSION_HISTORY)
+        {
+            tools.push(Box::new(session_history_tool::ReadSessionHistoryTool::new(
+                Arc::clone(&raw_history),
+                Arc::clone(&snapshots),
+            )));
+        }
 
         // Skills: one session (service + trust, this agent's ledger) and the
         // `Skill` tool, registered once.
@@ -1851,8 +1872,8 @@ impl AgentBuilder {
                 policy,
             ))),
             compressor: Arc::new(compressor),
-            raw_history: Arc::new(parking_lot::Mutex::new(initial.clone())),
-            snapshots: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            raw_history,
+            snapshots,
             raw_refs: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
             compaction_state: Arc::new(parking_lot::Mutex::new(runner::CompactionState::default())),
             config_notes: parking_lot::Mutex::new(bricks.diagnostics),
@@ -2034,6 +2055,44 @@ mod tests {
         assert_eq!(restored.input_tokens, 1234);
         assert_eq!(restored.output_tokens, 567);
         assert_eq!(restored.total_tokens, 1801);
+    }
+
+    #[test]
+    fn default_compression_level_respects_precedence() {
+        use bricks_compression::CompressionLevel;
+
+        let mut cfg = BricksConfig::default();
+        cfg.compression_level = Some(CompressionLevel::Minimal);
+
+        // Fallback applies when neither explicit compression_level nor bricks_config sets one.
+        let fallback_only = Agent::builder()
+            .provider(StubProvider)
+            .default_compression_level(Some(CompressionLevel::Aggressive))
+            .build()
+            .unwrap();
+        assert_eq!(
+            fallback_only.compression_level(),
+            CompressionLevel::Aggressive
+        );
+
+        // bricks_config wins over default_compression_level.
+        let config_wins = Agent::builder()
+            .provider(StubProvider)
+            .bricks_config(cfg.clone())
+            .default_compression_level(Some(CompressionLevel::Aggressive))
+            .build()
+            .unwrap();
+        assert_eq!(config_wins.compression_level(), CompressionLevel::Minimal);
+
+        // Explicit compression_level wins over both bricks_config and default_compression_level.
+        let explicit_wins = Agent::builder()
+            .provider(StubProvider)
+            .bricks_config(cfg)
+            .compression_level(CompressionLevel::Off)
+            .default_compression_level(Some(CompressionLevel::Aggressive))
+            .build()
+            .unwrap();
+        assert_eq!(explicit_wins.compression_level(), CompressionLevel::Off);
     }
 }
 

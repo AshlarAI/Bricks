@@ -67,7 +67,8 @@ pub async fn generate(
         stop_sequences: Vec::new(),
         options,
         output_modalities: Vec::new(),
-    };
+    }
+    .with_skip_cache_write(true);
     let call = async {
         let mut rx = provider.complete(request).await.ok()?.into_receiver();
         let mut acc = StreamAccumulator::new();

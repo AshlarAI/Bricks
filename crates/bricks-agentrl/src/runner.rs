@@ -714,9 +714,16 @@ mod bricks_config_tests {
         let work = tempfile::tempdir().unwrap();
         let r = runner(work.path());
         assert!(r.bricks_config().is_none());
-        // Level `off` and no rule: the output is passed through.
+        // Default level `minimal` and no custom rule: built-in generic rule compresses noise.
         let out = tool_result(&r, work.path()).await;
-        assert!(out.contains("noise line 150"));
-        assert!(!out.starts_with("[bricks:"));
+        assert!(out.contains("[bricks: output reduced by rule `generic`"), "{out}");
+        assert!(out.contains("result: keep me"));
+        assert!(!out.contains("noise line 150"));
+
+        // Explicit `off` passes the output through unchanged.
+        let r_off = runner(work.path()).with_compression(bricks_compression::CompressionLevel::Off);
+        let raw_out = tool_result(&r_off, work.path()).await;
+        assert!(raw_out.contains("noise line 150"));
+        assert!(!raw_out.contains("[bricks:"));
     }
 }

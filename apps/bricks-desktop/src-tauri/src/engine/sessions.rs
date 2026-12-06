@@ -108,6 +108,7 @@ impl AppState {
         // Sessions are stored under this application state's home (tests use
         // a temporary one), never the global default.
         cfg.sessions_dir = self.sessions_dir().to_path_buf();
+        cfg.default_compression_level = self.prefs.get().compression_level;
         let session = match request.session_id.clone() {
             Some(id) => SessionChoice::Resume(id),
             None => SessionChoice::New,

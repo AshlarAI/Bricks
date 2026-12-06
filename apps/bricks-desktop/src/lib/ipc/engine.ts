@@ -32,6 +32,7 @@ export type Decision = 'allow' | 'deny'
 export type DecidedBy = 'user' | 'non_interactive' | 'cancelled'
 export type PermissionEffect = 'allow' | 'ask' | 'deny'
 export type PermissionProfile = 'ask' | 'execute' | 'custom'
+export type CompressionLevel = 'off' | 'minimal' | 'aggressive'
 
 /** The rules of the CUSTOM profile: an effect per class, and per tool. */
 export interface CustomRules {

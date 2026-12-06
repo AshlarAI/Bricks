@@ -9,6 +9,7 @@
 //! `bricks_agent::control::protocol`.
 
 use bricks_agent::permission::SessionPolicy;
+use bricks_compression::CompressionLevel;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -717,6 +718,9 @@ pub struct Preferences {
     /// Embedded browser preferences (link target, downloads, history).
     #[serde(default)]
     pub browser: BrowserPreferences,
+    /// Default tool-output compression level when not set in a project's config.
+    #[ts(type = "import('../engine').CompressionLevel | null")]
+    pub compression_level: Option<CompressionLevel>,
 }
 
 impl Default for Preferences {
@@ -742,6 +746,7 @@ impl Default for Preferences {
             pinned_sessions: Vec::new(),
             skipped_update_version: None,
             browser: BrowserPreferences::default(),
+            compression_level: None,
         }
     }
 }

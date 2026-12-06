@@ -60,6 +60,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     download_location: '',
     keep_history: true,
   },
+  compression_level: null,
 }
 
 /** An IPC refusal because a project's folder is missing. */

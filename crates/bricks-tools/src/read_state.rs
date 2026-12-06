@@ -7,7 +7,7 @@
 
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,10 +28,32 @@ pub struct ReadStamp {
     pub sha256: [u8; 32],
 }
 
+/// A recently read file window revalidated against its on-disk fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentRead {
+    pub path: PathBuf,
+    pub offset: usize,
+    pub limit: usize,
+    pub stamp: ReadStamp,
+    pub order: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ReadEntry {
+    stamp: ReadStamp,
+    order: u64,
+}
+
+#[derive(Debug, Default)]
+struct StateInner {
+    entries: HashMap<ReadKey, ReadEntry>,
+    next_order: u64,
+}
+
 /// Thread-safe per-session cache of files read by `Read`.
 #[derive(Debug, Default)]
 pub struct ReadFileState {
-    entries: Mutex<HashMap<ReadKey, ReadStamp>>,
+    inner: Mutex<StateInner>,
 }
 
 impl ReadFileState {
@@ -68,10 +90,19 @@ impl ReadFileState {
             offset,
             limit,
         };
-        self.entries
-            .lock()
+        let mut inner = self.inner.lock();
+        let hit = inner
+            .entries
             .get(&key)
-            .is_some_and(|prev| prev == current)
+            .is_some_and(|prev| prev.stamp == *current);
+        if hit {
+            inner.next_order += 1;
+            let order = inner.next_order;
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                entry.order = order;
+            }
+        }
+        hit
     }
 
     /// Record the fingerprint for `(path, offset, limit)`.
@@ -81,20 +112,80 @@ impl ReadFileState {
             offset,
             limit,
         };
-        self.entries.lock().insert(key, stamp);
+        let mut inner = self.inner.lock();
+        inner.next_order += 1;
+        let order = inner.next_order;
+        inner.entries.insert(key, ReadEntry { stamp, order });
     }
 
     /// Remove all cached windows for `path`.
     pub fn invalidate_path(&self, path: &Path) {
         let target = canonical_key_path(path);
-        self.entries
+        self.inner
             .lock()
+            .entries
             .retain(|k, _| k.canonical_path != target);
+    }
+
+    /// Remove all cached windows for every path in `paths`.
+    pub fn invalidate_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let targets: HashSet<PathBuf> = paths.iter().map(|p| canonical_key_path(p)).collect();
+        self.inner
+            .lock()
+            .entries
+            .retain(|k, _| !targets.contains(&k.canonical_path));
+    }
+
+    /// Return up to `limit` most recently read files whose on-disk fingerprint
+    /// still matches their recorded `ReadStamp`.
+    ///
+    /// Missing, unreadable, or modified files are skipped. When multiple line
+    /// windows were recorded for the same file, only the most recent read
+    /// window is returned.
+    pub fn recent_valid(&self, limit: usize) -> Vec<RecentRead> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut snapshot: Vec<(ReadKey, ReadEntry)> = {
+            let inner = self.inner.lock();
+            inner
+                .entries
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        snapshot.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.order));
+
+        let mut seen_paths = HashSet::new();
+        let mut valid = Vec::with_capacity(limit.min(snapshot.len()));
+        for (key, entry) in snapshot {
+            if !seen_paths.insert(key.canonical_path.clone()) {
+                continue;
+            }
+            if let Some(current) = file_fingerprint(&key.canonical_path)
+                && current == entry.stamp
+            {
+                valid.push(RecentRead {
+                    path: key.canonical_path,
+                    offset: key.offset,
+                    limit: key.limit,
+                    stamp: entry.stamp,
+                    order: entry.order,
+                });
+                if valid.len() >= limit {
+                    break;
+                }
+            }
+        }
+        valid
     }
 
     /// Clear all memoized entries (for example after history compaction).
     pub fn clear(&self) {
-        self.entries.lock().clear();
+        self.inner.lock().entries.clear();
     }
 }
 
@@ -169,5 +260,81 @@ mod tests {
         assert!(state.check_unchanged(&file, 0, 100, &stamp2));
         state.clear();
         assert!(!state.check_unchanged(&file, 0, 100, &stamp2));
+    }
+
+    #[test]
+    fn invalidate_paths_removes_only_targeted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        let c = dir.path().join("c.txt");
+        std::fs::write(&a, "alpha\n").unwrap();
+        std::fs::write(&b, "beta\n").unwrap();
+        std::fs::write(&c, "gamma\n").unwrap();
+
+        let state = ReadFileState::default();
+        let sa = file_fingerprint(&a).unwrap();
+        let sb = file_fingerprint(&b).unwrap();
+        let sc = file_fingerprint(&c).unwrap();
+
+        state.record(&a, 0, 100, sa.clone());
+        state.record(&a, 10, 50, sa.clone());
+        state.record(&b, 0, 100, sb.clone());
+        state.record(&c, 0, 100, sc.clone());
+
+        state.invalidate_paths(&[]);
+        assert!(state.check_unchanged(&a, 0, 100, &sa));
+        assert!(state.check_unchanged(&b, 0, 100, &sb));
+        assert!(state.check_unchanged(&c, 0, 100, &sc));
+
+        state.invalidate_paths(&[a.clone(), c.clone()]);
+        assert!(!state.check_unchanged(&a, 0, 100, &sa));
+        assert!(!state.check_unchanged(&a, 10, 50, &sa));
+        assert!(state.check_unchanged(&b, 0, 100, &sb));
+        assert!(!state.check_unchanged(&c, 0, 100, &sc));
+    }
+
+    #[test]
+    fn recent_valid_orders_by_recency_dedupes_and_revalidates_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        let c = dir.path().join("c.txt");
+        let d = dir.path().join("d.txt");
+        std::fs::write(&a, "a1\n").unwrap();
+        std::fs::write(&b, "b1\n").unwrap();
+        std::fs::write(&c, "c1\n").unwrap();
+        std::fs::write(&d, "d1\n").unwrap();
+
+        let sa = file_fingerprint(&a).unwrap();
+        let sb = file_fingerprint(&b).unwrap();
+        let sc = file_fingerprint(&c).unwrap();
+        let sd = file_fingerprint(&d).unwrap();
+
+        let state = ReadFileState::default();
+        state.record(&a, 0, 50, sa.clone());
+        state.record(&b, 0, 50, sb.clone());
+        state.record(&a, 10, 20, sa.clone()); // newer window on `a`
+        state.record(&c, 0, 50, sc.clone());
+        state.record(&d, 0, 50, sd.clone());
+
+        // Bumping `b` via check_unchanged moves `b` to most recent.
+        assert!(state.check_unchanged(&b, 0, 50, &sb));
+
+        // Modify `b` and delete `d` on disk: both should be skipped when revalidating.
+        std::fs::write(&b, "b2-modified\n").unwrap();
+        std::fs::remove_file(&d).unwrap();
+
+        assert!(state.recent_valid(0).is_empty());
+
+        let recent = state.recent_valid(2);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].path, std::fs::canonicalize(&c).unwrap());
+        assert_eq!(recent[0].offset, 0);
+        assert_eq!(recent[0].limit, 50);
+        assert_eq!(recent[1].path, std::fs::canonicalize(&a).unwrap());
+        assert_eq!(recent[1].offset, 10);
+        assert_eq!(recent[1].limit, 20);
+        assert!(recent[0].order > recent[1].order);
     }
 }

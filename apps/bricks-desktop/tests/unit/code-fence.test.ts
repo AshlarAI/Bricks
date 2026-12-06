@@ -88,16 +88,25 @@ describe('CodeFence', () => {
 });
 
 describe('a long CodeFence', () => {
-	it('is framed as an artifact past 30 lines, with its size in lines', () => {
+	it('keeps the same CodeBlock frame past 30 lines, shows its line count, and toggles full height', () => {
 		const long = Array.from({ length: 31 }, (_, i) => `let v${i} = ${i};`).join('\n');
 		let root = show({ source: long, lang: 'rust', complete: true });
-		expect(root.querySelector('[data-slot="artifact"]')).not.toBeNull();
-		expect(root.querySelector('[data-slot="artifact-description"]')?.textContent).toBe('31 lignes');
+		expect(root.querySelector('[data-slot="artifact"]')).toBeNull();
+		expect(root.querySelector('[data-slot="code-block"]')).not.toBeNull();
+		expect(root.querySelector('[data-slot="code-block-line-count"]')?.textContent).toBe('31 lignes');
 		expect(root.querySelectorAll('[data-slot="code-block-line"]')).toHaveLength(31);
+		const content = root.querySelector('[data-slot="code-block-content"]')!;
+		expect(content.className).toContain('max-h-[26rem]');
+		const toggle = root.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		flushReact(() => toggle.click());
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		expect(content.className).not.toContain('max-h-[26rem]');
 		app?.unmount();
 		target?.remove();
 		root = show({ source: 'let a = 1;', lang: 'rust', complete: true });
-		expect(root.querySelector('[data-slot="artifact"]')).toBeNull();
+		expect(root.querySelector('[data-slot="code-block-line-count"]')).toBeNull();
+		expect(root.querySelector('button[aria-expanded]')).toBeNull();
 	});
 });
 

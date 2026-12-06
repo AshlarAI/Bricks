@@ -67,6 +67,24 @@ pub struct ContextPolicy {
     pub image_tokens: u64,
     /// Estimated cost of one document (PDF pages are not countable locally).
     pub document_tokens: u64,
+    /// Occupation above this fraction of the input limit triggers late
+    /// microcompaction (bounded below `compact_threshold`).
+    pub microcompact_trigger_ratio: f64,
+    /// Minimum token savings required before token-pressure microcompaction
+    /// rewrites history (anti-retrigger hysteresis).
+    pub microcompact_min_savings_tokens: u64,
+    /// Minimum token savings as a fraction of the input limit (the larger
+    /// minimum wins).
+    pub microcompact_min_savings_ratio: f64,
+    /// Most recent assistant tool-call groups always kept intact during
+    /// microcompaction.
+    pub microcompact_keep_recent_groups: usize,
+    /// Minutes without a model response before proactive idle pruning triggers
+    /// to avoid paying to rewrite an expired KV cache (`0` disables it).
+    pub idle_prune_minutes: u64,
+    /// Use a 5-minute idle pruning threshold (matching short ephemeral KV cache
+    /// TTLs) instead of `idle_prune_minutes` when smaller.
+    pub idle_prune_5m_cache: bool,
 }
 
 impl Default for ContextPolicy {
@@ -79,12 +97,18 @@ impl Default for ContextPolicy {
             compact_threshold: 0.85,
             keep_recent_messages: 10,
             max_recent_ratio: 0.30,
-            summary_max_tokens: 4096,
+            summary_max_tokens: 12_000,
             min_compaction_gain: 0.20,
             max_compaction_failures: 3,
             max_overflow_recoveries: 1,
             image_tokens: 1_600,
             document_tokens: 3_000,
+            microcompact_trigger_ratio: 0.75,
+            microcompact_min_savings_tokens: 8_000,
+            microcompact_min_savings_ratio: 0.05,
+            microcompact_keep_recent_groups: 5,
+            idle_prune_minutes: 60,
+            idle_prune_5m_cache: false,
         }
     }
 }
@@ -98,6 +122,11 @@ impl ContextPolicy {
             ("compact_threshold", self.compact_threshold),
             ("max_recent_ratio", self.max_recent_ratio),
             ("min_compaction_gain", self.min_compaction_gain),
+            ("microcompact_trigger_ratio", self.microcompact_trigger_ratio),
+            (
+                "microcompact_min_savings_ratio",
+                self.microcompact_min_savings_ratio,
+            ),
         ] {
             if !(0.0..=1.0).contains(&v) || v.is_nan() {
                 return Err(format!("[context] `{name}` must be between 0 and 1"));
@@ -110,6 +139,35 @@ impl ContextPolicy {
             return Err("[context] `summary_max_tokens` must be greater than 0".into());
         }
         Ok(())
+    }
+
+    /// Effective occupation ratio at which token-pressure microcompaction
+    /// triggers, always kept below `compact_threshold`.
+    pub fn effective_microcompact_trigger_ratio(&self) -> f64 {
+        let below_compact = (self.compact_threshold - 0.10).max(0.50);
+        self.microcompact_trigger_ratio
+            .min(below_compact)
+            .min(self.compact_threshold)
+    }
+
+    /// Minimum token savings required for token-pressure microcompaction.
+    pub fn microcompact_min_savings(&self, input_limit: u64) -> u64 {
+        self.microcompact_min_savings_tokens
+            .max((input_limit as f64 * self.microcompact_min_savings_ratio) as u64)
+    }
+
+    /// Effective idle duration after which proactive cache-expiry pruning runs.
+    /// Returns `None` when idle pruning is disabled (`idle_prune_minutes == 0`).
+    pub fn idle_prune_duration(&self) -> Option<std::time::Duration> {
+        if self.idle_prune_minutes == 0 {
+            return None;
+        }
+        let mins = if self.idle_prune_5m_cache {
+            self.idle_prune_minutes.min(5)
+        } else {
+            self.idle_prune_minutes
+        };
+        Some(std::time::Duration::from_secs(mins.saturating_mul(60)))
     }
 
     fn margin(&self, input_limit: u64) -> u64 {
@@ -454,7 +512,14 @@ impl Estimator {
                     upper: e.upper * 3,
                 }
             }
-            ContentBlock::Image { .. } => tokens::fixed_cost(self.image_tokens),
+            ContentBlock::Image { source } => {
+                let cost = source
+                    .data
+                    .as_deref()
+                    .and_then(bricks_tools::image_prep::estimate_image_tokens_from_base64)
+                    .unwrap_or(self.image_tokens);
+                tokens::fixed_cost(cost)
+            }
             ContentBlock::Document { .. }
             | ContentBlock::Audio { .. }
             | ContentBlock::Video { .. } => tokens::fixed_cost(self.document_tokens),
@@ -599,6 +664,12 @@ pub struct ContextManager {
     last_invalidation: Option<String>,
     /// The last request's breakdown, with the version it was measured on.
     breakdown: Option<(u64, ContextBreakdown)>,
+    /// Timestamp of the last completed model response (used for KV-cache TTL
+    /// idle pruning).
+    last_response_at: Option<std::time::Instant>,
+    /// Test-only elapsed override so idle pruning tests never sleep or depend
+    /// on host uptime.
+    idle_elapsed_override: Option<std::time::Duration>,
 }
 
 impl ContextManager {
@@ -644,6 +715,39 @@ impl ContextManager {
         self.last_invalidation = Some(reason.into());
     }
 
+    /// Record that a model response was received now.
+    pub fn mark_response_received(&mut self) {
+        self.last_response_at = Some(std::time::Instant::now());
+        self.idle_elapsed_override = None;
+    }
+
+    /// Elapsed time since the last model response was recorded, if any.
+    pub fn elapsed_since_last_response(&self) -> Option<std::time::Duration> {
+        self.idle_elapsed_override
+            .or_else(|| self.last_response_at.map(|t| t.elapsed()))
+    }
+
+    /// Whether enough idle time has elapsed since the last response that the
+    /// provider's KV cache has likely expired and proactive pruning is warranted.
+    pub fn is_idle_prune_due(&self) -> bool {
+        let Some(window) = self.policy.idle_prune_duration() else {
+            return false;
+        };
+        self.elapsed_since_last_response()
+            .is_some_and(|elapsed| elapsed > window)
+    }
+
+    #[doc(hidden)]
+    pub fn set_last_response_elapsed_for_test(&mut self, elapsed: Option<std::time::Duration>) {
+        self.idle_elapsed_override = elapsed;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_last_response_at(&mut self, at: Option<std::time::Instant>) {
+        self.last_response_at = at;
+        self.idle_elapsed_override = None;
+    }
+
     /// Record the `usage` of a request built from `request` and executed
     /// with `model`. `assistant` is the response as appended to the history,
     /// at `assistant_index`. Returns whether the usage carried a measurement.
@@ -671,6 +775,7 @@ impl ContextManager {
         assistant: Option<(usize, &Message)>,
         sent_version: u64,
     ) -> bool {
+        self.mark_response_received();
         let prompt =
             usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
         if prompt == 0 && usage.output_tokens == 0 {
@@ -1345,5 +1450,153 @@ mod tests {
 
         mgr.invalidate("compacted");
         assert_eq!(mgr.status(&m, &view(&msgs, &[])).breakdown, None);
+    }
+
+    fn minimal_png_base64(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        let mut bytes = Vec::with_capacity(24);
+        bytes.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    }
+
+    fn minimal_jpeg_base64(width: u32, height: u32) -> String {
+        use base64::Engine as _;
+        let w = u16::try_from(width).unwrap().to_be_bytes();
+        let h = u16::try_from(height).unwrap().to_be_bytes();
+        let bytes = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xC0, // SOF0
+            0x00, 0x11, // length 17
+            0x08, // precision
+            h[0], h[1], w[0], w[1], // height, width
+            0x03, // components
+        ];
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn estimator_computes_image_tokens_from_dimensions_and_falls_back_to_policy() {
+        let policy = ContextPolicy {
+            image_tokens: 1_234,
+            ..Default::default()
+        };
+        let est = Estimator::new(&policy, true, 1.0);
+
+        let png = ContentBlock::Image {
+            source: ImageSource {
+                source_type: "base64".into(),
+                media_type: Some("image/png".into()),
+                data: Some(minimal_png_base64(1500, 1000)),
+                url: None,
+                file_id: None,
+            },
+        };
+        assert_eq!(est.block(&png).tokens, (1500 * 1000) / 750);
+
+        let jpeg = ContentBlock::Image {
+            source: ImageSource {
+                source_type: "base64".into(),
+                media_type: Some("image/jpeg".into()),
+                data: Some(minimal_jpeg_base64(640, 480)),
+                url: None,
+                file_id: None,
+            },
+        };
+        assert_eq!(est.block(&jpeg).tokens, (640 * 480) / 750);
+
+        let invalid = ContentBlock::Image {
+            source: ImageSource {
+                source_type: "base64".into(),
+                media_type: Some("image/png".into()),
+                data: Some("AAAA".into()),
+                url: None,
+                file_id: None,
+            },
+        };
+        assert_eq!(est.block(&invalid).tokens, 1_234);
+
+        let url_only = ContentBlock::Image {
+            source: ImageSource {
+                source_type: "url".into(),
+                media_type: Some("image/png".into()),
+                data: None,
+                url: Some("https://example.com/a.png".into()),
+                file_id: None,
+            },
+        };
+        assert_eq!(est.block(&url_only).tokens, 1_234);
+    }
+
+    #[test]
+    fn policy_microcompact_defaults_validation_and_json_compat() {
+        let def = policy_from_config_json(r#"{}"#).unwrap();
+        assert_eq!(def.microcompact_trigger_ratio, 0.75);
+        assert_eq!(def.microcompact_min_savings_tokens, 8_000);
+        assert_eq!(def.microcompact_min_savings_ratio, 0.05);
+        assert_eq!(def.microcompact_keep_recent_groups, 5);
+        assert_eq!(def.idle_prune_minutes, 60);
+        assert!(!def.idle_prune_5m_cache);
+        assert_eq!(def.effective_microcompact_trigger_ratio(), 0.75);
+        assert_eq!(def.microcompact_min_savings(200_000), 10_000);
+        assert_eq!(def.microcompact_min_savings(100_000), 8_000);
+        assert_eq!(
+            def.idle_prune_duration(),
+            Some(std::time::Duration::from_secs(3600))
+        );
+
+        let lowered_compact =
+            policy_from_config_json(r#"{"context":{"compact_threshold":0.70}}"#).unwrap();
+        assert!((lowered_compact.effective_microcompact_trigger_ratio() - 0.60).abs() < 1e-9);
+
+        let five_min =
+            policy_from_config_json(r#"{"context":{"idle_prune_5m_cache":true}}"#).unwrap();
+        assert_eq!(
+            five_min.idle_prune_duration(),
+            Some(std::time::Duration::from_secs(300))
+        );
+
+        let disabled = policy_from_config_json(r#"{"context":{"idle_prune_minutes":0}}"#).unwrap();
+        assert_eq!(disabled.idle_prune_duration(), None);
+
+        assert!(
+            policy_from_config_json(r#"{"context":{"microcompact_trigger_ratio":1.2}}"#).is_err()
+        );
+        assert!(
+            policy_from_config_json(r#"{"context":{"microcompact_min_savings_ratio":-0.1}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn context_manager_tracks_last_response_at_and_idle_prune_due() {
+        let mut mgr = ContextManager::new(ContextPolicy::default());
+        assert!(mgr.elapsed_since_last_response().is_none());
+        assert!(!mgr.is_idle_prune_due());
+
+        let m = model(100_000, 8_000, true);
+        let msgs = vec![Message::user("hi")];
+        mgr.record_response(&m, &view(&msgs, &[]), &Usage::default(), None);
+        assert!(mgr.elapsed_since_last_response().is_some());
+        assert!(!mgr.is_idle_prune_due());
+
+        mgr.set_last_response_elapsed_for_test(Some(std::time::Duration::from_secs(61 * 60)));
+        assert!(mgr.is_idle_prune_due());
+
+        // Receiving a new response clears the override and resets the idle timer.
+        mgr.record_response(&m, &view(&msgs, &[]), &usage(100, 0, 0, 10), None);
+        assert!(!mgr.is_idle_prune_due());
+
+        let mut mgr_5m = ContextManager::new(ContextPolicy {
+            idle_prune_5m_cache: true,
+            ..Default::default()
+        });
+        mgr_5m.set_last_response_elapsed_for_test(Some(std::time::Duration::from_secs(4 * 60)));
+        assert!(!mgr_5m.is_idle_prune_due());
+        mgr_5m.set_last_response_elapsed_for_test(Some(std::time::Duration::from_secs(6 * 60)));
+        assert!(mgr_5m.is_idle_prune_due());
     }
 }

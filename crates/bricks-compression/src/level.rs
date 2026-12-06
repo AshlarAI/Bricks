@@ -7,8 +7,8 @@ use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CompressionLevel {
-    #[default]
     Off,
+    #[default]
     Minimal,
     Aggressive,
 }
@@ -65,5 +65,10 @@ mod tests {
             let s = lvl.to_string();
             assert_eq!(s.parse::<CompressionLevel>().unwrap(), lvl);
         }
+    }
+
+    #[test]
+    fn default_is_minimal() {
+        assert_eq!(CompressionLevel::default(), CompressionLevel::Minimal);
     }
 }

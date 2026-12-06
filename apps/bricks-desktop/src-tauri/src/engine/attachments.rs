@@ -52,6 +52,8 @@ fn check_owner(id: &str, what: &str) -> IpcResult<()> {
 
 impl AppState {
     /// Imports pasted bytes into `draft_id` (a new draft when none is given).
+    /// Runs `bricks_tools::image_prep` compression off the async runtime via
+    /// `tokio::task::spawn_blocking`.
     pub async fn import_attachment_bytes(
         &self,
         draft_id: Option<String>,
@@ -64,6 +66,8 @@ impl AppState {
     }
 
     /// Imports the file at `path` into `draft_id` (a new draft when none is given).
+    /// Runs `bricks_tools::image_prep` compression off the async runtime via
+    /// `tokio::task::spawn_blocking`.
     pub async fn import_attachment_path(
         &self,
         draft_id: Option<String>,
@@ -481,5 +485,83 @@ mod tests {
         );
         assert!(Path::new(&saved.path).is_file());
         assert!(Path::new(&saved.path).starts_with(st.drafts_dir()));
+    }
+
+    fn valid_wide_rgba_png(w: u32, h: u32) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+        for _ in 0..h {
+            raw.push(0);
+            for _ in 0..w {
+                raw.extend_from_slice(&[40, 120, 200, 255]);
+            }
+        }
+        let mut a = 1u32;
+        let mut b = 0u32;
+        for &byte in &raw {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        let adler = (b << 16) | a;
+        let mut zlib = vec![0x78, 0x01];
+        for (idx, chunk) in raw.chunks(65_535).enumerate() {
+            let is_last = (idx + 1) * 65_535 >= raw.len();
+            zlib.push(u8::from(is_last));
+            let len = chunk.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(chunk);
+        }
+        zlib.extend_from_slice(&adler.to_be_bytes());
+
+        let chunk_bytes = |kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in kind.iter().chain(data.iter()) {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+        };
+
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk_bytes(b"IHDR", &ihdr, &mut png);
+        chunk_bytes(b"IDAT", &zlib, &mut png);
+        chunk_bytes(b"IEND", &[], &mut png);
+        png
+    }
+
+    #[tokio::test]
+    async fn oversized_image_attachments_are_prepared_via_spawn_blocking() {
+        let home = tempfile::tempdir().unwrap();
+        let st = state(home.path());
+        let wide_png = valid_wide_rgba_png(2400, 4);
+        let src = home.path().join("wide.png");
+        std::fs::write(&src, &wide_png).unwrap();
+
+        let from_path = st
+            .import_attachment_path(None, src.to_str().unwrap().to_string())
+            .await
+            .unwrap();
+        assert_eq!(from_path.attachment.kind, AttachmentKind::Image);
+        assert!(
+            from_path.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64
+        );
+        let stored_path = store::copy_path(
+            &store::draft_attachments(st.drafts_dir(), &from_path.draft_id),
+            &from_path.attachment.id,
+            &from_path.attachment.name,
+        );
+        let stored_bytes = std::fs::read(stored_path).unwrap();
+        let (w, h) = bricks_tools::image_prep::image_dimensions(&stored_bytes).unwrap();
+        assert!(w <= 2000 && h <= 2000, "got {w}x{h}");
     }
 }

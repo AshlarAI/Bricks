@@ -6,16 +6,29 @@ import { Switch } from '$lib/components/ui/switch'
 import PolicyEditor from '$lib/features/permissions/PolicyEditor'
 import { unchosenPolicy } from '$lib/features/permissions/policy'
 import { LANGUAGES, isLanguage, setLanguage, t, useLanguage } from '$lib/i18n/i18n'
-import { errorMessage, permissionsDefaultGet, permissionsDefaultSet } from '$lib/ipc/client'
+import {
+  type CompressionLevel,
+  errorMessage,
+  permissionsDefaultGet,
+  permissionsDefaultSet,
+} from '$lib/ipc/client'
 import type { SessionPolicy } from '$lib/ipc/engine'
 import { app, useApp } from '$lib/state/app'
 import AskTimerSettings from './AskTimerSettings'
 import DiagramSettings from './DiagramSettings'
 
+const COMPRESSION_LEVELS: readonly CompressionLevel[] = ['off', 'minimal', 'aggressive']
+
+function isCompressionLevel(value: string): value is CompressionLevel {
+  return (COMPRESSION_LEVELS as readonly string[]).includes(value)
+}
+
 export function GeneralSettings() {
   useLanguage()
   const languageLabelId = useId()
+  const compressionLabelId = useId()
   const language = useApp((s) => s.prefs.language)
+  const compressionLevel = useApp((s) => s.prefs.compression_level) ?? 'minimal'
   const keepAwake = useApp((s) => s.prefs.keep_awake)
 
   const [policy, setPolicy] = useState<SessionPolicy | null>(null)
@@ -28,6 +41,29 @@ export function GeneralSettings() {
     setLanguage(value)
     app.setPrefs({ language: value })
   }
+
+  function chooseCompression(value: string) {
+    if (!isCompressionLevel(value)) return
+    app.setPrefs({ compression_level: value })
+  }
+
+  const compressionOptions: { value: CompressionLevel; label: string; description: string }[] = [
+    {
+      value: 'off',
+      label: t('settings.compressionOff'),
+      description: t('settings.compressionOffDescription'),
+    },
+    {
+      value: 'minimal',
+      label: t('settings.compressionMinimal'),
+      description: t('settings.compressionMinimalDescription'),
+    },
+    {
+      value: 'aggressive',
+      label: t('settings.compressionAggressive'),
+      description: t('settings.compressionAggressiveDescription'),
+    },
+  ]
 
   useEffect(() => {
     let cancelled = false
@@ -98,6 +134,32 @@ export function GeneralSettings() {
           </p>
         )}
       </section>
+
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <span id={compressionLabelId} className="text-ui font-semibold text-foreground">
+            {t('settings.compressionLevel')}
+          </span>
+          <p className="text-xs text-muted-foreground">{t('settings.compressionLevelHint')}</p>
+        </div>
+        <Select value={compressionLevel} onValueChange={chooseCompression}>
+          <SelectTrigger aria-labelledby={compressionLabelId} className="w-48 shrink-0">
+            {compressionOptions.find((opt) => opt.value === compressionLevel)?.label}
+          </SelectTrigger>
+          <SelectContent className="max-w-80">
+            {compressionOptions.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value} textValue={opt.label}>
+                <span className="flex flex-col items-start gap-0.5">
+                  <span className="font-medium">{opt.label}</span>
+                  <span className="text-xs whitespace-normal text-muted-foreground">
+                    {opt.description}
+                  </span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
 
       <label className="flex items-center justify-between gap-3 text-ui font-semibold text-foreground">
         {t('common.keepTheComputerAwake')}

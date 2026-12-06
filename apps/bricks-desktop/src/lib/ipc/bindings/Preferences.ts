@@ -53,4 +53,8 @@ skipped_update_version: string | null,
 /**
  * Embedded browser preferences (link target, downloads, history).
  */
-browser: BrowserPreferences, };
+browser: BrowserPreferences, 
+/**
+ * Default tool-output compression level when not set in a project's config.
+ */
+compression_level: import('../engine').CompressionLevel | null, };

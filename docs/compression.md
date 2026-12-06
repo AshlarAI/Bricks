@@ -28,8 +28,8 @@ are written and loaded, and how to read the original. Settings live in the
 
 | Level | Logs | Files (`Read` without `offset`/`limit`) | JSON |
 | --- | --- | --- | --- |
-| `off` (default) | hard cap only | hard cap only (paged) | none |
-| `minimal` | cleaned, rules, budget | exact text | summary from `json_summary_min_bytes` (16 KiB) |
+| `off` | hard cap only | hard cap only (paged) | none |
+| `minimal` (default) | cleaned, rules, budget | exact text | summary from `json_summary_min_bytes` (16 KiB) |
 | `aggressive` | same | Tree-sitter skeleton from `skeleton_min_lines` (150) | summary from a quarter of it |
 
 `Agent::set_compression_level` changes it at runtime; `[compression] level` sets

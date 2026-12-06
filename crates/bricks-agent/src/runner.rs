@@ -23,13 +23,13 @@ mod tools;
 pub(super) const MAX_CONCURRENT_TOOL_CALLS: usize = 8;
 
 #[cfg(test)]
-use context::MIN_TOOL_RESULT_BUDGET;
+use context::{MIN_TOOL_RESULT_BUDGET, tool_result_budget};
 use context::{
-    MediaWeights, apply_tool_result_budget_protected, ensure_budget, model_view, raw_tool_result,
-    run_compaction, tool_definitions, tool_result_budget,
+    MediaWeights, apply_tool_result_budget_protected, ensure_budget, microcompact_messages,
+    model_view, raw_tool_result, run_compaction, tool_definitions,
 };
 pub use context::{apply_tool_result_budget, apply_tool_result_budget_with};
-pub(crate) use context::{compact_now, context_status};
+pub(crate) use context::{compact_now, context_status, offered_tool_names};
 pub(crate) use history::{clear_context, load_session_history, revise_context, save_session};
 use history::{inject_pending, push_message, repair_interrupted};
 use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
@@ -41,6 +41,60 @@ use tools::{
 };
 
 // ─── Retry jitter ────────────────────────────────────────────────────────────
+
+/// Build a replacement placeholder for an evicted tool result, preserving any
+/// `RawStore` reference when available.
+fn eviction_placeholder(
+    agent: &Agent,
+    refs: &std::collections::HashMap<String, bricks_compression::RawRef>,
+    raw: &[Message],
+    id: &str,
+    len: usize,
+) -> String {
+    let saved = refs.get(id).cloned().or_else(|| {
+        raw_tool_result(raw, id).and_then(|text| {
+            agent
+                .compressor
+                .raw_store()?
+                .put(&format!("removed-{id}"), &text)
+                .ok()
+        })
+    });
+    match saved {
+        Some(r) => format!(
+            "[tool result removed from the active context to save space ({len} chars); full output: {}]",
+            r.hint()
+        ),
+        None => format!(
+            "[tool result removed from the active context to save space ({len} chars); it could not be saved — run the tool again if you need it]"
+        ),
+    }
+}
+
+/// Collect the `file_path` targets of `Read` tool uses whose IDs are in `tool_use_ids`.
+fn read_paths_for_tool_use_ids(
+    messages: &[Message],
+    tool_use_ids: &[String],
+    working_dir: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
+    let ids: std::collections::HashSet<&str> =
+        tool_use_ids.iter().map(String::as_str).collect();
+    let mut paths = Vec::new();
+    for msg in messages {
+        if let MessageContent::Blocks(blocks) = &msg.content {
+            for block in blocks {
+                if let ContentBlock::ToolUse { id, name, input } = block
+                    && name == "Read"
+                    && ids.contains(id.as_str())
+                    && let Some(file_path) = input.get("file_path").and_then(|v| v.as_str())
+                {
+                    paths.push(working_dir.join(file_path));
+                }
+            }
+        }
+    }
+    paths
+}
 
 /// Append a per-turn context note (`<project_instructions>`, `<git_status_delta>`)
 /// onto the latest user message so the system prompt prefix keeps its KV cache
@@ -840,45 +894,63 @@ async fn run_loop(
             send(agent, Some(&event_tx), ev).await;
         }
 
-        // Apply tool result budget to keep context manageable. Removed
-        // results name their saved original, and the measurement of the old
-        // history no longer applies.
-        let tool_result_chars = tool_result_budget(agent.tool_result_budget, &model_view(agent));
-        let media_weights = MediaWeights::from_policy(agent.context.lock().policy());
-        let removed = {
+        // Apply tool-result pruning before sending: an explicit
+        // `tool_result_budget(Some(..))` keeps its strict char cap, while
+        // default runs use KV-cache-friendly late microcompaction.
+        let policy = agent.context.lock().policy().clone();
+        let media_weights = MediaWeights::from_policy(&policy);
+        let (removed, evicted_paths) = if let Some(explicit_budget) = agent.tool_result_budget {
             let mut msgs = agent.messages.lock();
             let refs = agent.raw_refs.lock();
             let raw = agent.raw_history.lock();
             let protected = agent.active_skill_markers();
-            apply_tool_result_budget_protected(
+            let mut evicted_ids: Vec<String> = Vec::new();
+            let removed = apply_tool_result_budget_protected(
                 &mut msgs,
-                tool_result_chars,
+                explicit_budget,
                 media_weights,
                 &protected,
                 |id, len| {
-                    let saved = refs.get(id).cloned().or_else(|| {
-                        raw_tool_result(&raw, id).and_then(|text| {
-                            agent
-                                .compressor
-                                .raw_store()?
-                                .put(&format!("removed-{id}"), &text)
-                                .ok()
-                        })
-                    });
-                    match saved {
-                        Some(r) => format!(
-                            "[tool result removed from the active context to save space ({len} chars);                          full output: {}]",
-                            r.hint()
-                        ),
-                        None => format!(
-                            "[tool result removed from the active context to save space ({len} chars);                          it could not be saved — run the tool again if you need it]"
-                        ),
-                    }
+                    evicted_ids.push(id.to_string());
+                    eviction_placeholder(agent, &refs, &raw, id, len)
                 },
-            )
+            );
+            let evicted_paths = if removed && !evicted_ids.is_empty() {
+                read_paths_for_tool_use_ids(&msgs, &evicted_ids, &agent.working_dir)
+            } else {
+                Vec::new()
+            };
+            (removed, evicted_paths)
+        } else {
+            let model = model_view(agent);
+            let status = context_status(agent);
+            let (est, idle_prune_due) = {
+                let ctx = agent.context.lock();
+                (ctx.estimator(&model), ctx.is_idle_prune_due())
+            };
+            let mut msgs = agent.messages.lock();
+            let refs = agent.raw_refs.lock();
+            let raw = agent.raw_history.lock();
+            let protected = agent.active_skill_markers();
+            let outcome = microcompact_messages(
+                &mut msgs,
+                &status,
+                &policy,
+                &est,
+                media_weights,
+                &protected,
+                idle_prune_due,
+                |id, len| eviction_placeholder(agent, &refs, &raw, id, len),
+            );
+            let evicted_paths = if outcome.changed && !outcome.evicted_ids.is_empty() {
+                read_paths_for_tool_use_ids(&msgs, &outcome.evicted_ids, &agent.working_dir)
+            } else {
+                Vec::new()
+            };
+            (outcome.changed, evicted_paths)
         };
         if removed {
-            agent.read_file_state.clear();
+            agent.read_file_state.invalidate_paths(&evicted_paths);
             agent
                 .context
                 .lock()
@@ -1262,15 +1334,9 @@ async fn run_loop(
             // call that defines an alias/function serializes later calls that
             // invoke it.
             let msg_count = agent.messages.lock().len();
-            // Built once, outside the per-call closure: this is the same
-            // `agent.tools` the lookup below uses (so MCP-injected tools
-            // stay consistent), and building it inside the closure would
-            // re-allocate every tool name for every parallel call (F-A15).
-            let registered_tool_names: Vec<String> = agent
-                .tool_list()
-                .iter()
-                .map(|t| t.name().to_string())
-                .collect();
+            // Built once, outside the per-call closure: only tools currently
+            // offered to the model are listed as available (F-A15).
+            let registered_tool_names = context::offered_tool_names(agent);
 
             // One slot per call, in the order of the calls.
             let mut slots: Vec<Option<CallSlot>> =
@@ -2629,6 +2695,72 @@ mod wave_b_integration_tests {
             post_clear_read.contains("hello wave b")
                 && !post_clear_read.contains("[file_unchanged]"),
             "{post_clear_read}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_result_eviction_invalidates_only_evicted_read_paths() {
+        let dir = tempdir().unwrap();
+        let big = dir.path().join("big.txt");
+        let recent = dir.path().join("recent.txt");
+        let big_body = format!("BIG_MARKER {}\n", "a".repeat(500));
+        let recent_body = format!("RECENT_MARKER {}\n", "b".repeat(500));
+        std::fs::write(&big, &big_body).unwrap();
+        std::fs::write(&recent, &recent_body).unwrap();
+
+        let script = Script::new(vec![
+            Reply::tool("r_big", "Read", json!({"file_path": "big.txt"})),
+            Reply::tool("r_recent", "Read", json!({"file_path": "recent.txt"})),
+            Reply::text("read both"),
+            Reply::text("pad"),
+            Reply::tool("r_recent_again", "Read", json!({"file_path": "recent.txt"})),
+            Reply::tool("r_big_again", "Read", json!({"file_path": "big.txt"})),
+            Reply::text("done"),
+        ]);
+        let agent = Agent::builder()
+            .provider(ScriptedProvider::new("test/a", script))
+            .model("test/a")
+            .tools(bricks_tools::filesystem())
+            .working_dir(dir.path())
+            .tool_result_budget(400)
+            .build()
+            .unwrap();
+
+        agent.run("step 1").await.unwrap();
+        agent.run("step 2").await.unwrap();
+        agent.run("step 3").await.unwrap();
+
+        let msgs = agent.messages();
+        let mut by_id = std::collections::HashMap::new();
+        for m in &msgs {
+            if let MessageContent::Blocks(bs) = &m.content {
+                for b in bs {
+                    if let ContentBlock::ToolResult {
+                        tool_use_id,
+                        content: ToolResultContent::Text(t),
+                        ..
+                    } = b
+                    {
+                        by_id.insert(tool_use_id.clone(), t.clone());
+                    }
+                }
+            }
+        }
+        assert!(
+            by_id["r_big"].starts_with("[tool result removed"),
+            "expected r_big to be evicted, got: {}",
+            by_id["r_big"]
+        );
+        assert!(
+            by_id["r_recent_again"].contains("[file_unchanged]"),
+            "non-evicted recent.txt should stay memoized, got: {}",
+            by_id["r_recent_again"]
+        );
+        assert!(
+            by_id["r_big_again"].contains("BIG_MARKER")
+                && !by_id["r_big_again"].contains("[file_unchanged]"),
+            "evicted big.txt should have been invalidated and re-read in full, got: {}",
+            by_id["r_big_again"]
         );
     }
 

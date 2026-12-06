@@ -135,8 +135,7 @@ pub(super) async fn receive<'a>(
                                 };
                                 let _ = event_tx.send(start.clone()).await;
                                 agent.emit(start);
-                                let names: Vec<String> =
-                                    agent.tool_list().iter().map(|t| t.name().to_string()).collect();
+                                let names = super::context::offered_tool_names(agent);
                                 let cost = agent.cumulative_usage.lock().cost_usd.unwrap_or(0.0);
                                 // The answer is not in the history yet: it will be.
                                 let message_count = agent.messages.lock().len() + 1;

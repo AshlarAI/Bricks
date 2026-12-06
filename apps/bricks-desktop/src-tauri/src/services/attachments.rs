@@ -12,10 +12,11 @@
 //! destination: it names drafts and sessions by id, and attachments by id.
 //!
 //! Admitted content: UTF-8 text (copies of at most [`MAX_TEXT_BYTES`]), and
-//! PNG, JPEG, GIF or WebP images (at most [`MAX_IMAGE_BYTES`], the engine's
-//! image limit). The type is read from the bytes, never from the name or the
-//! browser. Any other format is refused with a message that names it (PDF,
-//! Word, archives, other binaries): reading those needs a step of its own.
+//! PNG, JPEG, GIF or WebP images (inputs up to [`MAX_INPUT_IMAGE_BYTES`],
+//! adaptively compressed via `bricks_tools::image_prep` so stored copies stay
+//! within [`MAX_IMAGE_BYTES`]). The type is read from the bytes, never from the
+//! name or the browser. Any other format is refused with a message that names it
+//! (PDF, Word, archives, other binaries): reading those needs a step of its own.
 //!
 //! Bounds: a draft holds at most [`MAX_DRAFT_BYTES`] of copies, a session at
 //! most [`MAX_SESSION_BYTES`]. A file is read through the handle that was
@@ -51,8 +52,10 @@ use std::time::{Duration, SystemTime};
 
 const MIB: u64 = 1024 * 1024;
 
-/// Largest image kept: the engine's limit for an image block.
+/// Largest image kept as a stored copy: the engine's limit for an image block.
 pub const MAX_IMAGE_BYTES: u64 = 5 * MIB;
+/// Largest input image read before adaptive compression (20 MiB).
+pub const MAX_INPUT_IMAGE_BYTES: u64 = bricks_tools::image_prep::MAX_INPUT_FILE_BYTES as u64;
 /// Largest text kept as a copy. The engine sends at most 256 KiB of a file and
 /// 1 MiB per submit; a copy only needs to hold what can be asked of it.
 pub const MAX_TEXT_BYTES: u64 = 2 * MIB;
@@ -67,8 +70,8 @@ pub const RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Bytes read to recognise a format.
 const SNIFF_BYTES: usize = 8 * 1024;
-/// Characters of base64 accepted before decoding: the image limit, decoded.
-const MAX_BASE64_CHARS: usize = (MAX_IMAGE_BYTES as usize / 3 + 1) * 4 + 4;
+/// Characters of base64 accepted before decoding: the input image limit, decoded.
+const MAX_BASE64_CHARS: usize = (MAX_INPUT_IMAGE_BYTES as usize / 3 + 1) * 4 + 4;
 /// Text a preview shows at most.
 const PREVIEW_TEXT_BYTES: u64 = 256 * 1024;
 /// Written in a draft before its copies move into a session.
@@ -163,7 +166,7 @@ pub enum Format {
 impl Format {
     fn cap(self) -> u64 {
         match self {
-            Format::Image(_) => MAX_IMAGE_BYTES,
+            Format::Image(_) => MAX_INPUT_IMAGE_BYTES,
             Format::Text => MAX_TEXT_BYTES,
         }
     }
@@ -184,17 +187,7 @@ impl Format {
 }
 
 fn image_mime(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
+    bricks_tools::image_prep::image_type(head)
 }
 
 /// The refusal of a format that is not admitted, named.
@@ -278,7 +271,7 @@ fn check_size(format: Format, size: u64) -> IpcResult<()> {
     Err(invalid(match format {
         Format::Image(_) => format!(
             "image trop volumineuse (maximum {} Mo)",
-            MAX_IMAGE_BYTES / MIB
+            MAX_INPUT_IMAGE_BYTES / MIB
         ),
         Format::Text => tr!(
             msg::TEXT_FILE_TOO_LARGE_MB_AT,
@@ -295,6 +288,22 @@ fn check_whole(format: Format, content: &[u8]) -> IpcResult<()> {
         return Err(unsupported(&tr!(msg::BINARY_FILE_OR_NON_UTF_8)));
     }
     Ok(())
+}
+
+/// Adaptively resize and compress image attachments so stored copies stay within
+/// the engine's image budget (`MAX_IMAGE_RAW_BYTES`, `MAX_IMAGE_DIMENSION`).
+fn prepare_attachment_content(format: Format, content: Vec<u8>) -> IpcResult<(Format, Vec<u8>)> {
+    match format {
+        Format::Text => Ok((format, content)),
+        Format::Image(_) => {
+            let prepared = bricks_tools::image_prep::prepare_image_bytes(
+                &content,
+                bricks_tools::image_prep::ImagePrepOptions::default(),
+            )
+            .map_err(|e| invalid(format!("image invalide : {e}")))?;
+            Ok((Format::Image(prepared.media_type), prepared.bytes))
+        }
+    }
 }
 
 /// The longest UTF-8 prefix of `bytes`, when what follows it is nothing or an
@@ -325,11 +334,11 @@ pub fn import_bytes(
         Some(rest) => rest.split_once(',').map_or("", |(_, d)| d),
         None => data_base64,
     };
-    // Refused before decoding: nothing larger than the image limit is kept.
+    // Refused before decoding: nothing larger than the input image limit is kept.
     if data.len() > MAX_BASE64_CHARS {
         return Err(invalid(tr!(
             msg::FILE_TOO_LARGE_MB_AT_MOST,
-            detail = MAX_IMAGE_BYTES / MIB
+            detail = MAX_INPUT_IMAGE_BYTES / MIB
         )));
     }
     let content = base64::engine::general_purpose::STANDARD
@@ -338,6 +347,7 @@ pub fn import_bytes(
     let name = safe_name(name);
     let format = recognise(&content[..content.len().min(SNIFF_BYTES)], &name)?;
     check_whole(format, &content)?;
+    let (format, content) = prepare_attachment_content(format, content)?;
     store(drafts, draft_id, &name_for(&name, format), format, &content)
 }
 
@@ -398,6 +408,7 @@ pub fn import_path(
         .map_err(|e| io_error(&tr!(msg::ATTACHMENT), e))?;
     // A file that grew while it was read is refused by its new size.
     check_whole(format, &content)?;
+    let (format, content) = prepare_attachment_content(format, content)?;
     store(drafts, draft_id, &name_for(&name, format), format, &content)
 }
 
@@ -966,13 +977,75 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "version un");
     }
 
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        let mut a = 1u32;
+        let mut b = 0u32;
+        for &byte in data {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        (b << 16) | a
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8], out: &mut Vec<u8>) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_input = Vec::with_capacity(4 + data.len());
+        crc_input.extend_from_slice(kind);
+        crc_input.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    }
+
+    fn valid_rgba_png(w: u32, h: u32) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+        for _ in 0..h {
+            raw.push(0); // filter type 0
+            for _ in 0..w {
+                raw.extend_from_slice(&[40, 120, 200, 255]);
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        for (idx, chunk) in raw.chunks(65_535).enumerate() {
+            let is_last = (idx + 1) * 65_535 >= raw.len();
+            zlib.push(u8::from(is_last));
+            let len = chunk.len() as u16;
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(chunk);
+        }
+        zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png_chunk(b"IHDR", &ihdr, &mut png);
+        png_chunk(b"IDAT", &zlib, &mut png);
+        png_chunk(b"IEND", &[], &mut png);
+        png
+    }
+
     #[test]
     fn an_image_over_its_limit_is_refused_without_being_read() {
         let root = tempfile::tempdir().unwrap();
         let drafts = root.path().join("drafts");
         let big = root.path().join("big.png");
-        // A PNG header, and a file 6 MiB long (sparse: nothing is written after it).
-        sparse(&big, &PNG_1X1[..8], 6 * MIB);
+        // A PNG header, and a file 21 MiB long (sparse: nothing is written after it).
+        sparse(&big, &PNG_1X1[..8], 21 * MIB);
         let err = import_path(&drafts, None, big.to_str().unwrap()).unwrap_err();
         assert_eq!(err.code, crate::contract::IpcErrorCode::Invalid);
         assert!(
@@ -982,8 +1055,28 @@ mod tests {
         );
         assert!(!drafts.exists(), "nothing is written");
         // The same bound applies to pasted bytes, before they are decoded.
-        let pasted = b64(&vec![0u8; 6 * MIB as usize]);
+        let pasted = b64(&vec![0u8; 21 * MIB as usize]);
         assert!(import_bytes(&drafts, None, "x.png", &pasted).is_err());
+    }
+
+    #[test]
+    fn a_wide_image_is_compressed_on_import() {
+        let root = tempfile::tempdir().unwrap();
+        let drafts = root.path().join("drafts");
+        let wide_bytes = valid_rgba_png(2400, 4);
+        let imported = import_bytes(&drafts, None, "wide.png", &b64(&wide_bytes)).unwrap();
+        assert_eq!(imported.attachment.kind, AttachmentKind::Image);
+        assert!(
+            imported.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64
+        );
+        let stored_path = copy_path(
+            &draft_attachments(&drafts, &imported.draft_id),
+            &imported.attachment.id,
+            &imported.attachment.name,
+        );
+        let stored_bytes = std::fs::read(stored_path).unwrap();
+        let (w, h) = bricks_tools::image_prep::image_dimensions(&stored_bytes).unwrap();
+        assert!(w <= 2000 && h <= 2000, "got {w}x{h}");
     }
 
     #[test]

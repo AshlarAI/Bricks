@@ -177,6 +177,9 @@ pub struct EngineConfig {
     /// Tools the host lends every session agent, taken again at each run
     /// (the desktop's built-in MCP servers).
     pub tool_lender: Option<Arc<dyn crate::ToolLender>>,
+    /// Fallback tool-output compression level when neither the builder nor
+    /// `.bricks/config.json` sets one (`None`: `CompressionLevel::default()`).
+    pub default_compression_level: Option<bricks_compression::CompressionLevel>,
 }
 
 /// The long-term memory of one run, resolved at its start.
@@ -329,6 +332,7 @@ impl EngineConfig {
             generated_titles: false,
             memory_resolver: None,
             tool_lender: None,
+            default_compression_level: None,
         }
     }
 }
@@ -650,7 +654,8 @@ fn build_agent(
         .permission_policy(BrokerApprover::new(broker.clone()))
         .memory(session_store(cfg))
         .session_id(meta.id.clone())
-        .bricks_config(project.bricks.clone());
+        .bricks_config(project.bricks.clone())
+        .default_compression_level(cfg.default_compression_level);
     if let Some(r) = &meta.reasoning {
         b = b.reasoning_profile(r.clone());
     }

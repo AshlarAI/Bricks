@@ -52,6 +52,7 @@ tree-sitter-go = "0.23"
 notify = { version = "8", optional = true }
 portable-pty = { version = "0.9", optional = true }
 base64 = "0.22"
+image = { workspace = true }
 bricks-vms = { workspace = true, optional = true }
 ignore = { workspace = true }
 grep = { workspace = true }

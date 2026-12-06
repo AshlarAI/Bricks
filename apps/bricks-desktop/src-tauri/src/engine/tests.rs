@@ -1871,3 +1871,56 @@ async fn moving_to_a_vanished_folder_or_to_the_chats_folder_is_refused_and_chang
             .all(|s| s.id != id)
     );
 }
+
+#[tokio::test]
+async fn default_compression_level_respects_project_config_and_falls_back_to_minimal() {
+    use bricks_compression::CompressionLevel;
+
+    let home = tempfile::tempdir().unwrap();
+    let wd_dir = tempfile::tempdir().unwrap();
+    let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
+    let (state, _project) = state_with_project(home.path(), &wd);
+    let script = Script::new(vec![Reply::text("ok")]);
+
+    let make_cfg = |default_level: Option<CompressionLevel>,
+                    project_level: Option<CompressionLevel>| {
+        let mut bricks = BricksConfig::default();
+        bricks.compression_level = project_level;
+        let mut cfg = EngineConfig::new(
+            &wd,
+            ScriptedCatalog::new(&["a"], Arc::clone(&script)),
+            bricks,
+            state.sessions_dir().to_path_buf(),
+        );
+        cfg.interactive = false;
+        cfg.default_compression_level = default_level;
+        cfg
+    };
+
+    let open_opts = || OpenOptions {
+        session: SessionChoice::New,
+        model: Some("test/a".into()),
+        reasoning: None,
+    };
+
+    let (c_default, _) = Controller::open(make_cfg(None, None), open_opts())
+        .await
+        .expect("open default");
+    assert_eq!(c_default.agent().compression_level(), CompressionLevel::Minimal);
+
+    let (c_pref, _) = Controller::open(
+        make_cfg(Some(CompressionLevel::Aggressive), None),
+        open_opts(),
+    )
+    .await
+    .expect("open with pref");
+    assert_eq!(c_pref.agent().compression_level(), CompressionLevel::Aggressive);
+
+    let (c_project, _) = Controller::open(
+        make_cfg(Some(CompressionLevel::Aggressive), Some(CompressionLevel::Off)),
+        open_opts(),
+    )
+    .await
+    .expect("open with project override");
+    assert_eq!(c_project.agent().compression_level(), CompressionLevel::Off);
+}

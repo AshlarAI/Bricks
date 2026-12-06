@@ -29,6 +29,9 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         }
         messages.push(json!({ "role": role_str(msg.role), "content": content }));
     }
+    if ctx.compat.prompt_cache_markers && !req.skip_cache_write() {
+        apply_last_message_cache_marker(&mut messages);
+    }
 
     let mut body = json!({
         "model": ctx.api_model,
@@ -64,6 +67,26 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         body["temperature"] = json!(t);
     }
     Ok(body)
+}
+
+/// Place an ephemeral cache breakpoint on the last cacheable content block of
+/// the last message, allowing multi-turn prefixes to be cached incrementally.
+/// Thinking blocks cannot carry `cache_control` in Anthropic Messages.
+fn apply_last_message_cache_marker(messages: &mut [Value]) {
+    let Some(last_msg) = messages.last_mut() else {
+        return;
+    };
+    let Some(content) = last_msg.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if let Some(last_block) = content.iter_mut().rev().find(|b| {
+        !matches!(
+            b.get("type").and_then(Value::as_str),
+            Some("thinking" | "redacted_thinking")
+        )
+    }) {
+        last_block["cache_control"] = json!({ "type": "ephemeral" });
+    }
 }
 
 /// System prompt as text blocks. With the engine's stable/dynamic boundary the
@@ -496,7 +519,7 @@ mod tests {
         );
         assert_eq!(
             b["messages"][0],
-            json!({"role":"user","content":[{"type":"text","text":"hello"}]})
+            json!({"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]})
         );
         assert!(
             b.get("thinking").is_none() && b.get("output_config").is_none(),
@@ -534,6 +557,83 @@ mod tests {
         )
         .unwrap();
         assert!(!off.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn last_message_cache_marker_and_skip_cache_write() {
+        let mut r = CompletionRequest::new("m");
+        r.system = Some("sys".into());
+        r.tools.push(ToolDefinition {
+            name: "a".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+        });
+        r.messages.push(Message::user("first"));
+        r.messages.push(Message::assistant("second"));
+        r.messages.push(Message::user_blocks(vec![
+            ContentBlock::Text {
+                text: "part 1".into(),
+            },
+            ContentBlock::Text {
+                text: "part 2".into(),
+            },
+        ]));
+
+        let b = body(&r).unwrap();
+        assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(b["tools"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert!(b["messages"][0]["content"][0].get("cache_control").is_none());
+        assert!(b["messages"][1]["content"][0].get("cache_control").is_none());
+        assert!(b["messages"][2]["content"][0].get("cache_control").is_none());
+        assert_eq!(
+            b["messages"][2]["content"][1]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+
+        let skipped = body(&r.clone().with_skip_cache_write(true)).unwrap();
+        assert!(
+            skipped["messages"][2]["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(
+            skipped["system"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            skipped["tools"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+
+        let off = body_with(
+            &r,
+            Compat {
+                prompt_cache_markers: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!off.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn last_message_cache_marker_skips_thinking_blocks() {
+        let mut r = CompletionRequest::new("m");
+        r.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::Text {
+                text: "answer".into(),
+            },
+            ContentBlock::Thinking {
+                thinking: "plan".into(),
+                signature: "SIG".into(),
+            },
+        ]));
+        let b = body(&r).unwrap();
+        assert_eq!(
+            b["messages"][0]["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert!(b["messages"][0]["content"][1].get("cache_control").is_none());
     }
 
     #[test]
@@ -579,7 +679,13 @@ mod tests {
         );
         assert_eq!(
             m[2]["content"][0],
-            json!({"type":"tool_result","tool_use_id":"tu_1","content":"out","is_error":true})
+            json!({
+                "type": "tool_result",
+                "tool_use_id": "tu_1",
+                "content": "out",
+                "is_error": true,
+                "cache_control": {"type": "ephemeral"}
+            })
         );
     }
 

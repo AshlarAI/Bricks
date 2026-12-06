@@ -266,14 +266,14 @@ const renderer = {
     return `<a href="${address}" rel="noopener noreferrer nofollow" title="${address}" data-citation class="${LINK_CLASS}">${label}</a>`
   },
   image({ text, href }: Tokens.Image) {
-    return `<span class="text-muted-foreground">[image : ${escapeHtml(text || href || t('conversation.untitled'))}]</span>`
+    return `<span class="md-image-pill">[image : ${escapeHtml(text || href || t('conversation.untitled'))}]</span>`
   },
 }
 
 /** The single marked instance of the assistant Markdown. */
 export const marked = new Marked({
   gfm: true,
-  breaks: true,
+  breaks: false,
   extensions: [
     inlineMathExtension,
     blockMathExtension,

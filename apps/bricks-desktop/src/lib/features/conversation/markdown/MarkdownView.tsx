@@ -19,11 +19,20 @@ import MermaidBlock from './MermaidBlock'
 import SvgBlock from './SvgBlock'
 import VegaBlock from './VegaBlock'
 import WebPageBlock from './WebPageBlock'
+import {
+  commitStreamingReveal,
+  createStreamingRevealState,
+  isIncrementalRevealSource,
+  renderStreamingHtml,
+  resetStreamingRevealState,
+  type StreamingRevealState,
+} from './reveal'
 import './markdown-view.css'
 
 const DEFER_MIN_BLOCKS = 24
 const DEFER_HEAD_BLOCKS = 6
 const DEFER_TAIL_STREAMING_BLOCKS = 4
+const STREAMING_REVEAL_TAIL_BLOCKS = 2
 const PROGRESSIVE_MIN_BLOCKS = 80
 const PROGRESSIVE_INITIAL_BATCH = 40
 const PROGRESSIVE_STEP = 60
@@ -48,6 +57,7 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   deferred,
   idPrefix,
   mermaidCache,
+  revealState,
   onFile,
   onLinkResult,
 }: {
@@ -55,14 +65,28 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
   deferred: boolean
   idPrefix: string
   mermaidCache: MermaidCache
+  revealState: StreamingRevealState | null
   onFile?: (ref: FileReference) => void
   onLinkResult?: (error: string | null) => void
 }) {
+  const html = block.kind === 'html' ? block.html : ''
+  const revealContent = useMemo(
+    () => (block.kind === 'html' && revealState ? renderStreamingHtml(html, revealState, block.key) : null),
+    [block.kind, block.key, html, revealState],
+  )
+
   if (block.kind === 'html') {
+    if (revealContent !== null) {
+      return (
+        <div className={deferred ? 'md-html md-block-deferred' : 'md-html contents'}>
+          {revealContent}
+        </div>
+      )
+    }
     return (
       <div
         className={deferred ? 'md-html md-block-deferred' : 'md-html contents'}
-        dangerouslySetInnerHTML={{ __html: block.html }}
+        dangerouslySetInnerHTML={{ __html: html }}
       />
     )
   }
@@ -110,7 +134,7 @@ export function MarkdownView({
   onLinkResult,
   onHeadingsChange,
   sources,
-  className = 'text-sm',
+  className = 'text-sm leading-[1.75]',
 }: MarkdownViewProps) {
   const language = useLanguage()
   const codeVersion = useCodeLanguagesVersion()
@@ -118,6 +142,8 @@ export function MarkdownView({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const cardRef = useRef<CitationCardHandle | null>(null)
   const mathRendererRef = useRef<MathRenderer | null>(null)
+  const revealStateRef = useRef<StreamingRevealState>(createStreamingRevealState())
+  const revealPreviousSourceRef = useRef('')
   const mathRequestedRef = useRef(false)
   const mountedRef = useRef(true)
 
@@ -132,6 +158,8 @@ export function MarkdownView({
     if (mathRendererRef.current) {
       docRef.current.doc.setMathRenderer(mathRendererRef.current)
     }
+    resetStreamingRevealState(revealStateRef.current)
+    revealPreviousSourceRef.current = ''
   }
   const doc = docRef.current.doc
   const mermaidCache = useMemo(() => createMermaidCache(), [idPrefix])
@@ -157,9 +185,25 @@ export function MarkdownView({
     doc.setLanguage(language)
     void mathVersion
     void docGeneration
-    const nextBlocks = doc.update(source, !streaming)
+    const nextBlocks = doc.update(source, !streaming, streaming)
     return { blocks: nextBlocks, headings: doc.headings }
   }, [doc, source, streaming, codeVersion, language, mathVersion, docGeneration])
+
+  if (source !== revealPreviousSourceRef.current) {
+    revealStateRef.current.incremental =
+      streaming && isIncrementalRevealSource(revealPreviousSourceRef.current, source)
+  } else if (!streaming) {
+    revealStateRef.current.incremental = false
+  }
+
+  useEffect(() => {
+    if (streaming) {
+      commitStreamingReveal(revealStateRef.current)
+    } else {
+      resetStreamingRevealState(revealStateRef.current)
+    }
+    revealPreviousSourceRef.current = source
+  })
 
   const progressive = !streaming && blocks.length > PROGRESSIVE_MIN_BLOCKS && typeof requestAnimationFrame !== 'undefined'
   const [batch, setBatch] = useState<{ idPrefix: string; source: string; count: number }>({
@@ -266,13 +310,14 @@ export function MarkdownView({
   }, [])
 
   const deferTailLimit = streaming ? blocks.length - DEFER_TAIL_STREAMING_BLOCKS : blocks.length
+  const revealStart = streaming ? Math.max(0, visibleBlocks.length - STREAMING_REVEAL_TAIL_BLOCKS) : visibleBlocks.length
 
   return (
     <>
       <div
         ref={containerRef}
         className={cn(
-          'md syntax-markdown leading-relaxed break-words text-foreground',
+          'md syntax-markdown break-words text-foreground',
           streaming && 'streaming',
           className,
         )}
@@ -284,6 +329,7 @@ export function MarkdownView({
             deferred={blocks.length > DEFER_MIN_BLOCKS && index >= DEFER_HEAD_BLOCKS && index < deferTailLimit}
             idPrefix={idPrefix}
             mermaidCache={mermaidCache}
+            revealState={streaming && index >= revealStart ? revealStateRef.current : null}
             onFile={onFile}
             onLinkResult={onLinkResult}
           />

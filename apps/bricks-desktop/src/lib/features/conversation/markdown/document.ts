@@ -6,6 +6,7 @@
 // `renderReference` of the same source.
 import type { Token } from 'marked'
 import { DUPLICATE_MARK, fenceClosed, fenceLanguage, forEachNode, labelsOf, plainText, slugify, type Tok } from './extensions'
+import { stabilizeStreamingMarkdown } from './streaming'
 import {
   escapeHtml,
   finishHtml,
@@ -305,7 +306,7 @@ export class MarkdownDocument {
    * The blocks of `source`, the whole message so far. `final` re-lexes it entirely (the end of
    * a stream, or a replaced message): blocks that did not change keep their objects.
    */
-  update(source: string, final: boolean): RenderedBlock[] {
+  update(source: string, final: boolean, stabilize = false): RenderedBlock[] {
     if (this.disposed) return []
     const started = performance.now()
     const text = String(source ?? '').replace(/\r\n?/g, '\n')
@@ -315,13 +316,14 @@ export class MarkdownDocument {
     const previous = this.entries
     const highlightsBefore = highlightCount()
     const math: MathSettings = { renderer: this.math, macros: this.macros, renders: { count: 0 } }
+    const stabilizeTail = !final && stabilize
     // Never throws: an inconsistency falls back to a full lex, and a failing full lex to the
     // source as one escaped paragraph, so no text of the message is lost.
     let blocks: RenderedBlock[] | null = null
-    if (incremental) blocks = this.attempt(text, true, previous, math, stats)
+    if (incremental) blocks = this.attempt(text, true, stabilizeTail, previous, math, stats)
     if (blocks === null) {
       stats.fullLex = true
-      blocks = this.attempt(text, false, previous, math, stats)
+      blocks = this.attempt(text, false, stabilizeTail, previous, math, stats)
     }
     if (blocks === null) {
       stats.fallback = true
@@ -337,12 +339,13 @@ export class MarkdownDocument {
   private attempt(
     text: string,
     incremental: boolean,
+    stabilizeTail: boolean,
     previous: Entry[],
     math: MathSettings,
     stats: RenderStats,
   ): RenderedBlock[] | null {
     try {
-      return this.resolve(text, incremental, previous, math, stats)
+      return this.resolve(text, incremental, stabilizeTail, previous, math, stats)
     } catch {
       return null
     }
@@ -362,6 +365,7 @@ export class MarkdownDocument {
   private resolve(
     text: string,
     incremental: boolean,
+    stabilizeTail: boolean,
     previous: Entry[],
     math: MathSettings,
     stats: RenderStats,
@@ -372,7 +376,8 @@ export class MarkdownDocument {
     this.clearMacros()
 
     // 1. Lex the tail with the definitions of the frozen blocks as prefix.
-    const tailSrc = text.slice(this.frozenEnd)
+    const rawTail = text.slice(this.frozenEnd)
+    const tailSrc = stabilizeTail ? stabilizeStreamingMarkdown(rawTail) : rawTail
     const lexed = lexBlocks(tailSrc, this.frozenLinks)
     stats.lexedChars += tailSrc.length
     const links = lexed.links

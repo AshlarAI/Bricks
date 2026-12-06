@@ -36,6 +36,10 @@ pub const REASONING_PROFILE_OPTION: &str = "reasoning_profile";
 /// [`session_header`]).
 pub const SESSION_ID_OPTION: &str = "session_id";
 
+/// Option key (boolean) indicating an auxiliary or compaction call that should
+/// not emit prompt-cache write breakpoints on messages (`cache_control`).
+pub const SKIP_CACHE_WRITE_OPTION: &str = "skip_cache_write";
+
 /// What Bricks calls itself on every model request.
 pub const USER_AGENT: &str = concat!("Bricks/", env!("CARGO_PKG_VERSION"));
 

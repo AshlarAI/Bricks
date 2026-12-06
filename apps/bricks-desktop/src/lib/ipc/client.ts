@@ -42,7 +42,9 @@ import type { ComputerUseStatus } from './bindings/ComputerUseStatus'
 import type { ComputerUsePermission } from './bindings/ComputerUsePermission'
 import type { UpdateMetadata } from './bindings/UpdateMetadata'
 import type { UpdateStatus } from './bindings/UpdateStatus'
-import type { Command, ModelChoice, SessionPolicy, Snapshot } from './engine'
+import type { Command, CompressionLevel, ModelChoice, SessionPolicy, Snapshot } from './engine'
+
+export type { CompressionLevel }
 
 export type * from './bindings/AppIcon'
 export type * from './bindings/AskTimerMode'

@@ -12,6 +12,9 @@ use tauri::{Manager, Url};
 pub fn init<R: tauri::Runtime>() -> TauriPlugin<R> {
     Builder::new("external-links")
         .on_navigation(|webview, url| {
+            if blocks_navigation(webview.label(), url) {
+                return false;
+            }
             if !should_intercept_navigation(webview.label(), url) {
                 return true;
             }
@@ -42,6 +45,12 @@ pub fn init<R: tauri::Runtime>() -> TauriPlugin<R> {
             false
         })
         .build()
+}
+
+/// Local files (for example from an OS file drop) must never navigate the
+/// main app webview away from the React UI.
+fn blocks_navigation(label: &str, url: &Url) -> bool {
+    label == "main" && url.scheme() == "file"
 }
 
 /// Only the main app webview intercepts external links to hand them off to the
@@ -100,5 +109,13 @@ mod tests {
         assert!(!should_intercept_navigation("browser-1", &external));
         assert!(!should_intercept_navigation("browser-1", &mail));
         assert!(!should_intercept_navigation("browser-42", &external));
+    }
+
+    #[test]
+    fn main_webview_blocks_local_file_navigation() {
+        let local_image = Url::parse("file:///Users/test/Desktop/screenshot.png").unwrap();
+
+        assert!(blocks_navigation("main", &local_image));
+        assert!(!blocks_navigation("browser-1", &local_image));
     }
 }

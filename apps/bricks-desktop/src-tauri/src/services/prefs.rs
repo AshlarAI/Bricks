@@ -669,4 +669,33 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn compression_level_defaults_to_none_round_trips_and_recovers_from_invalid() {
+        use bricks_compression::CompressionLevel;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let store = PrefsStore::at(file.clone());
+
+        assert_eq!(store.get().compression_level, None);
+
+        for level in [
+            Some(CompressionLevel::Off),
+            Some(CompressionLevel::Minimal),
+            Some(CompressionLevel::Aggressive),
+            None,
+        ] {
+            let p = Preferences {
+                compression_level: level,
+                ..Preferences::default()
+            };
+            store.set(p).unwrap();
+            assert_eq!(store.get().compression_level, level);
+        }
+
+        write_prefs(&file, r#"{"left_width":310,"compression_level":"bogus"}"#);
+        let recovered = store.get();
+        assert_eq!(recovered.left_width, 310);
+        assert_eq!(recovered.compression_level, None);
+    }
 }

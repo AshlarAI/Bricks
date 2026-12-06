@@ -14,6 +14,7 @@ pub mod file_write;
 pub mod git_utils;
 pub mod glob_tool;
 pub mod grep_tool;
+pub mod image_prep;
 pub mod jobs;
 pub mod lsp_tool;
 pub mod mcp_tool;

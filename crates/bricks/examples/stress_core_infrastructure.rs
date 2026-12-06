@@ -202,6 +202,7 @@ fn main() {
     println!("  ───────────────");
     {
         use bricks_agent::compact::*;
+        use bricks_agent::context::{ContextManager, ContextPolicy, Estimator};
 
         // Test warning states
         check!(
@@ -217,62 +218,52 @@ fn main() {
             calculate_token_warning_state(192_000, 200_000) == TokenWarningState::Critical
         );
 
-        // Test should_compact thresholds
-        check!("89% = no compact", !should_compact(178_000, 200_000));
-        check!("91% = compact", should_compact(182_000, 200_000));
-        check!(
-            "98% = context collapse",
-            should_context_collapse(196_000, 200_000)
-        );
-
-        // Test circuit breaker
-        let mut state = AutoCompactState::default();
-        check!("Circuit breaker starts open", !state.disabled);
-        state.on_failure();
-        state.on_failure();
-        state.on_failure();
-        check!("3 failures trips breaker", state.disabled);
-        check!(
-            "Disabled state blocks compact",
-            !should_auto_compact(195_000, 200_000, &state)
-        );
-
-        // Test snip compact
-        let msgs: Vec<Message> = (0..50)
-            .map(|i| Message::user(format!("Message {} with some content to take up space", i)))
-            .collect();
-        let (kept, freed) = snip_compact(msgs, KEEP_RECENT_MESSAGES);
-        check!(
-            &format!("Snip keeps {} recent", KEEP_RECENT_MESSAGES),
-            kept.len() == KEEP_RECENT_MESSAGES
-        );
-        check!("Snip frees tokens", freed > 0);
-
-        // Test message grouping
-        let mut conv = Vec::new();
-        for i in 0..6 {
-            conv.push(Message::user(format!("Question {}", i)));
-            conv.push(Message::assistant(format!("Answer {}", i)));
+        // Test pair-aware and budget-aware splitting
+        let mut conv = vec![Message::user("initial request".to_string())];
+        for i in 0..10 {
+            let id = format!("t_{i}");
+            conv.push(Message::assistant_blocks(vec![ContentBlock::ToolUse {
+                id: id.clone(),
+                name: "Read".into(),
+                input: serde_json::json!({ "file_path": format!("src/f{i}.rs") }),
+            }]));
+            conv.push(Message::user_blocks(vec![ContentBlock::ToolResult {
+                tool_use_id: id,
+                content: bricks_types::ToolResultContent::Text("contents ".repeat(40)),
+                is_error: Some(false),
+            }]));
         }
-        let groups = group_messages_for_compact(&conv);
+        let est = Estimator::new(&ContextPolicy::default(), false, 1.0);
+        let split = choose_split(&conv, KEEP_RECENT_MESSAGES, 500, &est);
         check!(
-            &format!(
-                "Groups {} messages into {} groups",
-                conv.len(),
-                groups.len()
-            ),
-            groups.len() == 6
+            "choose_split preserves tool pairs",
+            find_orphaned_tool_results(&conv[split..]).is_empty()
+                && find_unanswered_tool_uses(&conv[split..]).is_empty()
+        );
+        let p_split = pair_aware_split(&conv, KEEP_RECENT_MESSAGES);
+        check!(
+            "pair_aware_split never orphans tool_results",
+            find_orphaned_tool_results(&conv[p_split..]).is_empty()
+        );
+        check!(
+            "ContextManager exposes compact_threshold policy",
+            ContextManager::default().policy().summary_max_tokens >= 12_000
         );
 
-        // Test compact prompt
+        // Test compact prompt & extraction
         let prompt = get_compact_prompt(Some("Focus on API changes"));
         check!(
             "Compact prompt includes custom",
             prompt.contains("API changes")
         );
         check!(
-            "Compact prompt includes instructions",
-            prompt.contains("Summarise")
+            "Compact prompt includes analysis and summary tags",
+            prompt.contains("<analysis>") && prompt.contains("<summary>")
+        );
+        check!(
+            "extract_compact_summary strips analysis",
+            extract_compact_summary("<analysis>scratch</analysis><summary>Kept</summary>")
+                == "Kept"
         );
 
         println!();

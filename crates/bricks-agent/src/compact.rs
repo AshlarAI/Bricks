@@ -8,8 +8,6 @@ use bricks_types::*;
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-/// Fraction of context window that triggers auto-compact.
-pub const AUTOCOMPACT_TRIGGER_FRACTION: f64 = 0.90;
 /// Number of recent messages to always preserve (never compacted).
 pub const KEEP_RECENT_MESSAGES: usize = 10;
 /// Max consecutive failures before disabling auto-compact.
@@ -21,28 +19,6 @@ pub const CRITICAL_PCT: f64 = 0.95;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-/// Session-level compaction tracking.
-#[derive(Debug, Clone, Default)]
-pub struct AutoCompactState {
-    pub compaction_count: u32,
-    pub consecutive_failures: u32,
-    pub disabled: bool,
-}
-
-impl AutoCompactState {
-    pub fn on_success(&mut self) {
-        self.compaction_count += 1;
-        self.consecutive_failures = 0;
-    }
-
-    pub fn on_failure(&mut self) {
-        self.consecutive_failures += 1;
-        if self.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-            self.disabled = true;
-        }
-    }
-}
-
 /// Context window fullness level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenWarningState {
@@ -52,31 +28,6 @@ pub enum TokenWarningState {
     Warning,
     /// Above 95% — critical, must compact or will fail.
     Critical,
-}
-
-/// A semantically coherent group of messages for summarization.
-#[derive(Debug, Clone)]
-pub struct MessageGroup {
-    pub messages: Vec<Message>,
-    pub topic_hint: Option<String>,
-    pub token_estimate: usize,
-}
-
-/// Result of a compaction operation.
-#[derive(Debug, Clone)]
-pub struct CompactResult {
-    pub messages_before: usize,
-    pub messages_after: usize,
-    pub tokens_freed_estimate: u64,
-    pub summary: String,
-}
-
-/// What triggered the compaction.
-#[derive(Debug, Clone, Copy)]
-pub enum CompactTrigger {
-    AutoThreshold,
-    Manual,
-    ContextOverflow,
 }
 
 // ─── Token estimation ────────────────────────────────────────────────────────
@@ -109,81 +60,6 @@ pub fn calculate_token_warning_state(tokens_used: u64, context_limit: u64) -> To
     } else {
         TokenWarningState::Ok
     }
-}
-
-// ─── Should compact ──────────────────────────────────────────────────────────
-
-/// Check if compaction should trigger.
-pub fn should_compact(tokens_used: u64, context_limit: u64) -> bool {
-    if context_limit == 0 {
-        return false;
-    }
-    (tokens_used as f64 / context_limit as f64) >= AUTOCOMPACT_TRIGGER_FRACTION
-}
-
-/// Check if auto-compact should run (considering state/circuit breaker).
-pub fn should_auto_compact(tokens_used: u64, context_limit: u64, state: &AutoCompactState) -> bool {
-    if state.disabled {
-        return false;
-    }
-    should_compact(tokens_used, context_limit)
-}
-
-/// Check if context collapse is needed (emergency, >98%).
-pub fn should_context_collapse(tokens_used: u64, context_limit: u64) -> bool {
-    if context_limit == 0 {
-        return false;
-    }
-    (tokens_used as f64 / context_limit as f64) >= 0.98
-}
-
-// ─── Message grouping ────────────────────────────────────────────────────────
-
-/// Extract a topic hint from messages (first file path or tool name).
-fn extract_topic_hint(messages: &[Message]) -> Option<String> {
-    for msg in messages {
-        for block in msg.content_blocks() {
-            if let ContentBlock::ToolUse { name, input, .. } = &block {
-                if let Some(path) = input.get("file_path").and_then(|v| v.as_str()) {
-                    return Some(path.to_string());
-                }
-                return Some(name.clone());
-            }
-        }
-    }
-    None
-}
-
-/// Group messages into semantically coherent chunks at API-round boundaries.
-/// Each group = one assistant response + its tool results.
-pub fn group_messages_for_compact(messages: &[Message]) -> Vec<MessageGroup> {
-    let mut groups: Vec<MessageGroup> = Vec::new();
-    let mut current: Vec<Message> = Vec::new();
-
-    for msg in messages {
-        current.push(msg.clone());
-        // End group at assistant messages that don't have tool use (end of a "round")
-        if msg.role == Role::Assistant && !msg.has_tool_use() {
-            let token_est = current.iter().map(|m| m.get_all_text().len() / 4).sum();
-            let hint = extract_topic_hint(&current);
-            groups.push(MessageGroup {
-                messages: std::mem::take(&mut current),
-                topic_hint: hint,
-                token_estimate: token_est,
-            });
-        }
-    }
-    // Leftover messages
-    if !current.is_empty() {
-        let token_est = current.iter().map(|m| m.get_all_text().len() / 4).sum();
-        let hint = extract_topic_hint(&current);
-        groups.push(MessageGroup {
-            messages: current,
-            topic_hint: hint,
-            token_estimate: token_est,
-        });
-    }
-    groups
 }
 
 // ─── Tool-pair-aware splitting (F-04) ────────────────────────────────────────
@@ -283,100 +159,6 @@ pub fn pair_aware_split(msgs: &[Message], keep_n: usize) -> usize {
         split -= 1;
     }
     split
-}
-
-// ─── Snip compact (simple truncation) ────────────────────────────────────────
-
-/// Stands in for the turns the snip fallback dropped, so the history still
-/// opens with a `user` message. Kept short: it is pure overhead on a path taken
-/// precisely when context is scarce.
-pub const SNIP_TRUNCATION_NOTICE: &str =
-    "[earlier turns were dropped to free context; continue from the messages below]";
-
-/// Remove oldest messages, keeping the newest `keep_n` — plus one more when
-/// that boundary would sever a `tool_use`/`tool_result` pair (see
-/// [`pair_aware_split`]). `keep_n` is a floor, not an exact count.
-///
-/// Returns (remaining messages, estimated tokens freed).
-pub fn snip_compact(messages: Vec<Message>, keep_n: usize) -> (Vec<Message>, u64) {
-    if messages.len() <= keep_n {
-        return (messages, 0);
-    }
-    let split = pair_aware_split(&messages, keep_n);
-    let freed = estimate_messages_tokens(&messages[..split]);
-    let mut kept = messages[split..].to_vec();
-
-    // Backing off to keep a tool pair intact lands on the `assistant[tool_use]`,
-    // so the surviving history opens with an assistant turn. The summary path
-    // gets away with that because it prepends `user(summary)`; this path
-    // prepends nothing, and Anthropic rejects any request whose first message is
-    // not `user`. Fixing only the orphan would have swapped one guaranteed 400
-    // for another — so the marker goes in here, where it also tells the model
-    // why its history starts mid-task.
-    if !matches!(kept.first().map(|m| m.role), Some(Role::User) | None) {
-        kept.insert(0, Message::user(SNIP_TRUNCATION_NOTICE));
-    }
-    (kept, freed)
-}
-
-/// Calculate how many messages to keep given a token budget.
-pub fn calculate_messages_to_keep_index(messages: &[Message], token_budget: u64) -> usize {
-    let mut total: u64 = 0;
-    for (i, msg) in messages.iter().rev().enumerate() {
-        total += estimate_tokens(&msg.get_all_text());
-        if total > token_budget {
-            return messages.len() - i;
-        }
-    }
-    0 // keep all
-}
-
-// ─── Collapse strategies ─────────────────────────────────────────────────────
-
-/// Collapse repeated file read results: if the same file is read multiple
-/// times, only keep the latest result.
-pub fn collapse_read_tool_results(messages: Vec<Message>) -> Vec<Message> {
-    let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut result: Vec<Message> = Vec::new();
-
-    // Process in reverse to keep latest reads
-    for msg in messages.into_iter().rev() {
-        let dominated = match &msg.content {
-            MessageContent::Blocks(blocks) => {
-                blocks.iter().all(|b| {
-                    if let ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        ..
-                    } = b
-                    {
-                        // Check if this is a file read result we've already seen
-                        if let ToolResultContent::Text(text) = content
-                            && text.contains('\t')
-                        {
-                            // Line-numbered output = file read
-                            let key = tool_use_id.clone();
-                            if seen_files.contains(&key) {
-                                return true; // dominated, skip
-                            }
-                            seen_files.insert(key);
-                        }
-                        false
-                    } else {
-                        false
-                    }
-                })
-            }
-            _ => false,
-        };
-
-        if !dominated {
-            result.push(msg);
-        }
-    }
-
-    result.reverse();
-    result
 }
 
 // ─── Full compaction (requires provider call) ────────────────────────────────
@@ -489,35 +271,213 @@ agent can continue the same work with less context. Be factual and complete; nev
 /// Opening tag of a compaction summary in the history.
 pub const SUMMARY_OPEN: &str = "<context_summary>";
 
+/// Instruction added to `<context_summary>` on automatic compactions so the
+/// continuing model resumes directly without acknowledging the compaction.
+pub const SUPPRESS_FOLLOWUP_NOTICE: &str = "Resume work directly from the summary and recent \
+messages below without acknowledging the compaction, recapping the summary, or asking \
+unnecessary follow-up questions.";
+
+/// Behavioral and history-access options for one compaction run.
+#[derive(Debug, Clone, Default)]
+pub struct CompactionOptions {
+    /// Suppress post-compaction acknowledgement/recap on automatic compactions.
+    pub suppress_followup_notice: bool,
+    /// Whether the `ReadSessionHistory` tool is mounted and available.
+    pub has_session_history_tool: bool,
+    /// Fallback transcript file saved in `RawStore` (readable via `Read`) when
+    /// `ReadSessionHistory` is not mounted.
+    pub transcript_path: Option<std::path::PathBuf>,
+}
+
 /// Build the compaction prompt for the LLM.
+///
+/// Structured with a chronological `<analysis>...</analysis>` scratchpad
+/// followed by `<summary>...</summary>`, preserving security/scope constraints
+/// and file paths verbatim.
 pub fn get_compact_prompt(custom_instructions: Option<&str>) -> String {
     let mut prompt = String::from(
-        "Summarise the transcript above for the agent that will continue this session. \
-         Use these sections, in this order, with bullet points:\n\
-         1. Objective — what the user wants, in their terms.\n\
-         2. Active instructions and constraints — every rule, preference and limit the user \
-            or the system set that still applies (quote exact wording where it matters).\n\
-         3. Decisions — what was decided and why.\n\
-         4. Files — every file read, created or modified, with its path verbatim and what \
-            changed.\n\
-         5. Actions done — commands run and their outcomes (tests passing/failing, builds).\n\
-         6. Open problems and next steps — what is unresolved, failing, or still to do.\n\
-         7. Key facts — identifiers, values, error messages and versions needed later, verbatim.\n\
-         Omit nothing actionable. Do not add advice that was not in the transcript.",
+        "Your task is to summarize the transcript above for the agent that will continue this \
+         coding session. Your response must contain two parts in this exact order:\n\n\
+         1. First, think chronologically inside `<analysis>...</analysis>` tags. Walk through \
+         the conversation turn by turn to identify the user's primary intent, every security or \
+         scope constraint, all files read/created/modified, decisions made, commands run, test or \
+         build results, errors encountered, and what remains incomplete. This `<analysis>` block \
+         is a working scratchpad and will be stripped before the summary is injected.\n\n\
+         2. Second, write the final handoff inside `<summary>...</summary>` tags using these \
+         sections, in this order, with concise bullet points:\n\
+         - **Primary Request and Intent** — what the user wants, in their own terms.\n\
+         - **Active Instructions, Constraints, and Scope** — every rule, security boundary, \
+           scope restriction, refusal, preference, and limit set by the user or system that \
+           still applies (preserve exact wording verbatim).\n\
+         - **Technical Decisions and Concepts** — what was decided, architectural choices, and why.\n\
+         - **Files and Code Sections** — every file read, created, or modified, with its exact \
+           file path verbatim, relevant symbol names/line ranges, and what changed.\n\
+         - **Commands, Tests, and Errors** — commands run, their outcomes (tests \
+           passing/failing, builds), exact error messages, and fixes applied.\n\
+         - **Open Problems and Next Steps** — what is unresolved, failing, or still to do, \
+           along with key identifiers, values, and versions needed later verbatim.\n\n\
+         Preserve all security constraints, scope boundaries, and file paths verbatim. \
+         Omit nothing actionable, never invent facts, and do not add unrequested advice.",
     );
-    if let Some(instructions) = custom_instructions {
-        prompt.push_str("\n\nAdditional instructions: ");
+    if let Some(instructions) = custom_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("\n\nAdditional instructions:\n");
         prompt.push_str(instructions);
     }
     prompt
 }
 
+fn strip_tag_blocks(input: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(open) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open.len()..];
+        if let Some(end) = after_open.find(close) {
+            rest = &after_open[end + close.len()..];
+        } else {
+            // Unclosed tag: keep remainder so fallback can still inspect it.
+            out.push_str(after_open);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_tag_body<'a>(input: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = input.find(open)?;
+    let after_open = &input[start + open.len()..];
+    let end = after_open.find(close)?;
+    Some(&after_open[..end])
+}
+
+/// Strip `<analysis>...</analysis>` scratchpad blocks and extract only the
+/// `<summary>...</summary>` body, falling back gracefully if tags are absent
+/// or incomplete.
+pub fn extract_compact_summary(raw: &str) -> String {
+    let cleaned = strip_tag_blocks(raw, "<analysis>", "</analysis>");
+    if let Some(body) = extract_tag_body(&cleaned, "<summary>", "</summary>") {
+        return body.trim().to_string();
+    }
+    if let Some(start) = cleaned.find("<summary>") {
+        let rest = &cleaned[start + "<summary>".len()..];
+        return rest.replace("</summary>", "").trim().to_string();
+    }
+    cleaned
+        .replace("<analysis>", "")
+        .replace("</analysis>", "")
+        .replace("</summary>", "")
+        .trim()
+        .to_string()
+}
+
 /// Format raw compact output into a summary message.
 pub fn format_compact_summary(raw: &str) -> String {
+    let body = extract_compact_summary(raw);
     format!(
         "{SUMMARY_OPEN}\nThe following is a summary of the conversation so far:\n\n{}\n</context_summary>",
-        raw.trim()
+        body
     )
+}
+
+/// Build the full `<context_summary>` message injected after compaction.
+pub fn build_context_summary_message(
+    summarized_count: usize,
+    summary_body: &str,
+    verbatim_user_section: &str,
+    options: &CompactionOptions,
+) -> String {
+    let access_note = if options.has_session_history_tool {
+        "The unreduced messages are preserved in the session's raw history and pre-compaction \
+         snapshots; use `ReadSessionHistory` (keyword/regex search or pagination) if you need \
+         exact earlier details."
+            .to_string()
+    } else if let Some(path) = &options.transcript_path {
+        format!(
+            "The earlier transcript was saved to \"{}\" (readable via `Read` with \
+             `offset`/`limit`) if you need exact earlier details.",
+            path.display()
+        )
+    } else {
+        "They are kept in the session's raw history and in the pre-compaction snapshot.".to_string()
+    };
+
+    let mut out = format!(
+        "{SUMMARY_OPEN}\nThis session was compacted: the {summarized_count} earlier messages are \
+         replaced by the summary below. {access_note}\n\n## Summary\n{}\n",
+        summary_body.trim()
+    );
+    if !verbatim_user_section.trim().is_empty() {
+        out.push('\n');
+        out.push_str(verbatim_user_section.trim_end());
+        out.push('\n');
+    }
+    if options.suppress_followup_notice {
+        out.push('\n');
+        out.push_str(SUPPRESS_FOLLOWUP_NOTICE);
+        out.push('\n');
+    }
+    out.push_str("</context_summary>");
+    out
+}
+
+/// Render messages into a full chronological transcript suitable for saving to
+/// `RawStore` when `ReadSessionHistory` is not mounted.
+pub fn render_full_transcript(messages: &[Message]) -> String {
+    let mut out = String::new();
+    for (idx, msg) in messages.iter().enumerate() {
+        let role = match msg.role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+            Role::System => "System",
+        };
+        out.push_str(&format!("### [{idx}] {role}\n"));
+        for block in msg.content_blocks() {
+            match block {
+                ContentBlock::Text { text } => {
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+                ContentBlock::ToolUse { id, name, input } => {
+                    out.push_str(&format!("-> ToolUse {name} (id={id}): {input}\n"));
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => {
+                    let text = match content {
+                        ToolResultContent::Text(t) => t,
+                        ToolResultContent::Blocks(bs) => bs
+                            .iter()
+                            .filter_map(|b| match b {
+                                ContentBlock::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    };
+                    let tag = if is_error == Some(true) {
+                        "<- ToolError"
+                    } else {
+                        "<- ToolResult"
+                    };
+                    out.push_str(&format!("{tag} (id={tool_use_id}): {text}\n"));
+                }
+                ContentBlock::Image { .. } => out.push_str("[image]\n"),
+                ContentBlock::Document { title, .. } => out.push_str(&format!(
+                    "[document{}]\n",
+                    title.map(|t| format!(": {t}")).unwrap_or_default()
+                )),
+                ContentBlock::Audio { .. } => out.push_str("[audio]\n"),
+                ContentBlock::Video { .. } => out.push_str("[video]\n"),
+                _ => {}
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Where to cut so that the tail keeps at least `keep_recent` messages, stays
@@ -760,11 +720,12 @@ pub async fn compact_history(
     est: &crate::context::Estimator,
     plan: &CompactionPlan,
 ) -> CompactionRun {
-    compact_history_with(
+    compact_history_configured(
         provider,
         messages,
         est,
         plan,
+        &CompactionOptions::default(),
         &tokio_util::sync::CancellationToken::new(),
         tokio::time::Instant::now() + COMPACTION_ATTEMPT_TIMEOUT,
     )
@@ -781,6 +742,29 @@ pub async fn compact_history_with(
     messages: &[Message],
     est: &crate::context::Estimator,
     plan: &CompactionPlan,
+    cancel: &tokio_util::sync::CancellationToken,
+    deadline: tokio::time::Instant,
+) -> CompactionRun {
+    compact_history_configured(
+        provider,
+        messages,
+        est,
+        plan,
+        &CompactionOptions::default(),
+        cancel,
+        deadline,
+    )
+    .await
+}
+
+/// [`compact_history_with`] with explicit [`CompactionOptions`] controlling
+/// followup suppression and raw history/transcript access hints.
+pub async fn compact_history_configured(
+    provider: &dyn Provider,
+    messages: &[Message],
+    est: &crate::context::Estimator,
+    plan: &CompactionPlan,
+    options: &CompactionOptions,
     cancel: &tokio_util::sync::CancellationToken,
     deadline: tokio::time::Instant,
 ) -> CompactionRun {
@@ -823,9 +807,9 @@ pub async fn compact_history_with(
         });
     }
     let transcript = render_for_summary(old, call_budget, est);
-    let mut options = bricks_provider::ProviderOptions::default();
+    let mut provider_options = bricks_provider::ProviderOptions::default();
     if let Some(id) = &plan.session_id {
-        options.set(bricks_provider::SESSION_ID_OPTION, id);
+        provider_options.set(bricks_provider::SESSION_ID_OPTION, id);
     }
     let request = bricks_provider::CompletionRequest {
         model: String::new(),
@@ -838,9 +822,10 @@ pub async fn compact_history_with(
         max_tokens: plan.summary_max_tokens,
         temperature: None,
         stop_sequences: Vec::new(),
-        options,
+        options: provider_options,
         output_modalities: Vec::new(),
-    };
+    }
+    .with_skip_cache_write(true);
 
     let call = async {
         match provider.complete(request).await {
@@ -898,7 +883,8 @@ pub async fn compact_history_with(
             plan.summary_max_tokens
         ));
     }
-    let summary_text = response.message.get_all_text();
+    let raw_summary_text = response.message.get_all_text();
+    let summary_text = extract_compact_summary(&raw_summary_text);
     if summary_text.trim().is_empty() {
         return fail("the summary call returned no text".into());
     }
@@ -908,13 +894,7 @@ pub async fn compact_history_with(
     let verbatim_budget =
         ((plan.input_limit as f64 * 0.10) as u64).min(est.messages(old).tokens / 4);
     let verbatim = user_messages_section(old, verbatim_budget, est);
-    let summary = format!(
-        "{SUMMARY_OPEN}\nThis session was compacted: the {} earlier messages are replaced by the summary \
-         below. They are kept in the session's raw history and in the pre-compaction snapshot.\n\n\
-         ## Summary\n{}\n\n{verbatim}</context_summary>",
-        old.len(),
-        summary_text.trim()
-    );
+    let summary = build_context_summary_message(old.len(), &summary_text, &verbatim, options);
 
     let mut new_messages = Vec::with_capacity(recent.len() + 1);
     match recent.first() {
@@ -964,18 +944,6 @@ pub async fn compact_history_with(
 mod tests {
     use super::*;
 
-    fn make_messages(n: usize) -> Vec<Message> {
-        (0..n)
-            .map(|i| {
-                if i % 2 == 0 {
-                    Message::user(format!("User message {}", i))
-                } else {
-                    Message::assistant(format!("Assistant response {} with some longer text to simulate real content that takes up tokens in the context window.", i))
-                }
-            })
-            .collect()
-    }
-
     #[test]
     fn test_token_warning_ok() {
         assert_eq!(
@@ -998,62 +966,6 @@ mod tests {
             calculate_token_warning_state(196_000, 200_000),
             TokenWarningState::Critical
         );
-    }
-
-    #[test]
-    fn test_should_compact() {
-        assert!(!should_compact(100_000, 200_000)); // 50%
-        assert!(!should_compact(170_000, 200_000)); // 85%
-        assert!(should_compact(185_000, 200_000)); // 92.5%
-        assert!(should_compact(195_000, 200_000)); // 97.5%
-    }
-
-    #[test]
-    fn test_should_auto_compact_disabled() {
-        let state = AutoCompactState {
-            disabled: true,
-            ..Default::default()
-        };
-        assert!(!should_auto_compact(195_000, 200_000, &state));
-    }
-
-    #[test]
-    fn test_circuit_breaker() {
-        let mut state = AutoCompactState::default();
-        state.on_failure();
-        state.on_failure();
-        assert!(!state.disabled);
-        state.on_failure(); // 3rd failure
-        assert!(state.disabled);
-    }
-
-    #[test]
-    fn test_snip_compact() {
-        let messages = make_messages(20);
-        let (kept, freed) = snip_compact(messages, 10);
-        assert_eq!(kept.len(), 10);
-        assert!(freed > 0);
-    }
-
-    #[test]
-    fn test_snip_compact_already_small() {
-        let messages = make_messages(5);
-        let (kept, freed) = snip_compact(messages, 10);
-        assert_eq!(kept.len(), 5);
-        assert_eq!(freed, 0);
-    }
-
-    #[test]
-    fn test_group_messages() {
-        let messages = vec![
-            Message::user("Read file A"),
-            Message::assistant("Contents of A"),
-            Message::user("Now edit B"),
-            Message::assistant("Edited B"),
-        ];
-
-        let groups = group_messages_for_compact(&messages);
-        assert_eq!(groups.len(), 2);
     }
 
     #[test]
@@ -1109,30 +1021,48 @@ mod tests {
     #[test]
     fn test_compact_prompt_with_instructions() {
         let prompt = get_compact_prompt(Some("Focus on API changes"));
+        assert!(prompt.contains("<analysis>"));
+        assert!(prompt.contains("<summary>"));
         assert!(prompt.contains("Focus on API changes"));
-        assert!(prompt.contains("Active instructions and constraints"));
+        assert!(prompt.contains("Active Instructions, Constraints, and Scope"));
+        assert!(prompt.contains("verbatim"));
+    }
+
+    #[test]
+    fn extract_compact_summary_strips_analysis_and_handles_fallbacks() {
+        let structured = "<analysis>Turn 1: check <summary>draft</summary></analysis>\n\
+                          <summary>\n- Did X\n- Kept src/lib.rs\n</summary>";
+        assert_eq!(
+            extract_compact_summary(structured),
+            "- Did X\n- Kept src/lib.rs"
+        );
+
+        let no_tags = "- Plain summary without XML tags";
+        assert_eq!(
+            extract_compact_summary(no_tags),
+            "- Plain summary without XML tags"
+        );
+
+        let analysis_only_prefix = "<analysis>internal reflection</analysis>\nFallback summary body";
+        assert_eq!(
+            extract_compact_summary(analysis_only_prefix),
+            "Fallback summary body"
+        );
+
+        let unclosed_summary = "<analysis>ok</analysis><summary>\n- Partial tags";
+        assert_eq!(extract_compact_summary(unclosed_summary), "- Partial tags");
+
+        let empty_summary = "<analysis>thoughts</analysis><summary>   </summary>";
+        assert_eq!(extract_compact_summary(empty_summary), "");
     }
 
     #[test]
     fn test_format_compact_summary() {
-        let summary = format_compact_summary("- Did X\n- Did Y");
+        let summary = format_compact_summary("<analysis>scratch</analysis><summary>- Did X\n- Did Y</summary>");
         assert!(summary.contains("<context_summary>"));
         assert!(summary.contains("- Did X"));
-    }
-
-    #[test]
-    fn test_calculate_messages_to_keep_index() {
-        let messages = make_messages(20);
-        let idx = calculate_messages_to_keep_index(&messages, 100);
-        assert!(idx > 0);
-        assert!(idx < 20);
-    }
-
-    #[test]
-    fn test_messages_to_keep_all_fit() {
-        let messages = make_messages(3);
-        let idx = calculate_messages_to_keep_index(&messages, 100_000);
-        assert_eq!(idx, 0); // keep all
+        assert!(!summary.contains("scratch"));
+        assert!(!summary.contains("<analysis>"));
     }
 
     // ── compact_history ──
@@ -1386,5 +1316,57 @@ mod tests {
         let split = choose_split(&msgs, 10, 2_000, &est());
         assert!(split > msgs.len() - 10);
         assert!(!carries_tool_result(&msgs[split]));
+    }
+
+    #[tokio::test]
+    async fn compaction_strips_analysis_and_honors_options() {
+        let (p, _) = scripted(Ok(
+            "<analysis>Private reasoning about src/p0.rs</analysis>\n\
+             <summary>- Objective: refactor the parser\n- Files: src/p0.rs</summary>",
+        ));
+        let msgs = session();
+        let opts = CompactionOptions {
+            suppress_followup_notice: true,
+            has_session_history_tool: true,
+            transcript_path: None,
+        };
+        let run = compact_history_configured(
+            &p,
+            &msgs,
+            &est(),
+            &plan(),
+            &opts,
+            &tokio_util::sync::CancellationToken::new(),
+            tokio::time::Instant::now() + COMPACTION_ATTEMPT_TIMEOUT,
+        )
+        .await;
+        assert!(run.outcome.is_compacted(), "{:?}", run.outcome);
+        let summary = run.messages.unwrap()[0].get_all_text();
+        assert!(!summary.contains("Private reasoning"));
+        assert!(!summary.contains("<analysis>"));
+        assert!(summary.contains("- Objective: refactor the parser"));
+        assert!(summary.contains("ReadSessionHistory"));
+        assert!(summary.contains(SUPPRESS_FOLLOWUP_NOTICE));
+
+        let (p2, _) = scripted(Ok("<summary>- Objective: fallback</summary>"));
+        let opts_fallback = CompactionOptions {
+            suppress_followup_notice: false,
+            has_session_history_tool: false,
+            transcript_path: Some(std::path::PathBuf::from("/tmp/raw/00001-transcript.txt")),
+        };
+        let run2 = compact_history_configured(
+            &p2,
+            &msgs,
+            &est(),
+            &plan(),
+            &opts_fallback,
+            &tokio_util::sync::CancellationToken::new(),
+            tokio::time::Instant::now() + COMPACTION_ATTEMPT_TIMEOUT,
+        )
+        .await;
+        let summary2 = run2.messages.unwrap()[0].get_all_text();
+        assert!(summary2.contains("/tmp/raw/00001-transcript.txt"));
+        assert!(summary2.contains("`Read`"));
+        assert!(!summary2.contains(SUPPRESS_FOLLOWUP_NOTICE));
     }
 }

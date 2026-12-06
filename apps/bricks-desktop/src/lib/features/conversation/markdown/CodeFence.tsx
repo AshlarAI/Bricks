@@ -1,18 +1,10 @@
-// A top-level code block of a message: its file or language, then wrap, download and copy,
-// and its numbered lines highlighted by Shiki. While it streams, only new lines are tokenized.
-// A long block is framed as an artifact, with its size in lines.
+// A top-level code block of a message: its file or language, optional line count and
+// collapse toggle for long blocks, wrap, download and copy, and its numbered lines
+// highlighted by Shiki. While it streams, only new lines are tokenized.
 import { useState } from 'react'
-import { DownloadIcon, FileCodeIcon, WrapTextIcon } from 'lucide-react'
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon, FileCodeIcon, WrapTextIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '$lib/components/ui/button'
-import {
-  Artifact,
-  ArtifactActions,
-  ArtifactContent,
-  ArtifactDescription,
-  ArtifactHeader,
-  ArtifactTitle,
-} from '$lib/components/ui/artifact'
 import * as CodeBlock from '$lib/components/ui/code-block'
 import FileIcon from '$lib/features/file-icons/FileIcon'
 import { languageIconId } from '$lib/features/file-icons/resolve'
@@ -29,8 +21,8 @@ export interface CodeFenceProps {
   complete: boolean
 }
 
-/** Above this many lines, a block is framed as an artifact. */
-const ARTIFACT_LINES = 30
+/** Above this many lines, show the line count and an expand/collapse toggle. */
+const LONG_CODE_LINES = 30
 
 /** File extensions of the languages a saved block is most often in. */
 const EXTENSIONS: Record<string, string> = {
@@ -50,9 +42,11 @@ function fencePath(info: string): string | null {
 export function CodeFence({ source, lang, complete }: CodeFenceProps) {
   useLanguage()
   const [wrap, setWrap] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const language = fenceLanguage(lang)
   const path = fencePath(lang)
   const lines = useHighlightedCode(source, knownLanguage(lang))
+  const isLong = lines.length > LONG_CODE_LINES
   const title = path ?? (language || t('conversation.codeLanguageText'))
   const hasIcon = path !== null || languageIconId(language) !== null
   const fileName = path?.split(/[\\/]/).pop() || `code.${EXTENSIONS[language] ?? 'txt'}`
@@ -71,77 +65,78 @@ export function CodeFence({ source, lang, complete }: CodeFenceProps) {
     <FileCodeIcon aria-hidden="true" />
   )
 
-  const actions = (size: 'icon-xs' | 'icon-sm') => (
-    <>
-      <Button
-        aria-label={t('conversation.wrapLines')}
-        title={t('conversation.wrapLines')}
-        aria-pressed={wrap}
-        className="text-muted-foreground aria-pressed:text-foreground"
-        onClick={() => setWrap(!wrap)}
-        size={size}
-        variant="ghost"
-      >
-        <WrapTextIcon aria-hidden="true" />
-      </Button>
-      <Button
-        aria-label={t('conversation.downloadCode')}
-        title={t('conversation.downloadCode')}
-        className="text-muted-foreground"
-        onClick={() => void download()}
-        disabled={!complete}
-        size={size}
-        variant="ghost"
-      >
-        <DownloadIcon aria-hidden="true" />
-      </Button>
-      <CodeBlock.CopyButton value={source} size={size} className="text-muted-foreground" />
-    </>
-  )
-
-  const body = (className: string) => (
-    <CodeBlock.Content lineNumbers wrap={wrap} lines={lines} className={className} />
-  )
-
-  // A long block is an artifact: a titled frame of its own, its size in lines under the title.
-  if (lines.length > ARTIFACT_LINES) {
-    return (
-      <Artifact className="code-fence my-3 max-h-[36rem]" aria-busy={!complete}>
-        <ArtifactHeader className="px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            {icon}
-            <div className="min-w-0">
-              <ArtifactTitle className="font-mono font-normal">{title}</ArtifactTitle>
-              <ArtifactDescription className="text-xs">
-                {t('webPreview.lines', { count: lines.length })}
-              </ArtifactDescription>
-            </div>
-          </div>
-          <ArtifactActions>{actions('icon-sm')}</ArtifactActions>
-        </ArtifactHeader>
-        <ArtifactContent className="flex flex-col p-0">
-          <CodeBlock.Root size="sm" className="min-h-0 flex-1 rounded-none border-0 bg-code-bg text-code-foreground">
-            {body('min-h-0 flex-1')}
-          </CodeBlock.Root>
-        </ArtifactContent>
-      </Artifact>
-    )
-  }
+  const toggleLabel = expanded
+    ? t('navigation.showLess')
+    : t('navigation.showMore')
 
   return (
     <CodeBlock.Root
       size="sm"
-      className="code-fence my-3 bg-code-bg text-code-foreground"
+      className="my-3.5 bg-code-bg text-code-foreground"
       aria-busy={!complete}
     >
       <CodeBlock.Header>
         <CodeBlock.Title className="flex items-center gap-1.5 font-mono font-normal text-muted-foreground *:[svg]:me-0">
           {icon}
           <span className="truncate">{title}</span>
+          {isLong && (
+            <span
+              data-slot="code-block-line-count"
+              className="shrink-0 font-sans text-xs text-muted-foreground/75 tabular-nums"
+            >
+              {t('webPreview.lines', { count: lines.length })}
+            </span>
+          )}
         </CodeBlock.Title>
-        <CodeBlock.Actions>{actions('icon-xs')}</CodeBlock.Actions>
+        <CodeBlock.Actions>
+          {isLong && (
+            <Button
+              aria-label={toggleLabel}
+              title={toggleLabel}
+              aria-expanded={expanded}
+              className="text-muted-foreground"
+              onClick={() => setExpanded(!expanded)}
+              size="icon-xs"
+              variant="ghost"
+            >
+              {expanded ? (
+                <ChevronsDownUpIcon aria-hidden="true" />
+              ) : (
+                <ChevronsUpDownIcon aria-hidden="true" />
+              )}
+            </Button>
+          )}
+          <Button
+            aria-label={t('conversation.wrapLines')}
+            title={t('conversation.wrapLines')}
+            aria-pressed={wrap}
+            className="text-muted-foreground aria-pressed:text-foreground"
+            onClick={() => setWrap(!wrap)}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <WrapTextIcon aria-hidden="true" />
+          </Button>
+          <Button
+            aria-label={t('conversation.downloadCode')}
+            title={t('conversation.downloadCode')}
+            className="text-muted-foreground"
+            onClick={() => void download()}
+            disabled={!complete}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <DownloadIcon aria-hidden="true" />
+          </Button>
+          <CodeBlock.CopyButton value={source} size="icon-xs" className="text-muted-foreground" />
+        </CodeBlock.Actions>
       </CodeBlock.Header>
-      {body('max-h-[32rem]')}
+      <CodeBlock.Content
+        lineNumbers
+        wrap={wrap}
+        lines={lines}
+        className={expanded ? undefined : 'max-h-[26rem]'}
+      />
     </CodeBlock.Root>
   )
 }

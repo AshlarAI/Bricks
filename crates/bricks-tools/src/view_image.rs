@@ -9,11 +9,13 @@
 use super::*;
 use base64::Engine as _;
 
-/// Largest image read, in bytes: its base64 form stays under the 5 MB most
-/// providers accept for one image.
-pub const MAX_IMAGE_BYTES: usize = 3_750_000;
-/// Longest side accepted, in pixels, when the format says it.
-pub const MAX_IMAGE_SIDE: u32 = 8_000;
+pub use crate::image_prep::{image_size, image_type};
+
+/// Largest image carried to the model, in raw bytes: its base64 form stays
+/// under the 5 MB most providers accept for one image.
+pub const MAX_IMAGE_BYTES: usize = crate::image_prep::MAX_IMAGE_RAW_BYTES;
+/// Longest side targeted for prepared images, in pixels.
+pub const MAX_IMAGE_SIDE: u32 = crate::image_prep::MAX_IMAGE_DIMENSION;
 
 /// Whether the file at `path` starts like a PNG, JPEG, GIF or WebP image.
 pub(crate) fn starts_like_image(path: &std::path::Path) -> bool {
@@ -34,105 +36,60 @@ pub(crate) fn starts_like_image(path: &std::path::Path) -> bool {
 
 /// Shows the image at `path` to the model (`file_path` as the agent wrote it,
 /// for messages): its type and size in text, the image itself in
-/// [`ToolResult::images`].
+/// [`ToolResult::images`]. Oversized images up to 20 MiB are adaptively
+/// resized/compressed via [`crate::image_prep`] inside `spawn_blocking`.
 pub(crate) async fn view(path: std::path::PathBuf, file_path: &str) -> ToolResult {
     let read = path.clone();
-    let bytes = match tokio::task::spawn_blocking(move || read_limited(&read)).await {
-        Ok(Ok(b)) => b,
+    let prepared = match tokio::task::spawn_blocking(move || {
+        crate::image_prep::prepare_image_from_path(
+            &read,
+            crate::image_prep::ImagePrepOptions::default(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(crate::image_prep::ImagePrepError::UnsupportedFormat)) => {
+            return ToolResult::error(format!(
+                "{file_path} is not a PNG, JPEG, GIF or WebP image (its bytes say so, whatever its name)."
+            ));
+        }
         Ok(Err(e)) => return ToolResult::error(format!("{file_path}: {e}")),
         Err(e) => return ToolResult::error(format!("{file_path}: {e}")),
     };
-    let Some(media_type) = image_type(&bytes) else {
-        return ToolResult::error(format!(
-            "{file_path} is not a PNG, JPEG, GIF or WebP image (its bytes say so, whatever its name)."
-        ));
-    };
-    let size = image_size(&bytes, media_type);
-    if let Some((w, h)) = size
-        && w.max(h) > MAX_IMAGE_SIDE
-    {
-        return ToolResult::error(format!(
-            "{file_path} is {w}×{h} pixels; images over {MAX_IMAGE_SIDE} pixels on a side are not \
-             accepted. Make a smaller copy first (e.g. `sips -Z 2000 <file> --out <copy>`)."
-        ));
-    }
     let shown = path.display().to_string();
-    let dims = size.map(|(w, h)| format!(", {w}×{h}")).unwrap_or_default();
-    let text = format!("Image {shown}: {media_type}{dims}, {} bytes.", bytes.len());
-    let image = ToolImage {
-        media_type: media_type.to_string(),
-        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-        path: Some(shown),
-        bytes: bytes.len(),
-    };
-    ToolResult::success(text)
-        .with_metadata(serde_json::json!({ "media_type": media_type, "size": image.bytes }))
-        .with_images(vec![image])
-}
-
-/// The file's bytes, refused past [`MAX_IMAGE_BYTES`] (only one byte more is read).
-fn read_limited(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let file = std::fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(std::io::Error::other(format!(
-            "larger than {MAX_IMAGE_BYTES} bytes; make a smaller copy first \
-             (e.g. `sips -Z 2000 <file> --out <copy>`)"
-        )));
-    }
-    Ok(bytes)
-}
-
-/// The image type from the file's first bytes.
-pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
+    let dims = prepared
+        .dimensions
+        .map(|(w, h)| format!(", {w}×{h}"))
+        .unwrap_or_default();
+    let note = if prepared.compressed {
+        " (compressed to fit budget)"
     } else {
-        None
+        ""
+    };
+    let text = format!(
+        "Image {shown}: {}{dims}, {} bytes{note}.",
+        prepared.media_type,
+        prepared.bytes.len()
+    );
+    let image = ToolImage {
+        media_type: prepared.media_type.to_string(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(&prepared.bytes),
+        path: Some(shown),
+        bytes: prepared.bytes.len(),
+    };
+    let mut meta = serde_json::json!({
+        "media_type": prepared.media_type,
+        "size": image.bytes,
+        "compressed": prepared.compressed,
+    });
+    if let Some((w, h)) = prepared.dimensions {
+        meta["width"] = serde_json::json!(w);
+        meta["height"] = serde_json::json!(h);
     }
-}
-
-/// Width and height, when the header gives them simply (PNG, GIF, JPEG).
-pub fn image_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
-    let be = |b: &[u8]| u32::from(b[0]) << 8 | u32::from(b[1]);
-    match media_type {
-        "image/png" if bytes.len() >= 24 => {
-            let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-            let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-            Some((w, h))
-        }
-        "image/gif" if bytes.len() >= 10 => Some((
-            u32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
-            u32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
-        )),
-        "image/jpeg" => {
-            // Walk the segments up to a start-of-frame marker.
-            let mut i = 2;
-            while i + 9 < bytes.len() {
-                if bytes[i] != 0xFF {
-                    return None;
-                }
-                let marker = bytes[i + 1];
-                let len = be(&bytes[i + 2..i + 4]) as usize;
-                let sof = matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
-                if sof {
-                    return Some((be(&bytes[i + 7..i + 9]), be(&bytes[i + 5..i + 7])));
-                }
-                i += 2 + len;
-            }
-            None
-        }
-        _ => None,
-    }
+    ToolResult::success(text)
+        .with_metadata(meta)
+        .with_images(vec![image])
 }
 
 #[cfg(test)]
@@ -214,8 +171,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn too_large_or_too_wide_images_are_refused() {
+    async fn too_large_input_or_corrupt_wide_images_are_refused_and_valid_wide_images_compress() {
         let dir = tempfile::tempdir().unwrap();
+        // Truncated wide header cannot be decoded to resize -> refused.
         std::fs::write(dir.path().join("wide.png"), png(9_000, 10)).unwrap();
         let r = crate::file_read::FileReadTool
             .execute(
@@ -223,9 +181,11 @@ mod tests {
                 &ctx(dir.path()),
             )
             .await;
-        assert!(r.is_error && r.content.contains("9000×10"), "{}", r.content);
+        assert!(r.is_error, "{}", r.content);
+
+        // Input past the 20 MiB cap is refused immediately.
         let mut big = png(10, 10);
-        big.resize(MAX_IMAGE_BYTES + 1, 0);
+        big.resize(crate::image_prep::MAX_INPUT_FILE_BYTES + 1, 0);
         std::fs::write(dir.path().join("big.png"), big).unwrap();
         let r = crate::file_read::FileReadTool
             .execute(
@@ -238,6 +198,27 @@ mod tests {
             "{}",
             r.content
         );
+
+        // Real wide PNG (> 2000 px, <= 20 MiB) is adaptively resized & accepted.
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2400,
+            1200,
+            image::Rgba([20, 100, 200, 255]),
+        ));
+        let mut real_wide = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut real_wide), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(dir.path().join("real_wide.png"), real_wide).unwrap();
+        let r = crate::file_read::FileReadTool
+            .execute(
+                serde_json::json!({ "file_path": "real_wide.png" }),
+                &ctx(dir.path()),
+            )
+            .await;
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("2000×1000"), "{}", r.content);
+        assert_eq!(r.images.len(), 1);
+        assert!(r.images[0].bytes <= MAX_IMAGE_BYTES);
     }
 
     fn webp() -> Vec<u8> {
