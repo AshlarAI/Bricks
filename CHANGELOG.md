@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 258 (2026/12/06)
+
+- Parallelize `release.yml` (`lint`, `test`, `security_audit`, and `build` run concurrently after `init`, gated together at `publish`), split `ci.yml` into parallel `rust-lint` and `rust-test` jobs, enable `mold` linker on Linux, cancel superseded `main` CI runs, and skip CI on docs-only commits.
+
 ### Commit 257 (2026/12/06)
 
 - Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.6` for the `2026.12.6` release.
