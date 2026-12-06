@@ -8,16 +8,16 @@ Each set is a function in `bricks::tools`:
 
 | Function | Contents |
 |---|---|
-| `all()` | `coding()` plus `planning()`: 11 tools (when `CodeScout` is added separately) |
-| `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()` |
-| `filesystem()` | `Read` (text and images), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `Glob`, `Grep`, `CodeStats` |
+| `all()` | `coding()` plus `planning()`: 12 tools |
+| `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()`: 11 tools |
+| `filesystem()` | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides`, images via `image_prep`, and videos), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF`), `Glob`, `Grep`, `CodeStats`: 8 tools |
 | `shell()` | `Bash` (commands that finish in the call) and `PowerShell` (when available) |
 | `shell_with_jobs(registry)` | `Bash` (with background job actions) and `PowerShell` (when available) on one job registry |
 | `web()` | `WebFetch`, `WebSearch` |
 | `planning()` | `TodoWrite` |
 | `none()` | No tools |
 
-`CodeSearch` is not in `filesystem()`: add `CodeSearchTool::with_embeddings(...)` when an embedding provider is configured.
+`DocBuild` uses `bricks-docs` in-process with zero external runtimes (supporting `XLSX`, `DOCX`, `PPTX` with OOXML `notesMaster` speaker notes, and `PDF` creation), has `PermissionLevel::Write`, and is denied in the read-only `explore` sub-agent profile. `Agent::builder().build()` also registers `ReadSessionHistory` (`PermissionLevel::ReadOnly`) automatically to search or paginate `raw_history` and pre-compaction `snapshots`.
 
 ### Unified `Bash` tool
 

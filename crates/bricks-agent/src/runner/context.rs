@@ -578,8 +578,8 @@ pub(crate) fn microcompact_messages(
 ) -> MicrocompactOutcome {
     let input_limit = status.input_limit;
     let trigger_ratio = policy.effective_microcompact_trigger_ratio();
-    let token_pressure =
-        input_limit > 0 && (status.context_used.tokens as f64) >= trigger_ratio * input_limit as f64;
+    let token_pressure = input_limit > 0
+        && (status.context_used.tokens as f64) >= trigger_ratio * input_limit as f64;
     let extreme_pressure = input_limit > 0
         && (status.context_used.tokens as f64) > policy.compact_threshold * input_limit as f64;
 
@@ -607,7 +607,10 @@ pub(crate) fn microcompact_messages(
         return MicrocompactOutcome::default();
     }
 
-    if !idle_prune_due && !extreme_pressure && normal_savings < policy.microcompact_min_savings(input_limit) {
+    if !idle_prune_due
+        && !extreme_pressure
+        && normal_savings < policy.microcompact_min_savings(input_limit)
+    {
         return MicrocompactOutcome::default();
     }
 
@@ -628,7 +631,10 @@ pub(crate) fn microcompact_messages(
         );
     }
 
-    let remaining_tokens = status.context_used.tokens.saturating_sub(outcome.tokens_freed);
+    let remaining_tokens = status
+        .context_used
+        .tokens
+        .saturating_sub(outcome.tokens_freed);
     let still_extreme = input_limit > 0
         && (remaining_tokens as f64) > policy.compact_threshold * input_limit as f64;
     if still_extreme && error_savings > 0 {
@@ -1381,7 +1387,7 @@ mod tests {
         fn model_info(&self) -> Option<ModelInfo> {
             Some(ModelInfo {
                 selection: "cap/m".into(),
-                protocol: "anthropic_messages".into(),
+                protocol: "anthropic_messages",
                 limits: ModelLimits {
                     max_input_tokens: 100_000,
                     max_output_tokens: self.max_output,
@@ -1618,6 +1624,23 @@ mod tests {
         }]));
     }
 
+    fn tool_result_text(msg: &Message) -> String {
+        match &msg.content {
+            MessageContent::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::ToolResult {
+                        content: ToolResultContent::Text(t),
+                        ..
+                    } => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => String::new(),
+        }
+    }
+
     #[test]
     fn microcompact_respects_trigger_ratio_hysteresis_groups_and_small_results() {
         let policy = ContextPolicy::default();
@@ -1627,8 +1650,22 @@ mod tests {
         // 7 tool groups: 2 older (g0, g1) + 5 recent (g2..g6).
         // g0 is small (<= 500 chars) so ignored; g1 is large (~10_000 tokens).
         let mut msgs = vec![Message::user("start")];
-        push_tool_group(&mut msgs, "g0", "Read", Some("small.rs"), &"a".repeat(450), false);
-        push_tool_group(&mut msgs, "g1", "Read", Some("large.rs"), &"x".repeat(40_000), false);
+        push_tool_group(
+            &mut msgs,
+            "g0",
+            "Read",
+            Some("small.rs"),
+            &"a".repeat(450),
+            false,
+        );
+        push_tool_group(
+            &mut msgs,
+            "g1",
+            "Read",
+            Some("large.rs"),
+            &"x".repeat(40_000),
+            false,
+        );
         for i in 2..7 {
             push_tool_group(
                 &mut msgs,
@@ -1683,10 +1720,10 @@ mod tests {
         );
         assert!(out.changed);
         assert_eq!(out.evicted_ids, vec!["g1".to_string()]);
-        assert!(!msgs[2].get_all_text().contains("[tool result removed"));
-        assert!(msgs[4].get_all_text().contains("[tool result removed g1"));
+        assert!(!tool_result_text(&msgs[2]).contains("[tool result removed"));
+        assert!(tool_result_text(&msgs[4]).contains("[tool result removed g1"));
         for idx in (6..msgs.len()).step_by(2) {
-            assert!(!msgs[idx].get_all_text().contains("[tool result removed"));
+            assert!(!tool_result_text(&msgs[idx]).contains("[tool result removed"));
         }
     }
 
@@ -1702,7 +1739,14 @@ mod tests {
 
         let mut msgs = vec![Message::user("start")];
         push_tool_group(&mut msgs, "err0", "Bash", None, &"e".repeat(8_000), true);
-        push_tool_group(&mut msgs, "ok1", "Read", Some("a.rs"), &"a".repeat(8_000), false);
+        push_tool_group(
+            &mut msgs,
+            "ok1",
+            "Read",
+            Some("a.rs"),
+            &"a".repeat(8_000),
+            false,
+        );
         for i in 2..7 {
             push_tool_group(
                 &mut msgs,
@@ -1727,7 +1771,11 @@ mod tests {
             |id, len| format!("[tool result removed {id} ({len})]"),
         );
         assert_eq!(out_normal.evicted_ids, vec!["ok1".to_string()]);
-        assert!(!normal_msgs[2].get_all_text().contains("[tool result removed"));
+        assert!(
+            !normal_msgs[2]
+                .get_all_text()
+                .contains("[tool result removed")
+        );
 
         // Extreme pressure (92k / 100k > 85k compact_threshold): normal pass frees ~2k (still > 85k),
         // so emergency pass also evicts err0.
@@ -1755,7 +1803,14 @@ mod tests {
         let weights = MediaWeights::from_policy(&policy);
 
         let mut msgs = vec![Message::user("start")];
-        push_tool_group(&mut msgs, "old0", "Read", Some("old.rs"), &"z".repeat(1_200), false);
+        push_tool_group(
+            &mut msgs,
+            "old0",
+            "Read",
+            Some("old.rs"),
+            &"z".repeat(1_200),
+            false,
+        );
         for i in 1..6 {
             push_tool_group(
                 &mut msgs,
@@ -1860,14 +1915,19 @@ mod tests {
         assert!(!msg0.contains("file_6.txt"), "{msg0}");
         assert!(!msg0.contains("file_7.txt"), "{msg0}");
         // file_3 exceeded 4k tokens -> reference note instead of full content.
-        assert!(msg0.contains("omitted to stay within the post-compaction"), "{msg0}");
+        assert!(
+            msg0.contains("omitted to stay within the post-compaction"),
+            "{msg0}"
+        );
         assert!(!msg0.contains(&"a".repeat(200)), "{msg0}");
 
         // Selective ReadFileState restoration: only fully injected files (1, 2, 4, 5) are marked fresh.
         for idx in [0usize, 1, 3, 4] {
             let stamp = bricks_tools::read_state::file_fingerprint(&paths[idx]).unwrap();
             assert!(
-                agent.read_file_state.check_unchanged(&paths[idx], 0, 2000, &stamp),
+                agent
+                    .read_file_state
+                    .check_unchanged(&paths[idx], 0, 2000, &stamp),
                 "file_{} should remain fresh in ReadFileState",
                 idx + 1
             );
@@ -1875,7 +1935,9 @@ mod tests {
         for idx in [2usize, 5, 6] {
             let stamp = bricks_tools::read_state::file_fingerprint(&paths[idx]).unwrap();
             assert!(
-                !agent.read_file_state.check_unchanged(&paths[idx], 0, 2000, &stamp),
+                !agent
+                    .read_file_state
+                    .check_unchanged(&paths[idx], 0, 2000, &stamp),
                 "file_{} should NOT be fresh in ReadFileState",
                 idx + 1
             );

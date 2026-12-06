@@ -108,9 +108,9 @@ impl PdfCursor {
     }
 
     fn add_page(&mut self) {
-        let (page, layer) =
-            self.doc
-                .add_page(Mm(PAGE_WIDTH_MM), Mm(PAGE_HEIGHT_MM), "Layer 1");
+        let (page, layer) = self
+            .doc
+            .add_page(Mm(PAGE_WIDTH_MM), Mm(PAGE_HEIGHT_MM), "Layer 1");
         self.page_idx = page;
         self.layer_idx = layer;
         self.y_mm = TOP_Y_MM;
@@ -167,8 +167,13 @@ impl PdfCursor {
         for line in &lines {
             self.ensure_space(line_h);
             let baseline = self.y_mm - (font_pt * PT_TO_MM * 0.85);
-            self.layer()
-                .use_text(line, font_pt, Mm(MARGIN_X_MM), Mm(baseline), &self.font_bold);
+            self.layer().use_text(
+                line,
+                font_pt,
+                Mm(MARGIN_X_MM),
+                Mm(baseline),
+                &self.font_bold,
+            );
             self.y_mm -= line_h;
         }
 
@@ -239,8 +244,13 @@ impl PdfCursor {
             if lines.is_empty() {
                 self.ensure_space(line_h);
                 let baseline = self.y_mm - (font_pt * PT_TO_MM * 0.85);
-                self.layer()
-                    .use_text(&marker, font_pt, Mm(marker_x), Mm(baseline), &self.font_bold);
+                self.layer().use_text(
+                    &marker,
+                    font_pt,
+                    Mm(marker_x),
+                    Mm(baseline),
+                    &self.font_bold,
+                );
                 self.y_mm -= line_h + 0.8;
                 continue;
             }
@@ -281,9 +291,19 @@ impl PdfCursor {
         let pad_y = 1.5;
 
         if !headers.is_empty() {
-            let header_h = measure_row_height(headers, &col_widths, font_pt, line_h, pad_x, pad_y, true);
+            let header_h =
+                measure_row_height(headers, &col_widths, font_pt, line_h, pad_x, pad_y, true);
             self.ensure_space(header_h);
-            self.render_table_row(headers, &col_widths, header_h, font_pt, line_h, pad_x, pad_y, true);
+            self.render_table_row(
+                headers,
+                &col_widths,
+                header_h,
+                font_pt,
+                line_h,
+                pad_x,
+                pad_y,
+                true,
+            );
         }
 
         for row in rows {
@@ -312,7 +332,16 @@ impl PdfCursor {
                     );
                 }
             }
-            self.render_table_row(row, &col_widths, row_h, font_pt, line_h, pad_x, pad_y, false);
+            self.render_table_row(
+                row,
+                &col_widths,
+                row_h,
+                font_pt,
+                line_h,
+                pad_x,
+                pad_y,
+                false,
+            );
         }
 
         self.y_mm -= 3.0;
@@ -616,17 +645,33 @@ fn estimate_text_width_mm(text: &str, font_size_pt: f32, is_bold: bool, is_mono:
         let w = match ch {
             'i' | 'l' | 'I' | 'j' | 'f' | 't' | 'r' | '!' | '.' | ',' | ':' | ';' | '\'' | '|'
             | '(' | ')' | '[' | ']' | '/' | '-' | ' ' => {
-                if is_bold { 0.33 } else { 0.30 }
+                if is_bold {
+                    0.33
+                } else {
+                    0.30
+                }
             }
             'W' | 'M' | 'm' | 'w' | '@' | '%' | '&' | 'O' | 'Q' | 'G' | 'D' | 'H' | 'N' | 'U'
             | 'Æ' | 'Œ' | '€' | '—' => {
-                if is_bold { 0.84 } else { 0.78 }
+                if is_bold {
+                    0.84
+                } else {
+                    0.78
+                }
             }
             c if c.is_ascii_uppercase() || c.is_ascii_digit() => {
-                if is_bold { 0.67 } else { 0.62 }
+                if is_bold {
+                    0.67
+                } else {
+                    0.62
+                }
             }
             _ => {
-                if is_bold { 0.55 } else { 0.50 }
+                if is_bold {
+                    0.55
+                } else {
+                    0.50
+                }
             }
         };
         units += w;
@@ -678,8 +723,7 @@ fn wrap_text(
                 let mut chunk = String::new();
                 for ch in word.chars() {
                     chunk.push(ch);
-                    if estimate_text_width_mm(&chunk, font_size_pt, is_bold, is_mono)
-                        > max_width_mm
+                    if estimate_text_width_mm(&chunk, font_size_pt, is_bold, is_mono) > max_width_mm
                         && chunk.chars().count() > 1
                     {
                         chunk.pop();
@@ -821,6 +865,9 @@ mod tests {
 
     #[test]
     fn sanitizes_nfd_french_diacritics_to_precomposed_winansi() {
-        assert_eq!(sanitize_winansi("e\u{0301}te\u{0301} c\u{0327}a va a\u{0300} Paris"), "été ça va à Paris");
+        assert_eq!(
+            sanitize_winansi("e\u{0301}te\u{0301} c\u{0327}a va a\u{0300} Paris"),
+            "été ça va à Paris"
+        );
     }
 }

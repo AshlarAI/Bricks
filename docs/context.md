@@ -2,7 +2,7 @@
 
 How Bricks knows how full the context is, decides whether a request can be
 sent, and compacts the history without losing it. Settings live in the
-`[context]` table of `bricks.toml` (see `docs/bricks.example.toml`) or are
+`context` object of `~/.bricks/config.json` (see `docs/bricks.example.json`) or are
 passed with `AgentBuilder::context_policy`.
 
 ## 1. Three counters
@@ -144,13 +144,60 @@ refusal; or on demand (`Agent::compact()`).
    results and long assistant text are shortened first, user words last; if it
    still does not fit, the beginning and the most recent part are kept and the
    omission is stated. The call can therefore run before saturation.
-3. The model summarises under fixed headings: objective, active instructions and
-   constraints, decisions, files, actions done, open problems, key facts.
+3. The model generates a chronological `<analysis>...</analysis>` scratchpad
+   (stripped before injection) followed by a structured `<summary>...</summary>`
+   handoff with six sections in order: Primary Request and Intent; Active
+   Instructions, Constraints, and Scope (preserving constraints and boundaries
+   verbatim); Technical Decisions and Concepts; Files and Code Sections;
+   Commands, Tests, and Errors; Open Problems and Next Steps. On automatic
+   compactions, a short notice instructs the model to resume directly without
+   recapping the compaction.
 4. The user's own messages are added **verbatim** (long ones shortened, at most a
    quarter of what is summarised), so constraints survive even if the summary
-   misses them.
+   misses them. Up to 5 recently read files (`POST_COMPACT_MAX_RESTORED_FILES`,
+   capped at 4,000 tokens per file and 20,000 tokens total) are also restored in
+   `<restored_files>` for continuity, keeping `ReadFileState` fresh only for
+   files whose content was restored in full.
 5. The new history is checked: unless it is at least `min_compaction_gain`
    smaller, nothing is replaced (`InsufficientGain`).
+
+The summary call and session title generation set `skip_cache_write` so
+auxiliary requests do not write Anthropic `cache_control` breakpoints on the
+message list. For normal turns on `anthropic_messages`, when
+`prompt_cache_markers` is enabled, Bricks places an ephemeral `cache_control`
+marker on the last cacheable content block of the last message (skipping
+`thinking` and `redacted_thinking` blocks) in addition to the stable system
+prefix and tool list.
+
+### Late microcompaction
+
+When `tool_result_budget` is not explicitly set on `AgentBuilder`, default runs
+prune old tool outputs right before sending a request using KV-cache-friendly
+late microcompaction (`microcompact_messages`) instead of eager per-turn
+eviction:
+
+* **Token-pressure trigger:** fires once occupation reaches
+  `effective_microcompact_trigger_ratio` (default `microcompact_trigger_ratio = 0.75`,
+  clamped at least `0.10` below `compact_threshold`), provided pruning saves at
+  least `max(microcompact_min_savings_tokens, microcompact_min_savings_ratio * input_limit)`
+  tokens (anti-retrigger hysteresis).
+* **Idle-time trigger:** fires proactively when more than `idle_prune_minutes`
+  (default `60`; `0` disables) has elapsed since the last model response, or 5
+  minutes when `idle_prune_5m_cache` is `true`, so an expired provider KV cache
+  is pruned before paying to rewrite it.
+* **Protected content:** keeps the `microcompact_keep_recent_groups` (default
+  `5`) most recent assistant tool-call groups intact, ignores small results
+  (`<= 500` chars), preserves `LoadTools` and active skill activations, and
+  protects error results (`is_error`) unless an emergency pass under extreme
+  pressure (`context_used > compact_threshold * input_limit`) requires freeing
+  more space.
+* **Targeted `ReadFileState` invalidation:** paths belonging to evicted `Read`
+  results are invalidated in `ReadFileState` so subsequent reads fetch fresh
+  file contents rather than `[file_unchanged]`.
+
+Image blocks inside active history also contribute token estimates derived from
+their decoded dimensions via `bricks_tools::image_prep::estimate_image_tokens_from_base64`
+when computing budgets and pruning weights.
 
 **Outcomes** (`CompactionOutcome`, also on `AgentEvent::CompactionResult`):
 `Compacted`, `InsufficientGain`, `Failed` (call error, empty or truncated
@@ -179,7 +226,11 @@ apply. Usage counts only for a summary received whole, once.
 **Nothing is lost:**
 
 * `Agent::raw_history()`, every message as it happened, tool results
-  unreduced; compaction never shortens it.
+  unreduced; compaction never shortens it. The built-in `ReadSessionHistory`
+  tool (mounted automatically by `Agent::builder().build()`) lets the model
+  search (`query`, optional `regex` and `case_sensitive`) or paginate (`offset`,
+  `limit`) through `raw_history` and pre-compaction `snapshots` without
+  making secondary LLM calls.
 * `Agent::compaction_snapshots()`, the active history just before each
   compaction.
 * With a session memory (`AgentBuilder::memory` + `session_id`), both are stored
@@ -205,7 +256,7 @@ apply. Usage counts only for a summary received whole, once.
 
 ## 5. Settings and starting values
 
-| `[context]` key | Default | Role |
+| `context` key | Default | Role |
 | --- | --- | --- |
 | `safety_margin_tokens` | 1024 | Minimum margin below the budget. |
 | `safety_margin_ratio` | 0.02 | Margin as a fraction of the budget (larger wins). |
@@ -214,12 +265,18 @@ apply. Usage counts only for a summary received whole, once.
 | `compact_threshold` | 0.85 | Occupation that triggers compaction after a turn. |
 | `keep_recent_messages` | 10 | Messages kept verbatim (floor). |
 | `max_recent_ratio` | 0.30 | Largest share of the budget the kept tail may use. |
-| `summary_max_tokens` | 4096 | Output reserved for the summary. |
+| `summary_max_tokens` | 12000 | Output reserved for the summary. |
 | `min_compaction_gain` | 0.20 | Required relative gain. |
 | `max_compaction_failures` | 3 | Unsuccessful attempts before automatic compaction stops. |
 | `max_overflow_recoveries` | 1 | Compactions per turn after an overflow refusal. |
 | `image_tokens` | 1600 | Estimate per image (the real cost depends on its size). |
 | `document_tokens` | 3000 | Estimate per document/audio/video item. |
+| `microcompact_trigger_ratio` | 0.75 | Occupation that triggers late microcompaction (kept below `compact_threshold`). |
+| `microcompact_min_savings_tokens` | 8000 | Minimum token savings before token-pressure microcompaction rewrites history. |
+| `microcompact_min_savings_ratio` | 0.05 | Minimum savings as a fraction of `input_limit` (larger wins). |
+| `microcompact_keep_recent_groups` | 5 | Recent assistant tool-call groups kept intact during microcompaction. |
+| `idle_prune_minutes` | 60 | Idle minutes before proactive KV-cache pruning (`0` disables). |
+| `idle_prune_5m_cache` | false | Use a 5-minute idle pruning threshold instead of `idle_prune_minutes`. |
 
 These are starting points for models with 100k to 200k-token windows and typical
 coding sessions, not universal values: small local models want a lower

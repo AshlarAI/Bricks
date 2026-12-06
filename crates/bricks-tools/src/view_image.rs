@@ -206,8 +206,11 @@ mod tests {
             image::Rgba([20, 100, 200, 255]),
         ));
         let mut real_wide = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut real_wide), image::ImageFormat::Png)
-            .unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut real_wide),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
         std::fs::write(dir.path().join("real_wide.png"), real_wide).unwrap();
         let r = crate::file_read::FileReadTool
             .execute(

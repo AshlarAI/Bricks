@@ -1,33 +1,34 @@
 # Architecture
 
-## Workspace Layers (Bricks 2026.11.29)
+## Workspace Layers (Bricks 2026.12.2)
 
 ```text
 apps/bricks-desktop   desktop application (CTauri v3 + CEF + React 19, macOS ARM64 & Windows x64)
 bricks-config         shared engine assembly for the desktop app and SDK consumers
-bricks-agent          runtime: agent loop, controller, permissions, compaction, sub-agents
-  bricks-provider     model registry and HTTP/SSE protocol clients
-  bricks-tools        built-in tools and PermissionPolicy
+bricks-agent          runtime: agent loop, controller, permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
+  bricks-provider     model registry and HTTP/SSE protocol clients (Anthropic cache_control breakpoints)
+  bricks-tools        built-in tools (including DocBuild, extended Read, image_prep) and PermissionPolicy
+  bricks-docs         pure-Rust document reader (PDF, DOCX, ODT, XLSX/XLS/XLSB/ODS, PPTX) and builder (XLSX, DOCX, PPTX with notesMaster, PDF)
   bricks-memory       session storage and long-term notes kept as Markdown
   bricks-hooks        lifecycle hooks (Hook, ShellHook)
   bricks-mcp          Model Context Protocol client
   bricks-skills       SKILL.md discovery, loading, and activation
   bricks-lsp          Language Server Protocol client
-  bricks-semantic     symbol and code intelligence over LSP
-  bricks-embeddings   embedding providers and hashing fallback
-  bricks-compression  tool output compression
+  bricks-compression  tool output compression (CompressionLevel::Minimal by default)
   bricks-web          web fetch and search runtime
   bricks-vms          sandboxed VM support (optional `vms` feature)
 bricks-types          shared types, BricksError, and shared HTTP client
 ```
 
-The workspace in `Cargo.toml` has 21 members, including `bricks` (the facade crate), `bricks-tools-derive` (`#[derive(Tool)]`), `bricks-agentlang`, `bricks-agentrl`, `bricks-workflows`, `bricks-tbench`, `bricks-testkit`, and the desktop's `apps/bricks-desktop/src-tauri`. There is no `bricks-cli` binary in the workspace. See `docs/content/docs/crate-map.mdx` for the full list.
+The workspace in `Cargo.toml` has 22 members, including `bricks` (the facade crate), `bricks-docs`, `bricks-tools-derive` (`#[derive(Tool)]`), `bricks-agentlang`, `bricks-agentrl`, `bricks-workflows`, `bricks-tbench`, `bricks-testkit`, and the desktop's `apps/bricks-desktop/src-tauri`. There is no `bricks-cli` binary in the workspace. See `docs/content/docs/crate-map.mdx` for the full list.
 
 ## Desktop Application (`apps/bricks-desktop`)
 
 `apps/bricks-desktop` is built on **CTauri v3 + CEF** (targeting macOS ARM64 and Windows x64) using CTauri's built-in native modules (`dialog`, `opener`, `single-instance`, `window-state`, `notification`, `keep-awake`, `updater`) and a React 19 UI with `shadcn/ui` components. Key desktop features include:
 
-- **Global side-panel tabs:** A unified side panel for switching between views such as context, sub-agents, questions, and the built-in browser.
+- **Global side-panel tabs and Reader:** A unified side panel for switching between views such as context, sub-agents, questions, and the built-in browser, plus `ReaderPanel` Markdown preview and Finder reveal for supported documents inside or outside the workspace.
+- **Attachments and queued steering:** Document attachments (`AttachmentKind::Document`), adaptive image compression via `image_prep`, and the `QueuedMessages` panel above the composer (`message_queued`, `message_dequeued`, `message_injected`) to send now, edit, or remove steering messages without interrupting an active stream.
+- **Settings and permissions:** Default `CompressionLevel::Minimal` selector in General settings and `EXECUTE (recommended)` permission profile labeling.
 - **Embedded Chromium browser:** Multi-tab web browsing inside the side panel with an omnibox address bar, screenshot capture into chat attachments, and download management.
 - **Computer use:** Integration with **Cua Driver `0.72.0`** (`cua-driver` / `cua-driver.exe`) for GUI automation.
 
@@ -37,6 +38,7 @@ Internal dependencies declared in each crate's `Cargo.toml`:
 
 ```text
 bricks-types          shared types, BricksError, shared HTTP client (no internal deps)
+bricks-docs           pure-Rust document reader & builder (no internal workspace deps)
     ^
     |
 bricks-provider       depends on bricks-types
@@ -44,21 +46,19 @@ bricks-hooks          depends on bricks-types
 bricks-mcp            depends on bricks-types
 bricks-compression    depends on bricks-types
 bricks-web            depends on bricks-types
-bricks-embeddings     depends on bricks-types
 bricks-vms            depends on bricks-types
 bricks-memory         depends on bricks-types
 bricks-lsp            no internal dependencies
-bricks-semantic       depends on bricks-lsp, bricks-types
 bricks-skills         no internal dependencies
     ^
     |
-bricks-tools          depends on bricks-mcp, bricks-web, bricks-compression, bricks-embeddings,
-                      bricks-semantic, bricks-skills, bricks-lsp, bricks-memory,
-                      bricks-types, and bricks-vms (optional `vms` feature)
+bricks-tools          depends on bricks-docs, bricks-mcp, bricks-web, bricks-compression,
+                      bricks-skills, bricks-lsp, bricks-memory, bricks-types,
+                      and bricks-vms (optional `vms` feature)
     ^
     |
-bricks-agent          depends on bricks-hooks, bricks-memory, bricks-provider, bricks-tools,
-                      bricks-mcp, bricks-compression, bricks-web, bricks-semantic,
+bricks-agent          depends on bricks-docs, bricks-hooks, bricks-memory, bricks-provider,
+                      bricks-tools, bricks-mcp, bricks-compression, bricks-web,
                       bricks-skills, bricks-types
     ^
     |

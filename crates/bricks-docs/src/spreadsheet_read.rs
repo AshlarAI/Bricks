@@ -60,9 +60,8 @@ pub fn read_spreadsheet(
         sheet_names.len(),
         sheet_summaries.join(", ")
     );
-    let range = target_range.ok_or_else(|| {
-        DocError::Parse(format!("failed to load worksheet `{target_name}`"))
-    })?;
+    let range = target_range
+        .ok_or_else(|| DocError::Parse(format!("failed to load worksheet `{target_name}`")))?;
 
     let other_sheets: Vec<&str> = sheet_names
         .iter()
@@ -261,9 +260,7 @@ fn parse_a1_cell(token: &str) -> DocResult<(u32, u32)> {
         col_1based = col_1based
             .checked_mul(26)
             .and_then(|v| v.checked_add(digit))
-            .ok_or_else(|| {
-                DocError::InvalidInput(format!("column out of range in `{token}`"))
-            })?;
+            .ok_or_else(|| DocError::InvalidInput(format!("column out of range in `{token}`")))?;
     }
 
     let row_1based: u32 = row_part
@@ -463,9 +460,15 @@ mod tests {
         assert!(out.summary.contains("2 sheet(s)"));
         assert!(out.summary.contains("Revenue (4x4)"));
         assert!(out.summary.contains("Costs (2x2)"));
-        assert!(out.content.contains("| Product | Notes \\| Info | Amount | Active |"));
+        assert!(
+            out.content
+                .contains("| Product | Notes \\| Info | Amount | Active |")
+        );
         assert!(out.content.contains("| --- | --- | --- | --- |"));
-        assert!(out.content.contains("| Widget \\| Pro | Line 1 Line 2 | 100 | true |"));
+        assert!(
+            out.content
+                .contains("| Widget \\| Pro | Line 1 Line 2 | 100 | true |")
+        );
         assert!(out.content.contains("`C3`: `=SUM(C2:C2)`"));
         assert!(out.truncated);
         assert!(out.next_hint.as_deref().unwrap().contains("Costs"));
@@ -529,8 +532,16 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(page1.content.contains("| Product | Notes \\| Info | Amount |"));
-        assert!(page1.content.contains("| Widget \\| Pro | Line 1 Line 2 | 100 |"));
+        assert!(
+            page1
+                .content
+                .contains("| Product | Notes \\| Info | Amount |")
+        );
+        assert!(
+            page1
+                .content
+                .contains("| Widget \\| Pro | Line 1 Line 2 | 100 |")
+        );
         assert!(!page1.content.contains("Extra Row"));
         assert!(page1.truncated);
         assert!(page1.next_hint.as_deref().unwrap().contains("offset: 3"));

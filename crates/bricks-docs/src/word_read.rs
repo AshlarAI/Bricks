@@ -153,21 +153,27 @@ fn parse_docx_xml(xml: &str) -> DocResult<Vec<ParsedBlock>> {
                 }
             }
             Event::Text(ref e) => {
-                if fallback_depth == 0 && in_w_t && skip_text_depth == 0
+                if fallback_depth == 0
+                    && in_w_t
+                    && skip_text_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     state.text.push_str(&e.xml10_content());
                 }
             }
             Event::CData(ref e) => {
-                if fallback_depth == 0 && in_w_t && skip_text_depth == 0
+                if fallback_depth == 0
+                    && in_w_t
+                    && skip_text_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     state.text.push_str(&e.xml10_content());
                 }
             }
             Event::GeneralRef(ref e) => {
-                if fallback_depth == 0 && in_w_t && skip_text_depth == 0
+                if fallback_depth == 0
+                    && in_w_t
+                    && skip_text_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     append_general_ref(&mut state.text, e);
@@ -304,7 +310,10 @@ fn parse_odt_xml(xml: &str) -> DocResult<Vec<ParsedBlock>> {
                 let local = e.local_name();
                 let local_str = local.as_ref();
                 if skip_depth > 0 {
-                    if matches!(local_str, "annotation" | "tracked-changes" | "note-citation") {
+                    if matches!(
+                        local_str,
+                        "annotation" | "tracked-changes" | "note-citation"
+                    ) {
                         skip_depth += 1;
                     }
                     continue;
@@ -393,21 +402,24 @@ fn parse_odt_xml(xml: &str) -> DocResult<Vec<ParsedBlock>> {
                 }
             }
             Event::Text(ref e) => {
-                if in_office_text && skip_depth == 0
+                if in_office_text
+                    && skip_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     state.text.push_str(&e.xml10_content());
                 }
             }
             Event::CData(ref e) => {
-                if in_office_text && skip_depth == 0
+                if in_office_text
+                    && skip_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     state.text.push_str(&e.xml10_content());
                 }
             }
             Event::GeneralRef(ref e) => {
-                if in_office_text && skip_depth == 0
+                if in_office_text
+                    && skip_depth == 0
                     && let Some(state) = para_stack.last_mut()
                 {
                     append_general_ref(&mut state.text, e);
@@ -417,7 +429,10 @@ fn parse_odt_xml(xml: &str) -> DocResult<Vec<ParsedBlock>> {
                 let local = e.local_name();
                 let local_str = local.as_ref();
                 if skip_depth > 0 {
-                    if matches!(local_str, "annotation" | "tracked-changes" | "note-citation") {
+                    if matches!(
+                        local_str,
+                        "annotation" | "tracked-changes" | "note-citation"
+                    ) {
                         skip_depth -= 1;
                     }
                     continue;
@@ -557,9 +572,10 @@ fn render_blocks(blocks: &[ParsedBlock]) -> String {
 
     for block in blocks {
         let (rendered, is_list) = match block {
-            ParsedBlock::Heading { level, text } => {
-                (format!("{} {}", "#".repeat((*level).clamp(1, 6)), text), false)
-            }
+            ParsedBlock::Heading { level, text } => (
+                format!("{} {}", "#".repeat((*level).clamp(1, 6)), text),
+                false,
+            ),
             ParsedBlock::Paragraph(text) => (text.clone(), false),
             ParsedBlock::ListItem { level, text } => {
                 (format!("{}- {}", "  ".repeat((*level).min(4)), text), true)
@@ -705,9 +721,7 @@ fn finalize_word_output(
         let next_offset = offset + advance;
         let mut hints = Vec::new();
         if char_truncated {
-            hints.push(format!(
-                "Output truncated at {max_chars} character(s)."
-            ));
+            hints.push(format!("Output truncated at {max_chars} character(s)."));
         }
         hints.push(format!(
             "Showing from line {offset} of {total_lines}. Pass offset: {next_offset} to read more."
@@ -794,7 +808,10 @@ mod tests {
         assert!(out.content.contains("# Project Overview"));
         assert!(out.content.contains("Hello & welcome."));
         assert!(out.content.contains("- First bullet\n  - Nested bullet"));
-        assert!(out.content.contains("| Col A | Col \\| B |\n| --- | --- |\n| Val 1 | Val 2 |"));
+        assert!(
+            out.content
+                .contains("| Col A | Col \\| B |\n| --- | --- |\n| Val 1 | Val 2 |")
+        );
         assert!(!out.truncated);
     }
 

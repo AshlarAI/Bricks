@@ -1972,10 +1972,7 @@ impl Controller {
                         .push_now(Some(&run_id), Event::MessageDequeued { id: id.clone() });
                     Ok(())
                 } else {
-                    self.reject(
-                        &cmd,
-                        "queued message not found or already delivered".into(),
-                    )
+                    self.reject(&cmd, "queued message not found or already delivered".into())
                 }
             }
             Command::Compact | Command::ClearContext | Command::Resume { .. } => {
@@ -2568,10 +2565,9 @@ async fn translate(
                     status: Some(tool_status_name(status).into()),
                 }
             }
-            AgentEvent::MessageInjected { id, text } => Event::MessageInjected {
-                id: Some(id),
-                text,
-            },
+            AgentEvent::MessageInjected { id, text } => {
+                Event::MessageInjected { id: Some(id), text }
+            }
             AgentEvent::TurnComplete { usage, .. } => {
                 turns += 1;
                 Event::Usage {

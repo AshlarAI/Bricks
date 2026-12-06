@@ -617,9 +617,13 @@ mod tests {
         let joined_xlsx = xlsx_window.lines.join("\n");
         assert!(joined_xlsx.contains("Hosting"), "{joined_xlsx}");
 
-        let past_end =
-            read_window(dir.path(), "budget.xlsx", Some(xlsx_window.total_lines + 1), None)
-                .unwrap_err();
+        let past_end = read_window(
+            dir.path(),
+            "budget.xlsx",
+            Some(xlsx_window.total_lines + 1),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(past_end.code, IpcErrorCode::Invalid);
 
         let docx_path = dir.path().join("report.docx");

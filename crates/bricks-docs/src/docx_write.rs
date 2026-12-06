@@ -214,16 +214,17 @@ fn is_pipe_table_line(trimmed: &str) -> bool {
 fn parse_pipe_row(trimmed: &str) -> Vec<String> {
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(|cell| cell.trim().to_string()).collect()
+    inner
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
 }
 
 fn is_separator_row(cells: &[String]) -> bool {
     !cells.is_empty()
         && cells.iter().all(|cell| {
             let c = cell.trim();
-            !c.is_empty()
-                && c.contains('-')
-                && c.bytes().all(|b| matches!(b, b'-' | b':' | b' '))
+            !c.is_empty() && c.contains('-') && c.bytes().all(|b| matches!(b, b'-' | b':' | b' '))
         })
 }
 
@@ -274,9 +275,9 @@ where
             }
 
             if entry.is_dir() {
-                writer
-                    .add_directory(&name, options)
-                    .map_err(|err| DocError::Build(format!("failed to write zip directory: {err}")))?;
+                writer.add_directory(&name, options).map_err(|err| {
+                    DocError::Build(format!("failed to write zip directory: {err}"))
+                })?;
                 continue;
             }
 
@@ -295,9 +296,9 @@ where
                 raw_bytes
             };
 
-            writer
-                .start_file(&name, options)
-                .map_err(|err| DocError::Build(format!("failed to start zip entry `{name}`: {err}")))?;
+            writer.start_file(&name, options).map_err(|err| {
+                DocError::Build(format!("failed to start zip entry `{name}`: {err}"))
+            })?;
             writer.write_all(&out_bytes)?;
         }
 
@@ -325,9 +326,9 @@ pub(crate) fn replace_xml_text_nodes(
     let mut total_matches = 0usize;
 
     loop {
-        let event = reader.read_event().map_err(|err| {
-            DocError::Parse(format!("malformed XML in `{entry_name}`: {err}"))
-        })?;
+        let event = reader
+            .read_event()
+            .map_err(|err| DocError::Parse(format!("malformed XML in `{entry_name}`: {err}")))?;
 
         match event {
             Event::Text(text) => {
@@ -415,7 +416,9 @@ fn flush_pending_text(
     Ok(())
 }
 
-fn resolve_general_ref(entity: &quick_xml::events::BytesRef<'_>) -> DocResult<Option<Cow<'static, str>>> {
+fn resolve_general_ref(
+    entity: &quick_xml::events::BytesRef<'_>,
+) -> DocResult<Option<Cow<'static, str>>> {
     if entity.is_char_ref() {
         let ch = entity
             .resolve_char_ref()
@@ -509,7 +512,12 @@ fn create_docx(path: &Path, spec: &DocBuildSpec) -> DocResult<DocBuildSummary> {
                     .style(&style_id)
                     .outline_lvl((lvl - 1) as usize)
                     .line_spacing(LineSpacing::new().before(before).after(after));
-                para = para.add_run(run_with_newlines(&text).bold().size(half_pts).color("1E293B"));
+                para = para.add_run(
+                    run_with_newlines(&text)
+                        .bold()
+                        .size(half_pts)
+                        .color("1E293B"),
+                );
                 docx = docx.add_paragraph(para);
             }
             DocBlock::Paragraph { text } => {
@@ -566,9 +574,8 @@ fn create_docx(path: &Path, spec: &DocBuildSpec) -> DocResult<DocBuildSummary> {
                 }
             }
             DocBlock::PageBreak => {
-                docx = docx.add_paragraph(
-                    Paragraph::new().add_run(Run::new().add_break(BreakType::Page)),
-                );
+                docx = docx
+                    .add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
             }
         }
 
@@ -915,12 +922,10 @@ Project milestones are on track.
         let dir = tempdir().unwrap();
         let path = dir.path().join("header_footer.docx");
 
-        let header = docx_rs::Header::new().add_paragraph(
-            Paragraph::new().add_run(Run::new().add_text("CONFIDENTIAL — {{ORG}}")),
-        );
-        let footer = docx_rs::Footer::new().add_paragraph(
-            Paragraph::new().add_run(Run::new().add_text("© {{ORG}} & Partners")),
-        );
+        let header = docx_rs::Header::new()
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_text("CONFIDENTIAL — {{ORG}}")));
+        let footer = docx_rs::Footer::new()
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_text("© {{ORG}} & Partners")));
         let file = File::create(&path).unwrap();
         Docx::new()
             .header(header)

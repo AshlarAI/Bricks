@@ -19,8 +19,8 @@ frontends    apps/bricks-desktop (Bricks Desktop: CTauri v3 + CEF)
                       │  commands ↓        ↑ events      (bricks_agent::control)
 engine       bricks-agent: Controller → Agent (loop, approvals, context, sessions)
                       │
-services     bricks-provider · bricks-tools · bricks-memory · bricks-compression
-             bricks-semantic · bricks-web · bricks-mcp · bricks-skills · bricks-hooks
+services     bricks-provider · bricks-tools · bricks-docs · bricks-memory · bricks-compression
+             bricks-web · bricks-mcp · bricks-skills · bricks-hooks · bricks-lsp
                       │
 foundation   bricks-types (messages, errors, stream events, the shared HTTP client)
 ```
@@ -46,16 +46,11 @@ calls the loaders it needs, such as `provider_from_config`.
 4. **Permissions belong to the engine.** Each session's policy (ASK, EXECUTE or
    CUSTOM) is applied by the engine for every frontend. A frontend only shows
    the calls the engine asks about and answers for one call.
-5. **Few subprocesses.** File, search and web tools run in the process. A
-   subprocess starts for a command the agent runs (`Bash`, `PowerShell`, a
-   background job), and for a language server when one is configured.
+5. **Few subprocesses.** File, document (`bricks-docs`), image compression (`image_prep`), search, and web tools run in-process in pure Rust with zero external runtimes. A subprocess starts for a command the agent runs (`Bash`, `PowerShell`, a background job), and for a language server when one is configured.
 
 ## What the ADK provides, and what a session is given
 
-The ADK has a built-in tool set, `bricks_tools::all()`, with file, shell,
-web and planning tools. Bricks Desktop gives a session its own set: the coding
-tools, the plan, the skill tool when skills are enabled, and the sub-agent
-tools when `[agents]` is enabled.
+The ADK has a built-in tool set, `bricks_tools::all()`, with file, document (`Read` and `DocBuild`), search, shell, web, and planning tools. `Agent::builder().build()` also mounts `ReadSessionHistory` automatically unless already present. Bricks Desktop gives a session its own set: the coding tools, the plan, the skill tool when skills are enabled, and the sub-agent tools when `agents.enabled` is true.
 An agent you build with the library chooses its own tools.
 
 ## Sub-agents
@@ -73,8 +68,9 @@ and `Messagent`.
   ChangeSet that is inspected and applied separately via `Managent`.
 * `profile` picks the sub-agent's definition. Two are built in: `general`
   (the default, for coding, debugging and research) and `explore` (read-only,
-  for reading code and mapping changes). Your own profiles are Markdown files in
-  `.bricks/agents/` of the project, or in `~/.bricks/agents/`.
+  for reading code and mapping changes; denies writing tools including `DocBuild`).
+  Your own profiles are Markdown files in `.bricks/agents/` of the project, or
+  in `~/.bricks/agents/`.
 * A sub-agent is cancelled with the run that started it.
 
 

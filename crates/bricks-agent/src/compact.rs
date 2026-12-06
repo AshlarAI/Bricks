@@ -1043,7 +1043,8 @@ mod tests {
             "- Plain summary without XML tags"
         );
 
-        let analysis_only_prefix = "<analysis>internal reflection</analysis>\nFallback summary body";
+        let analysis_only_prefix =
+            "<analysis>internal reflection</analysis>\nFallback summary body";
         assert_eq!(
             extract_compact_summary(analysis_only_prefix),
             "Fallback summary body"
@@ -1058,7 +1059,9 @@ mod tests {
 
     #[test]
     fn test_format_compact_summary() {
-        let summary = format_compact_summary("<analysis>scratch</analysis><summary>- Did X\n- Did Y</summary>");
+        let summary = format_compact_summary(
+            "<analysis>scratch</analysis><summary>- Did X\n- Did Y</summary>",
+        );
         assert!(summary.contains("<context_summary>"));
         assert!(summary.contains("- Did X"));
         assert!(!summary.contains("scratch"));

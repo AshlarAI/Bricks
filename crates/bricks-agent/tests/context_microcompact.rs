@@ -202,8 +202,16 @@ async fn post_compaction_restores_active_files_and_updates_read_file_state_selec
     ));
     // Post-compaction verification reads:
     // f1 was restored in full -> [file_unchanged]; f3 exceeded 4k -> full re-read.
-    replies.push(Reply::tool("post_f1", "Read", json!({ "file_path": "f1.txt" })));
-    replies.push(Reply::tool("post_f3", "Read", json!({ "file_path": "f3.txt" })));
+    replies.push(Reply::tool(
+        "post_f1",
+        "Read",
+        json!({ "file_path": "f1.txt" }),
+    ));
+    replies.push(Reply::tool(
+        "post_f3",
+        "Read",
+        json!({ "file_path": "f3.txt" }),
+    ));
     replies.push(Reply::text("post-compact done"));
 
     let agent = Agent::builder()
@@ -494,8 +502,7 @@ async fn late_microcompact_defers_below_75pct_keeps_5_groups_protects_errors_and
         by_id["re_recent"]
     );
     assert!(
-        by_id["re_big"].contains("BIG_DATA_000")
-            && !by_id["re_big"].contains("[file_unchanged]"),
+        by_id["re_big"].contains("BIG_DATA_000") && !by_id["re_big"].contains("[file_unchanged]"),
         "evicted big_read.txt should be invalidated and re-read: {}",
         by_id["re_big"]
     );

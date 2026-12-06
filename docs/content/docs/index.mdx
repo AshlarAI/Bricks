@@ -9,7 +9,7 @@ import { Cards, Card } from 'fumadocs-ui/components/card';
 
 Bricks is a coding agent built in Rust. It gives you two ways to work with the same engine:
 
-- **Bricks Desktop** (`apps/bricks-desktop`), a desktop app built with CTauri v3 and CEF for projects, conversations, diffs, approvals, and computer use.
+- **Bricks Desktop** (`apps/bricks-desktop`), a desktop app built with CTauri v3 and CEF for projects, conversations, document preview, diffs, approvals, queued steering, and computer use.
 - **Bricks Rust SDK**, a set of `bricks-*` crates for building your own coding agents.
 
 Source code is hosted at [github.com/AshlarAI/Bricks](https://github.com/AshlarAI/Bricks).
@@ -38,16 +38,11 @@ The model `acme/fast` is declared in `~/.bricks/providers.toml`. The
 
 ## What is inside
 
-- **The engine.** An agent builder, a loop that streams model answers and runs
-  tool calls, a command and event contract shared by the frontends, and
-  compaction when the context fills.
+- **The engine.** An agent builder, a loop that streams model answers, accepts queued steering messages, and runs tool calls, a command and event contract shared by the frontends, `ReadSessionHistory` for querying pre-compaction history, and late microcompaction plus compaction (`12,000`-token summary budget) when the context fills.
 - **Providers.** Three wire protocols (`chat_completions`, `responses`,
   `anthropic_messages`), configured in a file with limits, prices and reasoning
   profiles.
-- **Tools.** File reading and editing, search, shell commands with background
-  jobs, web search and fetching, code understanding, and planning and
-  scheduling tools. The library chooses the set; a session of the frontends
-  gets the coding set.
+- **Tools.** File reading and editing, pure-Rust native document reading (`Read`) and creation/editing (`DocBuild`) via `bricks-docs`, adaptive image compression (`image_prep`), search, shell commands with background jobs, web search and fetching, `CodeStats`, and planning (`TodoWrite`). The library chooses the set; a session of the frontends gets the coding set.
 - **Approvals.** One policy in `bricks.toml` for every frontend. File changes
   are shown as a diff first.
 - **Memory and skills.** Session storage and resumption, long-term notes kept

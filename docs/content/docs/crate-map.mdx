@@ -5,7 +5,7 @@ description: Every crate of the Bricks workspace, its role, and what depends on 
 
 # Crate Map
 
-The Bricks workspace is at version `2026.11.15`. Its crates are named `bricks-*`,
+The Bricks workspace is at version `2026.12.2` and contains 22 members (`21` crates under `crates/` plus `apps/bricks-desktop/src-tauri`). Its crates are named `bricks-*`,
 except the facade, `bricks`. Each crate lives under `crates/`, and the desktop
 application lives under `apps/`. The workspace layers are described in
 [Architecture](/docs/architecture).
@@ -14,7 +14,7 @@ application lives under `apps/`. The workspace layers are described in
 
 | Path | Package | What it is |
 |---|---|---|
-| `apps/bricks-desktop` | `bricks-desktop` (product "Bricks") | Bricks Desktop, the interactive interface. A CTauri v3 + CEF application (targeting macOS ARM64 and Windows x64, with Cua Driver `0.72.0` bundled) and a React 19 front end built with `shadcn/ui` components. It renders the engine's events and turns user actions into engine commands. It holds no agent logic. |
+| `apps/bricks-desktop` | `bricks-desktop` (product "Bricks") | Bricks Desktop, the interactive interface. A CTauri v3 + CEF application (targeting macOS ARM64 and Windows x64, with Cua Driver `0.72.0` bundled) and a React 19 front end built with `shadcn/ui` components. Supports document attachments (`AttachmentKind::Document`), Markdown preview and Finder reveal for supported documents inside or outside the workspace (`ReaderPanel`), queued steering messages (`QueuedMessages`), and `EXECUTE (recommended)` in Settings. It holds no agent logic. |
 
 Bricks Desktop and any custom frontend use the engine's command/event contract, `bricks_agent::control`. There is no standalone `bricks-cli` binary in the workspace.
 
@@ -41,7 +41,7 @@ Providers are configuration, not types: the facade exports
 
 | Crate | Role |
 |---|---|
-| `bricks-agent` | The `Agent` builder, the agentic loop, the context manager with compaction, the approval gate, the sub-agent tools (`Agent`, `Managent`, `Messagent`), and the command/event contract in `control`. |
+| `bricks-agent` | The `Agent` builder, the agentic loop, the context manager with late microcompaction, compaction, and `ReadSessionHistory`, the approval gate, the sub-agent tools (`Agent`, `Managent`, `Messagent`), and the command/event contract in `control` (including steering queue commands and events). |
 | `bricks-config` | The assembly the frontends share: the Bricks home folder, the provider registry, the project loader and the engine configuration. |
 
 ## Services
@@ -49,13 +49,12 @@ Providers are configuration, not types: the facade exports
 | Crate | Role |
 |---|---|
 | `bricks-types` | Messages, content blocks, errors (`BricksError`), stream events, and the shared HTTP client (`bricks_types::http`). It depends on no other workspace crate. |
-| `bricks-provider` | The `Provider` trait, the provider registry read from `providers.toml`, and the three protocol adapters: `chat_completions`, `responses` and `anthropic_messages`. Retries, prices and reasoning profiles. |
-| `bricks-tools` | The `Tool` trait and the built-in tools, grouped in sets: `all()`, `coding()`, `filesystem()`, `shell()`, `web()` and `planning()`. Also the `PermissionPolicy` trait, the change previews, and the shell sessions and background jobs. |
+| `bricks-docs` | Pure-Rust document reading (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX`) and building/editing (`XLSX`, `DOCX`, `PPTX` with OOXML `notesMaster` support for speaker notes, and `PDF` creation) with zero external runtimes. |
+| `bricks-provider` | The `Provider` trait, the provider registry read from `providers.json` (or `.toml`), and the three protocol adapters: `chat_completions`, `responses` and `anthropic_messages` (with prompt `cache_control` breakpoints and `skip_cache_write`). Retries, prices and reasoning profiles. |
+| `bricks-tools` | The `Tool` trait and the built-in tools, grouped in sets: `all()`, `coding()`, `filesystem()`, `shell()`, `web()` and `planning()`. Also includes adaptive image compression (`image_prep`), `PermissionPolicy`, change previews, shell sessions, and background jobs. |
 | `bricks-tools-derive` | The `#[derive(Tool)]` procedural macro. |
 | `bricks-memory` | The `Memory` and `LongTermMemory` traits and their backends: `JsonlMemory` for session transcripts, `InMemory` for tests, `session_storage` helpers, and `FileNoteStore` for long-term notes. Each note is a Markdown file, with a generated `MEMORY.md` index, in the `project` or `global` scope (`ScopedFileMemory`). |
-| `bricks-embeddings` | Embedding providers behind one trait, and a USearch vector index. |
-| `bricks-compression` | Reduction of tool outputs: command-aware rules and tree-sitter skeletons of long files. |
-| `bricks-semantic` | The code understanding engine shared per workspace: lexical search, syntax context, and optional language servers. It backs `CodeScout` and `/search`. |
+| `bricks-compression` | Reduction of tool outputs (`CompressionLevel::Minimal` by default): command-aware rules and tree-sitter skeletons of long files. |
 | `bricks-lsp` | The language server client. |
 | `bricks-web` | Web search with provider fallback, bounded fetching with SSRF filtering, Markdown extraction and passage selection. |
 | `bricks-mcp` | The MCP client over stdio and Streamable HTTP. |

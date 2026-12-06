@@ -582,9 +582,21 @@ mod tests {
         let b = body(&r).unwrap();
         assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral"}));
         assert_eq!(b["tools"][0]["cache_control"], json!({"type":"ephemeral"}));
-        assert!(b["messages"][0]["content"][0].get("cache_control").is_none());
-        assert!(b["messages"][1]["content"][0].get("cache_control").is_none());
-        assert!(b["messages"][2]["content"][0].get("cache_control").is_none());
+        assert!(
+            b["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert!(
+            b["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert!(
+            b["messages"][2]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
         assert_eq!(
             b["messages"][2]["content"][1]["cache_control"],
             json!({"type":"ephemeral"})
@@ -633,7 +645,11 @@ mod tests {
             b["messages"][0]["content"][0]["cache_control"],
             json!({"type":"ephemeral"})
         );
-        assert!(b["messages"][0]["content"][1].get("cache_control").is_none());
+        assert!(
+            b["messages"][0]["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
     }
 
     #[test]

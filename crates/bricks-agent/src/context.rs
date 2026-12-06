@@ -122,7 +122,10 @@ impl ContextPolicy {
             ("compact_threshold", self.compact_threshold),
             ("max_recent_ratio", self.max_recent_ratio),
             ("min_compaction_gain", self.min_compaction_gain),
-            ("microcompact_trigger_ratio", self.microcompact_trigger_ratio),
+            (
+                "microcompact_trigger_ratio",
+                self.microcompact_trigger_ratio,
+            ),
             (
                 "microcompact_min_savings_ratio",
                 self.microcompact_min_savings_ratio,
@@ -740,12 +743,6 @@ impl ContextManager {
     #[doc(hidden)]
     pub fn set_last_response_elapsed_for_test(&mut self, elapsed: Option<std::time::Duration>) {
         self.idle_elapsed_override = elapsed;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_last_response_at(&mut self, at: Option<std::time::Instant>) {
-        self.last_response_at = at;
-        self.idle_elapsed_override = None;
     }
 
     /// Record the `usage` of a request built from `request` and executed

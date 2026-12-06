@@ -87,9 +87,10 @@ pub fn parse_range_spec(spec: &str, max_item: usize) -> DocResult<Vec<usize>> {
             continue;
         }
         if let Some((start_s, end_s)) = token.split_once('-') {
-            let start: usize = start_s.trim().parse().map_err(|_| {
-                DocError::InvalidInput(format!("invalid range start in `{spec}`"))
-            })?;
+            let start: usize = start_s
+                .trim()
+                .parse()
+                .map_err(|_| DocError::InvalidInput(format!("invalid range start in `{spec}`")))?;
             let end: usize = end_s
                 .trim()
                 .parse()

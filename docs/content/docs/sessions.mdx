@@ -192,8 +192,15 @@ see [Data Flow](/docs/data-flow#run-records-bricks-desktop).
 The desktop also keeps the copies of the files attached to the messages in
 `<bricks_home>/sessions/<session_id>.files/`, beside the session's `.jsonl`
 file: the copies in `attachments/` and `attachments.jsonl`, which lists the
-runs sent with copies. The conversation's plan (TodoWrite) is kept there too,
-as `plan.json`. Deleting the session deletes this folder with them.
+runs sent with copies. Supported attachments include text files, images
+(adaptively resized and compressed in pure Rust via `bricks_tools::image_prep`
+from inputs up to 20 MiB), and office or PDF documents
+(`AttachmentKind::Document`, up to 20 MiB, extracted via `bricks-docs`).
+`ReaderPanel` renders Markdown previews and supports Finder reveal for
+supported documents inside or outside the workspace, and `QueuedMessages` lets
+you queue, send now, edit, or remove steering messages while a run streams. The
+conversation's plan (TodoWrite) is kept in `<session_id>.files/plan.json` too.
+Deleting the session deletes this folder with them.
 See [Multimodal Input](/docs/multimodal#attachments-in-bricks-desktop).
 
 ### Soft Delete (Tombstones)
@@ -273,19 +280,19 @@ When a conversation approaches the model's context window limit, the agent autom
 ```rust
 Agent::builder()
     .auto_compact(true)          // enable (default: true)
-    .compact_threshold(0.9)      // trigger at 90% of context window
-    .tool_result_budget(50_000)  // truncate oldest tool results above 50K chars
+    .compact_threshold(0.85)     // trigger at 85% of context window
+    .tool_result_budget(50_000)  // optional fixed char budget instead of late microcompaction
 ```
 
 ### How It Works
 
-1. Before each turn, the agent counts tokens in the conversation
-2. If usage exceeds the threshold (default 90%), compaction triggers
-3. Old messages are grouped at API-round boundaries (user→assistant→tool cycles)
-4. The model summarizes each group into a `<context_summary>` block
-5. Originals are replaced with the summary
-6. The 10 most recent messages are always preserved
-7. Events emitted: `CompactStart` and `CompactEnd` (with `tokens_freed`)
+1. Before each request, when `tool_result_budget` is unset, late microcompaction (`microcompact_messages`) prunes older tool outputs either under token pressure (`0.75` trigger ratio, requiring at least `8,000` tokens or 5% of `input_limit` in savings unless above `compact_threshold`) or proactively after `idle_prune_minutes` (`60` minutes by default, or `5` minutes with `idle_prune_5m_cache`). The `5` most recent assistant tool-call groups, small results (`<= 500` chars), `LoadTools`, active skill activations, and normal error results stay protected, and `ReadFileState` is invalidated for evicted `Read` paths.
+2. When usage exceeds `compact_threshold` (default `0.85`, 85%), full compaction triggers (`summary_max_tokens = 12000`).
+3. Old messages are grouped at API-round boundaries (user -> assistant -> tool cycles).
+4. The model produces an `<analysis>` scratchpad (stripped before injection) and a structured `<summary>` block inside `<context_summary>` (using `skip_cache_write` so auxiliary compaction and title calls do not write Anthropic `cache_control` breakpoints). Normal `anthropic_messages` turns place an ephemeral `cache_control` breakpoint on the last cacheable block of the last message when `prompt_cache_markers` is enabled.
+5. Up to `5` recently read files are restored in `<restored_files>` (keeping `ReadFileState` fresh for fully restored files), while `ReadSessionHistory` lets the model search or paginate `raw_history` and pre-compaction `snapshots` without secondary LLM calls.
+6. The `10` most recent messages are preserved as a floor (bounded by `max_recent_ratio = 0.30`).
+7. Events emitted: `CompactStart`, `CompactEnd` (with `tokens_freed`), and `CompactionResult`.
 
 ### Circuit Breaker
 

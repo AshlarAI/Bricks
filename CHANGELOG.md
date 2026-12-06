@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 256 (2026/12/06)
+
+- Fix `bricks-agent` unit test compilation (`runtime.rs`), `ToolResult` text assertion (`runner/context.rs`), and `docs/bricks.example.json` `summary_max_tokens` default (`12000`), resolve workspace Clippy `-D warnings` lints, and apply `cargo fmt --all`.
+- Refresh `README.md`, active `docs/` pages, and `wiki/` to cover Commits 253 through 255 (`bricks-docs`, extended `Read`, `DocBuild`, `ReadSessionHistory`, late microcompaction, `QueuedMessages`, and Desktop document preview).
+- Document the public-facing English release notes methodology and section skeleton in `AGENTS.md`.
+
 ### Commit 255 (2026/12/06)
 
 - Add the pure-Rust `bricks-docs` crate to read PDF, DOCX, ODT, XLSX, XLS, XLSB, ODS, and PPTX files and to create or edit XLSX, DOCX, PPTX (with OOXML `notesMaster` support for speaker notes), and PDF documents natively.

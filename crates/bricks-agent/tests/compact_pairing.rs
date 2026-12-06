@@ -258,7 +258,9 @@ mod prompt_budget_and_history_tool {
         get_compact_prompt,
     };
     use bricks_agent::context::{ContextPolicy, Estimator};
-    use bricks_agent::permission::{CustomRules, PermissionEffect, PermissionProfile, SessionPolicy};
+    use bricks_agent::permission::{
+        CustomRules, PermissionEffect, PermissionProfile, SessionPolicy,
+    };
     use bricks_agent::session_history_tool::READ_SESSION_HISTORY;
     use bricks_agent::{Agent, BricksConfig};
     use bricks_compression::CompressionLevel;
@@ -284,7 +286,7 @@ mod prompt_budget_and_history_tool {
         fn model_info(&self) -> Option<ModelInfo> {
             Some(ModelInfo {
                 selection: "scripted/m".into(),
-                protocol: "anthropic_messages".into(),
+                protocol: "anthropic_messages",
                 limits: ModelLimits {
                     max_input_tokens: 100_000,
                     max_output_tokens: self.max_output,
@@ -410,8 +412,10 @@ mod prompt_budget_and_history_tool {
 
     #[test]
     fn default_compression_level_precedence() {
-        let mut cfg = BricksConfig::default();
-        cfg.compression_level = Some(CompressionLevel::Minimal);
+        let cfg = BricksConfig {
+            compression_level: Some(CompressionLevel::Minimal),
+            ..Default::default()
+        };
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mk = || ScriptedProvider {
@@ -629,7 +633,10 @@ mod prompt_budget_and_history_tool {
 
         // Pagination
         let page = tool
-            .execute(serde_json::json!({ "offset": 0, "limit": 2, "max_tokens": 500 }), &ctx)
+            .execute(
+                serde_json::json!({ "offset": 0, "limit": 2, "max_tokens": 500 }),
+                &ctx,
+            )
             .await;
         assert!(!page.is_error, "{}", page.content);
         assert!(page.content.contains("SECRET_KEY_42"));
@@ -653,13 +660,14 @@ mod prompt_budget_and_history_tool {
 
         // Invalid regex and unknown parameters return explicit errors
         let bad_re = tool
-            .execute(serde_json::json!({ "query": "[unclosed", "regex": true }), &ctx)
+            .execute(
+                serde_json::json!({ "query": "[unclosed", "regex": true }),
+                &ctx,
+            )
             .await;
         assert!(bad_re.is_error);
 
-        let bad_field = tool
-            .execute(serde_json::json!({ "bogus": 1 }), &ctx)
-            .await;
+        let bad_field = tool.execute(serde_json::json!({ "bogus": 1 }), &ctx).await;
         assert!(bad_field.is_error);
         assert!(bad_field.content.contains(READ_SESSION_HISTORY));
     }

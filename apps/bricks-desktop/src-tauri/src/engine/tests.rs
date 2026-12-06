@@ -1884,8 +1884,10 @@ async fn default_compression_level_respects_project_config_and_falls_back_to_min
 
     let make_cfg = |default_level: Option<CompressionLevel>,
                     project_level: Option<CompressionLevel>| {
-        let mut bricks = BricksConfig::default();
-        bricks.compression_level = project_level;
+        let bricks = BricksConfig {
+            compression_level: project_level,
+            ..Default::default()
+        };
         let mut cfg = EngineConfig::new(
             &wd,
             ScriptedCatalog::new(&["a"], Arc::clone(&script)),
@@ -1906,7 +1908,10 @@ async fn default_compression_level_respects_project_config_and_falls_back_to_min
     let (c_default, _) = Controller::open(make_cfg(None, None), open_opts())
         .await
         .expect("open default");
-    assert_eq!(c_default.agent().compression_level(), CompressionLevel::Minimal);
+    assert_eq!(
+        c_default.agent().compression_level(),
+        CompressionLevel::Minimal
+    );
 
     let (c_pref, _) = Controller::open(
         make_cfg(Some(CompressionLevel::Aggressive), None),
@@ -1914,10 +1919,16 @@ async fn default_compression_level_respects_project_config_and_falls_back_to_min
     )
     .await
     .expect("open with pref");
-    assert_eq!(c_pref.agent().compression_level(), CompressionLevel::Aggressive);
+    assert_eq!(
+        c_pref.agent().compression_level(),
+        CompressionLevel::Aggressive
+    );
 
     let (c_project, _) = Controller::open(
-        make_cfg(Some(CompressionLevel::Aggressive), Some(CompressionLevel::Off)),
+        make_cfg(
+            Some(CompressionLevel::Aggressive),
+            Some(CompressionLevel::Off),
+        ),
         open_opts(),
     )
     .await

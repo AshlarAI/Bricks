@@ -133,10 +133,7 @@ impl Matcher {
         } else {
             trimmed.to_lowercase()
         };
-        let mut terms: Vec<String> = normalized
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
+        let mut terms: Vec<String> = normalized.split_whitespace().map(str::to_string).collect();
         terms.sort();
         terms.dedup();
         Ok(Self::Keywords {
@@ -429,7 +426,10 @@ fn format_paginated(entries: &[Entry], offset: usize, limit: usize, max_tokens: 
         let tokens = estimate_tokens(&block);
         if used_tokens + tokens > max_tokens {
             if sections.is_empty() {
-                let clipped = clip_chars(&entry.text, max_single_chars.saturating_sub(entry.label.len() + 16));
+                let clipped = clip_chars(
+                    &entry.text,
+                    max_single_chars.saturating_sub(entry.label.len() + 16),
+                );
                 block = format!("{}\n{clipped}", entry.label);
                 sections.push(block);
             }
@@ -484,7 +484,10 @@ fn format_search_results(
         let tokens = estimate_tokens(&block);
         if used_tokens + tokens > max_tokens {
             if sections.is_empty() {
-                let clipped = clip_chars(&excerpt, max_single_chars.saturating_sub(entry.label.len() + 32));
+                let clipped = clip_chars(
+                    &excerpt,
+                    max_single_chars.saturating_sub(entry.label.len() + 32),
+                );
                 block = format!("{} (score={score})\n{clipped}", entry.label);
                 sections.push(block);
             }
@@ -646,13 +649,9 @@ impl Tool for ReadSessionHistoryTool {
         }
 
         let entries = match input.source {
-            HistorySource::RawHistory => build_entries(
-                &raw_msgs,
-                "raw ",
-                0,
-                input.role,
-                input.include_tool_results,
-            ),
+            HistorySource::RawHistory => {
+                build_entries(&raw_msgs, "raw ", 0, input.role, input.include_tool_results)
+            }
             HistorySource::Snapshots => {
                 let mut all = Vec::new();
                 let mut base = 0usize;
@@ -671,13 +670,8 @@ impl Tool for ReadSessionHistoryTool {
                 all
             }
             HistorySource::All => {
-                let mut all = build_entries(
-                    &raw_msgs,
-                    "raw ",
-                    0,
-                    input.role,
-                    input.include_tool_results,
-                );
+                let mut all =
+                    build_entries(&raw_msgs, "raw ", 0, input.role, input.include_tool_results);
                 let mut base = raw_msgs.len();
                 for snap in &snapshots {
                     let prefix = format!("snapshot#{} ", snap.number);
@@ -718,10 +712,7 @@ mod tests {
         }
     }
 
-    fn make_tool(
-        raw: Vec<Message>,
-        snaps: Vec<CompactionSnapshot>,
-    ) -> ReadSessionHistoryTool {
+    fn make_tool(raw: Vec<Message>, snaps: Vec<CompactionSnapshot>) -> ReadSessionHistoryTool {
         ReadSessionHistoryTool::new(Arc::new(Mutex::new(raw)), Arc::new(Mutex::new(snaps)))
     }
 
@@ -751,7 +742,11 @@ mod tests {
         assert!(page1.content.contains("first task"));
         assert!(page1.content.contains("[raw #1 Assistant]"));
         assert!(!page1.content.contains("second task"));
-        assert!(page1.content.contains("Showing messages 0..2 of 4; use offset=2"));
+        assert!(
+            page1
+                .content
+                .contains("Showing messages 0..2 of 4; use offset=2")
+        );
 
         let page2 = tool
             .execute(json!({ "offset": 2, "limit": 2 }), &ctx())
@@ -823,9 +818,7 @@ mod tests {
         }];
         let tool = make_tool(vec![], snaps);
 
-        let list = tool
-            .execute(json!({ "source": "snapshots" }), &ctx())
-            .await;
+        let list = tool.execute(json!({ "source": "snapshots" }), &ctx()).await;
         assert!(!list.is_error, "{}", list.content);
         assert!(list.content.contains("Snapshot #1: 2 messages"));
 
@@ -839,30 +832,25 @@ mod tests {
         assert!(snap.content.contains("[snapshot#1 #0 User]"));
         assert!(snap.content.contains("never delete migrations"));
 
-        let missing = tool
-            .execute(json!({ "snapshot": 99 }), &ctx())
-            .await;
+        let missing = tool.execute(json!({ "snapshot": 99 }), &ctx()).await;
         assert!(missing.is_error);
     }
 
     #[tokio::test]
     async fn output_is_bounded_by_max_tokens_and_rejects_unknown_fields() {
         let big = "line of output with needle token\n".repeat(400);
-        let raw = vec![
-            Message::user(big.clone()),
-            Message::assistant(big),
-        ];
+        let raw = vec![Message::user(big.clone()), Message::assistant(big)];
         let tool = make_tool(raw, vec![]);
 
-        let res = tool
-            .execute(json!({ "max_tokens": 200 }), &ctx())
-            .await;
+        let res = tool.execute(json!({ "max_tokens": 200 }), &ctx()).await;
         assert!(!res.is_error, "{}", res.content);
-        assert!(estimate_tokens(&res.content) <= 260, "{}", estimate_tokens(&res.content));
+        assert!(
+            estimate_tokens(&res.content) <= 260,
+            "{}",
+            estimate_tokens(&res.content)
+        );
 
-        let rejected = tool
-            .execute(json!({ "unknown_param": 123 }), &ctx())
-            .await;
+        let rejected = tool.execute(json!({ "unknown_param": 123 }), &ctx()).await;
         assert!(rejected.is_error);
         assert!(rejected.content.contains(READ_SESSION_HISTORY));
     }

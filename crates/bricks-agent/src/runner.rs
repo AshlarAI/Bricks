@@ -77,8 +77,7 @@ fn read_paths_for_tool_use_ids(
     tool_use_ids: &[String],
     working_dir: &std::path::Path,
 ) -> Vec<std::path::PathBuf> {
-    let ids: std::collections::HashSet<&str> =
-        tool_use_ids.iter().map(String::as_str).collect();
+    let ids: std::collections::HashSet<&str> = tool_use_ids.iter().map(String::as_str).collect();
     let mut paths = Vec::new();
     for msg in messages {
         if let MessageContent::Blocks(blocks) = &msg.content {

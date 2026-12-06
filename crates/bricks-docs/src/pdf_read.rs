@@ -87,8 +87,9 @@ pub fn read_pdf(path: &Path, opts: &ReadDocOptions) -> DocResult<DocOutput> {
         return Ok(DocOutput {
             format: DocFormat::Pdf,
             summary: format!("{base_summary} (scanned/image-only PDF: no extractable vector text)"),
-            content: "This appears to be a scanned or image-only PDF with no extractable vector text."
-                .to_string(),
+            content:
+                "This appears to be a scanned or image-only PDF with no extractable vector text."
+                    .to_string(),
             truncated: false,
             next_hint: None,
         });
@@ -100,7 +101,9 @@ pub fn read_pdf(path: &Path, opts: &ReadDocOptions) -> DocResult<DocOutput> {
         let mut sections = Vec::with_capacity(page_texts.len());
         for (idx, text) in &page_texts {
             if text.is_empty() {
-                sections.push(format!("## Page {idx}\n\n(no extractable text on this page)"));
+                sections.push(format!(
+                    "## Page {idx}\n\n(no extractable text on this page)"
+                ));
             } else {
                 sections.push(format!("## Page {idx}\n\n{text}"));
             }
@@ -126,10 +129,7 @@ pub fn read_pdf(path: &Path, opts: &ReadDocOptions) -> DocResult<DocOutput> {
     let summary = if used_whole_doc_fallback {
         format!("{base_summary}, extracted text via fallback")
     } else {
-        format!(
-            "{base_summary}, showing {} page(s)",
-            selected_indices.len()
-        )
+        format!("{base_summary}, showing {} page(s)", selected_indices.len())
     };
 
     Ok(DocOutput {
@@ -266,12 +266,7 @@ mod tests {
     use lopdf::{Stream, dictionary};
     use tempfile::tempdir;
 
-    fn write_test_pdf(
-        path: &Path,
-        page_texts: &[&str],
-        title: Option<&str>,
-        author: Option<&str>,
-    ) {
+    fn write_test_pdf(path: &Path, page_texts: &[&str], title: Option<&str>, author: Option<&str>) {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {

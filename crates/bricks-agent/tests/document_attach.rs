@@ -1,6 +1,6 @@
-use bricks_agent::control::attach::{convert, AttachLimits};
+use bricks_agent::control::attach::{AttachLimits, convert};
 use bricks_agent::control::protocol::{Prompt, PromptBlock};
-use bricks_docs::{build_document, DocBuildMode, DocBuildSpec, SheetSpec};
+use bricks_docs::{DocBuildMode, DocBuildSpec, SheetSpec, build_document};
 use bricks_types::ContentBlock;
 use serde_json::json;
 
@@ -77,7 +77,11 @@ fn converts_attached_xlsx_and_docx_via_bricks_docs() {
 #[test]
 fn rejects_corrupt_document_and_non_utf8_binary_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("broken.pdf"), b"%PDF-1.7\nnot valid pdf body").unwrap();
+    std::fs::write(
+        dir.path().join("broken.pdf"),
+        b"%PDF-1.7\nnot valid pdf body",
+    )
+    .unwrap();
     std::fs::write(dir.path().join("raw.bin"), b"\x00\x01\x02\xFF").unwrap();
 
     let corrupt_pdf = Prompt {

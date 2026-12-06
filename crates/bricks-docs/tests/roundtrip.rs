@@ -1,6 +1,6 @@
 use bricks_docs::{
-    build_document, describe_build_spec, read_document, CellEdit, DocBlock, DocBuildMode,
-    DocBuildSpec, DocFormat, ReadDocOptions, SheetSpec, SlideSpec, TextReplacement,
+    CellEdit, DocBlock, DocBuildMode, DocBuildSpec, DocFormat, ReadDocOptions, SheetSpec,
+    SlideSpec, TextReplacement, build_document, describe_build_spec, read_document,
 };
 use serde_json::json;
 use tempfile::tempdir;

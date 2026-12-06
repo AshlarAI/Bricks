@@ -62,7 +62,7 @@ ToolResult::success("data").with_metadata(json!({"size": 1024}));
 | `ToolResult::success(content)` | Successful execution. Content is returned to the model. |
 | `ToolResult::error(content)` | Execution failed. The model sees the error and can retry or adapt. |
 | `.with_metadata(value)` | Attach structured metadata (not shown to model, available in events). |
-| `.with_images(images)` | Show images to the model with the result: `Vec<ToolImage>` (`bricks::tools::ToolImage`: `media_type`, `data_base64`, `path`, `bytes`). How they reach the model depends on the model; see [Multimodal Input](/docs/multimodal#images-returned-by-tools). |
+| `.with_images(images)` | Show images to the model with the result: `Vec<ToolImage>` (`bricks::tools::ToolImage`: `media_type`, `data_base64`, `path`, `bytes`). `bricks_tools::image_prep` adaptively resizes and compresses inputs up to 20 MiB so outputs fit within `MAX_IMAGE_RAW_BYTES` (`3,750,000` bytes) and `MAX_IMAGE_DIMENSION` (`2,000` px). See [Multimodal Input](/docs/multimodal#images-returned-by-tools). |
 
 ### ToolContext
 
@@ -110,9 +110,9 @@ Convenience functions that return pre-configured tool collections:
 
 | Function | Count | Tools Included |
 |----------|-------|----------------|
-| `bricks::tools::all()` | 11 | `coding()` plus `TodoWrite` |
-| `bricks::tools::coding()` | 10 | filesystem + shell_with_jobs (on a fresh registry) + web |
-| `bricks::tools::filesystem()` | 7 | Read (text and images), Write, Edit, ApplyPatch, Glob, Grep, CodeStats |
+| `bricks::tools::all()` | 12 | `coding()` plus `TodoWrite` |
+| `bricks::tools::coding()` | 11 | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
+| `bricks::tools::filesystem()` | 8 | `Read` (text, documents, images, videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `Glob`, `Grep`, `CodeStats` |
 | `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` and job actions are refused), `PowerShell` on Windows |
 | `bricks::tools::shell_with_jobs(registry)` | 1 | `Bash` on `registry` on Unix, `PowerShell` on Windows |
 | `bricks::tools::web()` | 2 | WebFetch, WebSearch |
@@ -127,16 +127,14 @@ The permission level is the one each tool declares in code (`permission_level()`
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `FileReadTool` (`Read`) | ReadOnly | Read text files (with optional line offset/limit, numbered lines) and image files (PNG, JPEG, GIF, WebP, sent as images to the model). |
+| `FileReadTool` (`Read`) | ReadOnly | Read text files (with line `offset`/`limit`), native documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` via `bricks-docs` with `pages`, `sheet`, `range`, `slides` slicing), images (PNG, JPEG, GIF, WebP with adaptive `image_prep` compression), and videos (MP4, MOV, WebM, AVI). |
 | `FileWriteTool` (`Write`) | Write | Create or overwrite files. Creates parent directories automatically. |
 | `FileEditTool` (`Edit`) | Write | String replacement: one replacement, or several (`edits`) applied in order and written all or nothing. Tolerates indentation drift; refuses ambiguous matches. |
-| `ApplyPatchTool` (`ApplyPatch`) | Write | Apply a patch with strict parsing and rollback on failure. |
+| `ApplyPatchTool` (`ApplyPatch`) | Write | Apply a unified diff patch with strict context validation and rollback on failure. |
+| `DocBuildTool` (`DocBuild`) | Write | Pure-Rust creation and in-place editing of office and PDF documents via `bricks-docs` with zero external runtimes (`xlsx`, `docx`, `pptx` with OOXML `notesMaster` speaker notes, and `pdf` creation). Denied in read-only `explore` sub-agents. |
 | `GlobTool` (`Glob`) | ReadOnly | Pattern matching across directories. |
 | `GrepTool` (`Grep`) | ReadOnly | Regex search with ripgrep's libraries, gitignore-aware. No external `rg` binary is needed. |
-| `CodeScoutTool` (`CodeScout`) | ReadOnly | Code understanding queries (symbols, definitions, references, diagnostics) on the shared engine (`bricks-semantic`). |
 | `CodeStatsTool` (`CodeStats`) | ReadOnly | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.2.0`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
-
-`CodeSearchTool` (`CodeSearchTool::with_embeddings`) is not included in `filesystem()`: add it separately when an embedding provider is set up.
 
 **Shell (2 tools)**
 
@@ -166,11 +164,12 @@ The permission level is the one each tool declares in code (`permission_level()`
 |------|-----------|-------------|
 | `bricks_agent::agents::MessagentTool` | ReadOnly | Native runtime tool: `send`, `read` and `members` for the team mail of a session. Registered with the native agent tools, not by `bricks::tools::all()`. |
 
-**Other (1 tool)**
+**Other (2 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
 | `SkillTool` | ReadOnly (`install`: Write) | Manage skills: list, activate (read instructions), resource (locate files), validate a folder, or install a checked copy in Bricks. Activation runs nothing and grants no permission. |
+| `bricks_agent::ReadSessionHistoryTool` (`ReadSessionHistory`) | ReadOnly | Search or paginate the session's unreduced `raw_history` and pre-compaction `snapshots` without secondary LLM calls. Mounted automatically by `Agent::builder().build()`. |
 
 ---
 

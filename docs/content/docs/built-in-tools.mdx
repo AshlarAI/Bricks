@@ -8,12 +8,12 @@ import { Callout } from 'fumadocs-ui/components/callout';
 
 # Built-in Tools Reference
 
-The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `CodeSearch` is not in those sets (add `CodeSearchTool::with_embeddings` when embeddings are configured), `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), and `Skill` is added by an agent with a skills service. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
+The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
-bricks::tools::all()                     // coding() + planning() (11 tools)
-bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (10 tools)
-bricks::tools::filesystem()              // 7 tools
+bricks::tools::all()                     // coding() + planning() (12 tools)
+bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (11 tools)
+bricks::tools::filesystem()              // 8 tools
 bricks::tools::shell()                   // Bash on Unix (no job registry), PowerShell on Windows
 bricks::tools::shell_with_jobs(registry) // Bash on Unix, PowerShell on Windows
 bricks::tools::web()                     // 2 tools: WebFetch, WebSearch
@@ -30,7 +30,7 @@ built with a session's registry puts it on that registry; see
 
 ### Read
 
-Read a text file (with optional line offset and limit) or an image file (PNG, JPEG, GIF or WebP). For text files, returns content with line numbers. For images, the type is read from the file's bytes, and the model receives the image itself (up to 3,750,000 bytes and 8,000 pixels on a side; see [Multimodal Input](/docs/multimodal#images-returned-by-tools)). A relative `file_path` resolves against the working directory.
+Read a text file, a native document (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` up to 50 MB), an image (`PNG`, `JPEG`, `GIF`, `WebP`), or a video (`MP4`, `MOV`, `WebM`, `AVI` up to 20 MB). For text files, returns content with line numbers. For native documents, `bricks-docs` extracts Markdown in pure Rust with zero external runtimes and supports slicing via `pages`, `sheet`, `range`, or `slides`. For images, the format is detected from the file's bytes, and inputs up to 20 MiB are adaptively resized and compressed via `bricks_tools::image_prep` so the model receives an image within 3,750,000 raw bytes and 2,000 pixels on a side (see [Multimodal Input](/docs/multimodal#images-returned-by-tools)). A relative `file_path` resolves against the working directory.
 
 **Permission:** ReadOnly
 
@@ -43,12 +43,28 @@ Read a text file (with optional line offset and limit) or an image file (PNG, JP
     },
     offset: {
       type: 'integer',
-      description: '1-based line number to start reading from (default 1; 0 also starts at line 1).',
+      description: '1-based line number (or row/paragraph index for documents) to start reading from (default 1; 0 also starts at 1).',
     },
     limit: {
       type: 'integer',
-      description: 'Number of lines to read.',
-      default: '2000',
+      description: 'Number of lines (or rows/paragraphs for documents) to read.',
+      default: '2000 (text)',
+    },
+    pages: {
+      type: 'string',
+      description: '1-based page range for PDFs (e.g. "1-5" or "2,4").',
+    },
+    sheet: {
+      type: 'string',
+      description: 'Sheet name or 1-based sheet index for spreadsheets.',
+    },
+    range: {
+      type: 'string',
+      description: 'A1 cell range for spreadsheets (e.g. "A1:F50").',
+    },
+    slides: {
+      type: 'string',
+      description: '1-based slide range for PowerPoint presentations (e.g. "1-8").',
     },
   }}
 />
@@ -103,6 +119,75 @@ Replace text in a file, with one replacement (`old_string`, `new_string`) or sev
     edits: {
       type: 'array',
       description: 'Several replacements, in order: entries of { old_string, new_string?, replace_all? }. Use instead of old_string, new_string and replace_all, not with them. Non-empty.',
+    },
+  }}
+/>
+
+### ApplyPatch
+
+Apply a unified diff patch (`diff -u` or `git diff`) to one or more files relative to the working directory, supporting file creation (`--- /dev/null`) and deletion (`+++ /dev/null`). Everything is validated before any file is written.
+
+**Permission:** Write
+
+<TypeTable
+  type={{
+    patch: {
+      type: 'string',
+      description: 'Unified diff patch content.',
+      required: true,
+    },
+  }}
+/>
+
+### DocBuild
+
+Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero external runtimes: Excel (`.xlsx`), Word (`.docx`), PowerPoint (`.pptx`, generating OOXML `notesMaster` parts automatically when speaker notes are present), and PDF (`.pdf`). Creation is supported for all four formats; in-place `edit` mode is supported for `.xlsx`, `.docx`, and `.pptx`. Denied in the read-only `explore` sub-agent profile.
+
+**Permission:** Write
+
+<TypeTable
+  type={{
+    file_path: {
+      type: 'string',
+      description: 'Output document path, absolute or relative to the working directory.',
+      required: true,
+    },
+    format: {
+      type: '"xlsx" | "docx" | "pptx" | "pdf"',
+      description: 'Target document format; inferred from file_path extension when omitted.',
+    },
+    mode: {
+      type: '"create" | "edit"',
+      description: 'Create a new document ("create") or update an existing one in place ("edit"; xlsx, docx, pptx only).',
+      default: 'create',
+    },
+    title: {
+      type: 'string',
+      description: 'Optional document title or metadata title.',
+    },
+    markdown: {
+      type: 'string',
+      description: 'Markdown source converted into headings, paragraphs, lists, and tables for docx or pdf creation.',
+    },
+    blocks: {
+      type: 'array',
+      description: 'Structured content blocks ({ type, level?, text?, items?, headers?, rows? }) for docx or pdf creation.',
+    },
+    sheets: {
+      type: 'array',
+      description: 'Worksheets ({ name, headers?, rows?, column_widths? }) for xlsx creation or adding/replacing sheets in xlsx edit mode.',
+    },
+    cell_edits: {
+      type: 'array',
+      description: 'Targeted cell updates ({ sheet, cell, value }) for xlsx edit mode (strings, numbers, booleans, or "=" formulas).',
+    },
+    slides: {
+      type: 'array',
+      description: 'Slides ({ title?, subtitle?, bullets?, body?, notes? }) for pptx creation.',
+    },
+    replacements: {
+      type: 'array',
+      description: 'Text placeholder replacements ({ find, replace }) for docx or pptx edit mode.',
     },
   }}
 />
@@ -546,6 +631,63 @@ Activates an [Agent Skill](https://agentskills.io/specification) (reads its full
 
 See `docs/skills.md` in the repository for sources, the store, activation, withdrawal and limits.
 
+### ReadSessionHistory
+
+Search or paginate through the session's unreduced `raw_history` and pre-compaction `snapshots` without making secondary LLM calls. Mounted automatically by `Agent::builder().build()` unless already present in the tool list.
+
+**Permission:** ReadOnly
+
+<TypeTable
+  type={{
+    source: {
+      type: '"raw_history" | "snapshots" | "all"',
+      description: 'Which history store to inspect: raw_history (default), snapshots, or all.',
+      default: 'raw_history',
+    },
+    snapshot: {
+      type: 'integer',
+      description: '1-based compaction snapshot number to inspect.',
+    },
+    query: {
+      type: 'string',
+      description: 'Keywords (or regex when `regex` is true) to search for; omit to paginate chronologically.',
+    },
+    regex: {
+      type: 'boolean',
+      description: 'Treat `query` as a regular expression instead of space-separated keywords.',
+      default: 'false',
+    },
+    case_sensitive: {
+      type: 'boolean',
+      description: 'Use case-sensitive matching for `query`.',
+      default: 'false',
+    },
+    role: {
+      type: '"user" | "assistant" | "system"',
+      description: 'Filter messages by role.',
+    },
+    offset: {
+      type: 'integer',
+      description: '0-based message or match offset for pagination.',
+      default: '0',
+    },
+    limit: {
+      type: 'integer',
+      description: 'Maximum messages (default 20) or search hits (default 10) to return (1 to 100).',
+    },
+    max_tokens: {
+      type: 'integer',
+      description: 'Approximate token budget for the output (100 to 16000).',
+      default: '4000',
+    },
+    include_tool_results: {
+      type: 'boolean',
+      description: 'Include tool result bodies in output (set false for compact turn scanning).',
+      default: 'true',
+    },
+  }}
+/>
+
 ---
 
 ## Permission Summary
@@ -553,6 +695,6 @@ See `docs/skills.md` in the repository for sources, the store, activation, withd
 | Level | Tools |
 |-------|-------|
 | **None** (1) | TodoWrite |
-| **ReadOnly** (9) | Read, Glob, Grep, CodeScout, CodeStats, WebFetch, WebSearch, Skill (ReadOnly except `install`), Messagent |
-| **Write** (3) | Write, Edit, ApplyPatch |
+| **ReadOnly** (9) | Read, Glob, Grep, CodeStats, WebFetch, WebSearch, ReadSessionHistory, Skill (ReadOnly except `install`), Messagent |
+| **Write** (4) | Write, Edit, ApplyPatch, DocBuild |
 | **Execute** (2) | Bash (ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`), PowerShell (when available) |

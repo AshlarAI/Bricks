@@ -68,8 +68,7 @@ pub fn read_in_root(
     let target = canonical_or_missing(&candidate, path)?
         .ok_or_else(|| not_found(tr!(msg::NO_LONGER_EXISTS_THE_FILE_WAS, path = path)))?;
     if !target.starts_with(&root) {
-        let allowed_doc =
-            Path::new(path).is_absolute() && bricks_docs::is_document_file(&target);
+        let allowed_doc = Path::new(path).is_absolute() && bricks_docs::is_document_file(&target);
         if !allowed_doc {
             return Err(invalid(tr!(msg::LEAVES_THE_WORKSPACE_REFUSED, path = path)));
         }
@@ -476,7 +475,10 @@ mod tests {
         let read = read_in_root(dir.path(), path.to_str().unwrap(), None, None).unwrap();
         assert_eq!(read.window.language.as_deref(), Some("markdown"));
         assert!(
-            read.window.lines.join("\n").contains("External desktop doc"),
+            read.window
+                .lines
+                .join("\n")
+                .contains("External desktop doc"),
             "{:?}",
             read.window.lines
         );

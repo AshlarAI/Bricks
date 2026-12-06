@@ -419,14 +419,22 @@ mod tests {
 
         let res = DocBuildTool.execute(create_input, &ctx).await;
         assert!(!res.is_error, "{}", res.content);
-        assert!(res.content.contains("Excel (XLSX) (created)"), "{}", res.content);
+        assert!(
+            res.content.contains("Excel (XLSX) (created)"),
+            "{}",
+            res.content
+        );
 
         let read_res = FileReadTool
             .execute(serde_json::json!({ "file_path": "sub/budget.xlsx" }), &ctx)
             .await;
         assert!(!read_res.is_error, "{}", read_res.content);
         assert!(read_res.content.contains("Hosting"), "{}", read_res.content);
-        assert!(read_res.content.contains("=SUM(B2:B3)"), "{}", read_res.content);
+        assert!(
+            read_res.content.contains("=SUM(B2:B3)"),
+            "{}",
+            read_res.content
+        );
 
         let edit_input = serde_json::json!({
             "file_path": "sub/budget.xlsx",
@@ -445,7 +453,11 @@ mod tests {
 
         let edit_res = DocBuildTool.execute(edit_input, &ctx).await;
         assert!(!edit_res.is_error, "{}", edit_res.content);
-        assert!(edit_res.content.contains("Excel (XLSX) (edited)"), "{}", edit_res.content);
+        assert!(
+            edit_res.content.contains("Excel (XLSX) (edited)"),
+            "{}",
+            edit_res.content
+        );
 
         let updated = FileReadTool
             .execute(serde_json::json!({ "file_path": "sub/budget.xlsx" }), &ctx)
@@ -470,7 +482,11 @@ mod tests {
             )
             .await;
         assert!(!create.is_error, "{}", create.content);
-        assert!(create.content.contains("Word (DOCX) (created)"), "{}", create.content);
+        assert!(
+            create.content.contains("Word (DOCX) (created)"),
+            "{}",
+            create.content
+        );
 
         let edit = DocBuildTool
             .execute(
@@ -486,13 +502,21 @@ mod tests {
             )
             .await;
         assert!(!edit.is_error, "{}", edit.content);
-        assert!(edit.content.contains("Word (DOCX) (edited)"), "{}", edit.content);
+        assert!(
+            edit.content.contains("Word (DOCX) (edited)"),
+            "{}",
+            edit.content
+        );
 
         let read = FileReadTool
             .execute(serde_json::json!({ "file_path": "report.docx" }), &ctx)
             .await;
         assert!(!read.is_error, "{}", read.content);
-        assert!(read.content.contains("Architecture Review"), "{}", read.content);
+        assert!(
+            read.content.contains("Architecture Review"),
+            "{}",
+            read.content
+        );
         assert!(read.content.contains("Acme Corp"), "{}", read.content);
     }
 
@@ -519,7 +543,11 @@ mod tests {
             )
             .await;
         assert!(!create.is_error, "{}", create.content);
-        assert!(create.content.contains("PowerPoint (PPTX) (created)"), "{}", create.content);
+        assert!(
+            create.content.contains("PowerPoint (PPTX) (created)"),
+            "{}",
+            create.content
+        );
 
         let edit = DocBuildTool
             .execute(
@@ -535,7 +563,11 @@ mod tests {
             )
             .await;
         assert!(!edit.is_error, "{}", edit.content);
-        assert!(edit.content.contains("PowerPoint (PPTX) (edited)"), "{}", edit.content);
+        assert!(
+            edit.content.contains("PowerPoint (PPTX) (edited)"),
+            "{}",
+            edit.content
+        );
 
         let read = FileReadTool
             .execute(serde_json::json!({ "file_path": "deck.pptx" }), &ctx)
@@ -543,7 +575,11 @@ mod tests {
         assert!(!read.is_error, "{}", read.content);
         assert!(read.content.contains("Roadmap"), "{}", read.content);
         assert!(read.content.contains("Platform Team"), "{}", read.content);
-        assert!(read.content.contains("Discuss timeline risks."), "{}", read.content);
+        assert!(
+            read.content.contains("Discuss timeline risks."),
+            "{}",
+            read.content
+        );
     }
 
     #[tokio::test]
@@ -565,7 +601,11 @@ mod tests {
             )
             .await;
         assert!(!create.is_error, "{}", create.content);
-        assert!(create.content.contains("PDF (created)"), "{}", create.content);
+        assert!(
+            create.content.contains("PDF (created)"),
+            "{}",
+            create.content
+        );
 
         let read = FileReadTool
             .execute(serde_json::json!({ "file_path": "memo.pdf" }), &ctx)
@@ -579,10 +619,19 @@ mod tests {
             "mode": "edit"
         });
         let preview = DocBuildTool.preview(&edit_input, &ctx).await.unwrap();
-        assert!(preview.refusal.as_deref().is_some_and(|r| r.contains("not supported")));
+        assert!(
+            preview
+                .refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("not supported"))
+        );
         let edit_res = DocBuildTool.execute(edit_input, &ctx).await;
         assert!(edit_res.is_error);
-        assert!(edit_res.content.contains("not supported"), "{}", edit_res.content);
+        assert!(
+            edit_res.content.contains("not supported"),
+            "{}",
+            edit_res.content
+        );
     }
 
     #[tokio::test]
@@ -597,10 +646,19 @@ mod tests {
             "markdown": "# Hi"
         });
         let dir_preview = DocBuildTool.preview(&dir_input, &ctx).await.unwrap();
-        assert!(dir_preview.refusal.as_deref().is_some_and(|r| r.contains("directory")));
+        assert!(
+            dir_preview
+                .refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("directory"))
+        );
         let dir_exec = DocBuildTool.execute(dir_input, &ctx).await;
         assert!(dir_exec.is_error);
-        assert!(dir_exec.content.contains("directory"), "{}", dir_exec.content);
+        assert!(
+            dir_exec.content.contains("directory"),
+            "{}",
+            dir_exec.content
+        );
 
         for bad in [
             serde_json::json!({ "file_path": "notes.txt", "markdown": "hi" }),
@@ -615,10 +673,17 @@ mod tests {
 
         // Unknown field rejection.
         let unknown = DocBuildTool
-            .execute(serde_json::json!({ "file_path": "a.pdf", "bogus": 1 }), &ctx)
+            .execute(
+                serde_json::json!({ "file_path": "a.pdf", "bogus": 1 }),
+                &ctx,
+            )
             .await;
         assert!(unknown.is_error);
-        assert!(unknown.content.contains("unknown field"), "{}", unknown.content);
+        assert!(
+            unknown.content.contains("unknown field"),
+            "{}",
+            unknown.content
+        );
 
         // Stale approval guard.
         let path = tmp.path().join("guarded.docx");
@@ -665,7 +730,11 @@ mod tests {
             "mode": "edit"
         });
         let p2 = DocBuildTool.preview(&empty_xlsx, &ctx).await.unwrap();
-        assert!(p2.refusal.as_deref().is_some_and(|r| r.contains("requires")));
+        assert!(
+            p2.refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("requires"))
+        );
 
         std::fs::write(tmp.path().join("exists.docx"), b"placeholder").unwrap();
         let empty_docx = serde_json::json!({
@@ -674,6 +743,10 @@ mod tests {
             "replacements": []
         });
         let p3 = DocBuildTool.preview(&empty_docx, &ctx).await.unwrap();
-        assert!(p3.refusal.as_deref().is_some_and(|r| r.contains("replacements")));
+        assert!(
+            p3.refusal
+                .as_deref()
+                .is_some_and(|r| r.contains("replacements"))
+        );
     }
 }

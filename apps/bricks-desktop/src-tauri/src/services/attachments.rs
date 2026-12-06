@@ -1035,12 +1035,14 @@ mod tests {
     }
 
     fn valid_rgba_png(w: u32, h: u32) -> Vec<u8> {
-        let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+        let mut row = Vec::with_capacity(1 + w as usize * 4);
+        row.push(0); // filter type 0
+        for _ in 0..w {
+            row.extend_from_slice(&[40, 120, 200, 255]);
+        }
+        let mut raw = Vec::with_capacity(row.len() * h as usize);
         for _ in 0..h {
-            raw.push(0); // filter type 0
-            for _ in 0..w {
-                raw.extend_from_slice(&[40, 120, 200, 255]);
-            }
+            raw.extend_from_slice(&row);
         }
         let mut zlib = vec![0x78, 0x01];
         for (idx, chunk) in raw.chunks(65_535).enumerate() {
@@ -1091,9 +1093,7 @@ mod tests {
         let wide_bytes = valid_rgba_png(2400, 4);
         let imported = import_bytes(&drafts, None, "wide.png", &b64(&wide_bytes)).unwrap();
         assert_eq!(imported.attachment.kind, AttachmentKind::Image);
-        assert!(
-            imported.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64
-        );
+        assert!(imported.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64);
         let stored_path = copy_path(
             &draft_attachments(&drafts, &imported.draft_id),
             &imported.attachment.id,
@@ -1193,7 +1193,8 @@ mod tests {
             "{}",
             old_doc.message
         );
-        let zip = import_bytes(&refused_drafts, None, "lot.zip", &b64(b"PK\x03\x04rest")).unwrap_err();
+        let zip =
+            import_bytes(&refused_drafts, None, "lot.zip", &b64(b"PK\x03\x04rest")).unwrap_err();
         assert!(zip.message.contains("ZIP archive"), "{}", zip.message);
         let bin = import_bytes(&refused_drafts, None, "a.bin", &b64(&[1, 2, 0, 3])).unwrap_err();
         assert!(bin.message.contains("binary file"), "{}", bin.message);

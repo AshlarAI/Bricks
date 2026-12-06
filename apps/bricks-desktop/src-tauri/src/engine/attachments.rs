@@ -488,12 +488,14 @@ mod tests {
     }
 
     fn valid_wide_rgba_png(w: u32, h: u32) -> Vec<u8> {
-        let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
+        let mut row = Vec::with_capacity(1 + w as usize * 4);
+        row.push(0);
+        for _ in 0..w {
+            row.extend_from_slice(&[40, 120, 200, 255]);
+        }
+        let mut raw = Vec::with_capacity(row.len() * h as usize);
         for _ in 0..h {
-            raw.push(0);
-            for _ in 0..w {
-                raw.extend_from_slice(&[40, 120, 200, 255]);
-            }
+            raw.extend_from_slice(&row);
         }
         let mut a = 1u32;
         let mut b = 0u32;
@@ -552,9 +554,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(from_path.attachment.kind, AttachmentKind::Image);
-        assert!(
-            from_path.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64
-        );
+        assert!(from_path.attachment.size <= bricks_tools::image_prep::MAX_IMAGE_RAW_BYTES as u64);
         let stored_path = store::copy_path(
             &store::draft_attachments(st.drafts_dir(), &from_path.draft_id),
             &from_path.attachment.id,

@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 use zip::CompressionMethod;
-use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 /// Creates or edits a `.pptx` PowerPoint presentation according to `spec`.
 pub fn build_pptx(path: &Path, spec: &DocBuildSpec) -> DocResult<DocBuildSummary> {
@@ -242,10 +242,7 @@ fn build_presentation_xml(slide_count: usize, has_any_notes: bool) -> String {
     for i in 1..=slide_count {
         let id = 255 + i;
         let rel_id = i + 1;
-        let _ = writeln!(
-            sld_ids,
-            r#"    <p:sldId id="{id}" r:id="rId{rel_id}"/>"#
-        );
+        let _ = writeln!(sld_ids, r#"    <p:sldId id="{id}" r:id="rId{rel_id}"/>"#);
     }
 
     let notes_master_lst = if has_any_notes {
@@ -865,7 +862,11 @@ mod tests {
                 "missing zip entry `{required}`"
             );
         }
-        assert!(!entries.iter().any(|e| e == "ppt/notesSlides/notesSlide2.xml"));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e == "ppt/notesSlides/notesSlide2.xml")
+        );
 
         let content_types = read_entry(&path, "[Content_Types].xml");
         assert!(content_types.contains("/ppt/notesSlides/notesSlide1.xml"));

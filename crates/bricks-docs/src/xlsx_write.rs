@@ -101,13 +101,11 @@ pub fn build_xlsx(path: &Path, spec: &DocBuildSpec) -> DocResult<DocBuildSummary
 
 fn build_new_workbook(spec: &DocBuildSpec) -> DocResult<(Spreadsheet, String)> {
     if spec.sheets.is_empty() {
-        return Err(DocError::InvalidInput(
-            if spec.cell_edits.is_empty() {
-                "XLSX create mode requires at least one sheet in `sheets`".to_string()
-            } else {
-                "XLSX create mode requires `sheets`; use mode=\"edit\" to apply `cell_edits` to an existing workbook".to_string()
-            },
-        ));
+        return Err(DocError::InvalidInput(if spec.cell_edits.is_empty() {
+            "XLSX create mode requires at least one sheet in `sheets`".to_string()
+        } else {
+            "XLSX create mode requires `sheets`; use mode=\"edit\" to apply `cell_edits` to an existing workbook".to_string()
+        }));
     }
 
     let mut seen_names = HashSet::new();
@@ -136,9 +134,9 @@ fn build_new_workbook(spec: &DocBuildSpec) -> DocResult<(Spreadsheet, String)> {
 
     let mut total_rows = 0usize;
     for sheet_spec in &spec.sheets {
-        let worksheet = book
-            .new_sheet(&sheet_spec.name)
-            .map_err(|err| DocError::InvalidInput(format!("cannot create sheet `{}`: {err}", sheet_spec.name)))?;
+        let worksheet = book.new_sheet(&sheet_spec.name).map_err(|err| {
+            DocError::InvalidInput(format!("cannot create sheet `{}`: {err}", sheet_spec.name))
+        })?;
         init_sheet_view(worksheet);
         populate_worksheet(worksheet, sheet_spec)?;
         total_rows += sheet_spec.rows.len();
@@ -166,7 +164,10 @@ fn edit_existing_workbook(path: &Path, spec: &DocBuildSpec) -> DocResult<(Spread
 
     let mut book = umya_spreadsheet::reader::xlsx::read(path).map_err(|err| match err {
         XlsxError::Io(io_err) => DocError::Io(io_err),
-        other => DocError::Parse(format!("failed to read existing xlsx `{}`: {other}", path.display())),
+        other => DocError::Parse(format!(
+            "failed to read existing xlsx `{}`: {other}",
+            path.display()
+        )),
     })?;
 
     if let Some(title) = spec
@@ -186,9 +187,9 @@ fn edit_existing_workbook(path: &Path, spec: &DocBuildSpec) -> DocResult<(Spread
             populate_worksheet(worksheet, sheet_spec)?;
             updated_sheets += 1;
         } else {
-            let worksheet = book
-                .new_sheet(&sheet_spec.name)
-                .map_err(|err| DocError::InvalidInput(format!("cannot create sheet `{}`: {err}", sheet_spec.name)))?;
+            let worksheet = book.new_sheet(&sheet_spec.name).map_err(|err| {
+                DocError::InvalidInput(format!("cannot create sheet `{}`: {err}", sheet_spec.name))
+            })?;
             init_sheet_view(worksheet);
             populate_worksheet(worksheet, sheet_spec)?;
             created_sheets += 1;
@@ -415,7 +416,12 @@ mod tests {
                     rows: vec![
                         vec![json!("Widget"), json!(3), json!(12.5), json!("=B2*C2")],
                         vec![json!("Gadget"), json!(2), json!(8.0), json!("=B3*C3")],
-                        vec![json!("Grand Total"), Value::Null, json!(true), json!("=SUM(D2:D3)")],
+                        vec![
+                            json!("Grand Total"),
+                            Value::Null,
+                            json!(true),
+                            json!("=SUM(D2:D3)"),
+                        ],
                     ],
                     column_widths: vec![22.0, 10.0, 12.0, 14.0],
                 },
@@ -468,7 +474,10 @@ mod tests {
             sheets: vec![SheetSpec {
                 name: "Sheet1".to_string(),
                 headers: vec!["Label".to_string(), "Amount".to_string()],
-                rows: vec![vec![json!("Rent"), json!(1000)], vec![json!("Utilities"), json!(150)]],
+                rows: vec![
+                    vec![json!("Rent"), json!(1000)],
+                    vec![json!("Utilities"), json!(150)],
+                ],
                 column_widths: vec![],
             }],
             ..Default::default()
@@ -504,7 +513,10 @@ mod tests {
         let s1 = book.get_sheet_by_name("Sheet1").unwrap();
         assert_eq!(s1.get_cell("B2").unwrap().get_value_number(), Some(1250.0));
         assert_eq!(s1.get_cell("B4").unwrap().get_formula(), "SUM(B2:B3)");
-        assert_eq!(book.get_sheet_by_name("Notes").unwrap().get_value("A2"), "Updated");
+        assert_eq!(
+            book.get_sheet_by_name("Notes").unwrap().get_value("A2"),
+            "Updated"
+        );
     }
 
     #[test]

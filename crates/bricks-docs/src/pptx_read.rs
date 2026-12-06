@@ -63,11 +63,7 @@ pub fn read_pptx(path: &Path, opts: &ReadDocOptions) -> DocResult<DocOutput> {
             None => String::new(),
         };
 
-        slide_sections.push(format_slide_section(
-            slide_idx,
-            &slide_content,
-            &notes_text,
-        ));
+        slide_sections.push(format_slide_section(slide_idx, &slide_content, &notes_text));
     }
 
     let full_text = slide_sections.join("\n\n");
@@ -107,7 +103,9 @@ fn map_zip_error(err: ZipError) -> DocError {
 }
 
 fn parse_slide_number(name: &str) -> Option<usize> {
-    let rest = name.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?;
+    let rest = name
+        .strip_prefix("ppt/slides/slide")?
+        .strip_suffix(".xml")?;
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -116,14 +114,11 @@ fn parse_slide_number(name: &str) -> Option<usize> {
 
 fn read_zip_utf8<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> DocResult<String> {
     let mut entry = archive.by_name(name).map_err(|err| match err {
-        ZipError::FileNotFound => {
-            DocError::Parse(format!("missing `{name}` in PPTX archive"))
-        }
+        ZipError::FileNotFound => DocError::Parse(format!("missing `{name}` in PPTX archive")),
         other => map_zip_error(other),
     })?;
     let bytes = read_zip_entry_limited(&mut entry, name)?;
-    String::from_utf8(bytes)
-        .map_err(|e| DocError::Parse(format!("invalid UTF-8 in `{name}`: {e}")))
+    String::from_utf8(bytes).map_err(|e| DocError::Parse(format!("invalid UTF-8 in `{name}`: {e}")))
 }
 
 fn try_read_zip_utf8<R: Read + Seek>(
@@ -147,10 +142,7 @@ fn resolve_notes_path<R: Read + Seek>(
     slide_path: &str,
     file_num: usize,
 ) -> DocResult<Option<String>> {
-    let file_name = slide_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(slide_path);
+    let file_name = slide_path.rsplit('/').next().unwrap_or(slide_path);
     let rels_path = format!("ppt/slides/_rels/{file_name}.rels");
 
     if let Some(rels_xml) = try_read_zip_utf8(archive, &rels_path)?
@@ -369,21 +361,24 @@ fn parse_slide_xml(xml: &str, is_notes: bool) -> DocResult<ParsedSlide> {
                 }
             }
             Event::Text(ref e) => {
-                if fallback_depth == 0 && in_a_t
+                if fallback_depth == 0
+                    && in_a_t
                     && let Some(para) = current_para.as_mut()
                 {
                     para.text.push_str(&e.xml10_content());
                 }
             }
             Event::CData(ref e) => {
-                if fallback_depth == 0 && in_a_t
+                if fallback_depth == 0
+                    && in_a_t
                     && let Some(para) = current_para.as_mut()
                 {
                     para.text.push_str(&e.xml10_content());
                 }
             }
             Event::GeneralRef(ref e) => {
-                if fallback_depth == 0 && in_a_t
+                if fallback_depth == 0
+                    && in_a_t
                     && let Some(para) = current_para.as_mut()
                 {
                     append_general_ref(&mut para.text, e);
@@ -464,10 +459,7 @@ fn commit_shape(slide: &mut ParsedSlide, shape: ShapeState, is_notes: bool) {
         return;
     }
 
-    if !is_notes
-        && slide.title.is_none()
-        && matches!(ph, Some("title") | Some("ctrTitle"))
-    {
+    if !is_notes && slide.title.is_none() && matches!(ph, Some("title") | Some("ctrTitle")) {
         let title_text = shape
             .paragraphs
             .into_iter()
@@ -642,7 +634,9 @@ fn build_next_hint(
         } else {
             format!("{next_start}-{next_end}")
         };
-        hints.push(format!("Pass slides: \"{range_spec}\" to read more slides."));
+        hints.push(format!(
+            "Pass slides: \"{range_spec}\" to read more slides."
+        ));
     }
     Some(hints.join(" "))
 }
@@ -756,9 +750,15 @@ mod tests {
         assert!(out.summary.contains("2 slide(s)"));
         assert!(out.content.contains("## Slide 1: Welcome Deck"));
         assert!(out.content.contains("- Key point A\n  - Subpoint B"));
-        assert!(out.content.contains("### Notes\nRemember to mention Q4 & roadmap."));
+        assert!(
+            out.content
+                .contains("### Notes\nRemember to mention Q4 & roadmap.")
+        );
         assert!(out.content.contains("## Slide 2: Metrics"));
-        assert!(out.content.contains("| Metric | Value |\n| --- | --- |\n| ARR | $2M |"));
+        assert!(
+            out.content
+                .contains("| Metric | Value |\n| --- | --- |\n| ARR | $2M |")
+        );
         assert!(!out.truncated);
 
         let only_two = read_pptx(

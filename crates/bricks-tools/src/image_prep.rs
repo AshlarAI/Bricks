@@ -157,7 +157,12 @@ pub fn image_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
                 }
                 let marker = bytes[i];
                 i += 1;
-                if marker == 0x00 || marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                if marker == 0x00
+                    || marker == 0xD8
+                    || marker == 0xD9
+                    || marker == 0x01
+                    || (0xD0..=0xD7).contains(&marker)
+                {
                     continue;
                 }
                 if i + 2 > bytes.len() {
@@ -177,7 +182,9 @@ pub fn image_size(bytes: &[u8], media_type: &str) -> Option<(u32, u32)> {
             }
             None
         }
-        "image/webp" if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" => {
+        "image/webp"
+            if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" =>
+        {
             match &bytes[12..16] {
                 b"VP8 " if bytes[23..26] == [0x9D, 0x01, 0x2A] => {
                     let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
@@ -351,8 +358,8 @@ fn try_prepare_gif(
     original_dimensions: Option<(u32, u32)>,
     options: ImagePrepOptions,
 ) -> Result<Option<PreparedImage>, ImagePrepError> {
-    let mut decoder = GifDecoder::new(Cursor::new(bytes))
-        .map_err(|e| ImagePrepError::Decode(e.to_string()))?;
+    let mut decoder =
+        GifDecoder::new(Cursor::new(bytes)).map_err(|e| ImagePrepError::Decode(e.to_string()))?;
     decoder
         .set_limits(Limits::default())
         .map_err(|e| ImagePrepError::Decode(e.to_string()))?;
@@ -638,7 +645,11 @@ mod tests {
 
     #[test]
     fn wide_png_within_byte_budget_resizes_keeping_png_format() {
-        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(2400, 1200, Rgba([40, 80, 160, 255])));
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
+            2400,
+            1200,
+            Rgba([40, 80, 160, 255]),
+        ));
         let raw = encode_test_png(&img);
         assert!(raw.len() < MAX_IMAGE_RAW_BYTES);
 
@@ -727,7 +738,10 @@ mod tests {
         assert_eq!(prepared.media_type, "image/jpeg");
         assert!(prepared.bytes.len() <= 3_000);
         let (w, h) = prepared.dimensions.unwrap();
-        assert!(w <= 400 && h <= 400, "expected fallback small edge, got {w}x{h}");
+        assert!(
+            w <= 400 && h <= 400,
+            "expected fallback small edge, got {w}x{h}"
+        );
     }
 
     #[test]
@@ -740,7 +754,10 @@ mod tests {
             max_dimension: 2000,
         };
         let err = prepare_image_bytes(&raw, opts).unwrap_err();
-        assert!(matches!(err, ImagePrepError::CannotFitBudget { .. }), "{err:?}");
+        assert!(
+            matches!(err, ImagePrepError::CannotFitBudget { .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -802,7 +819,11 @@ mod tests {
 
     #[test]
     fn webp_dimension_parsing_and_resize_work() {
-        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(2400, 1200, Rgba([10, 120, 200, 255])));
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
+            2400,
+            1200,
+            Rgba([10, 120, 200, 255]),
+        ));
         let raw = encode_test_webp(&img);
         assert_eq!(image_type(&raw), Some("image/webp"));
         assert_eq!(image_size(&raw, "image/webp"), Some((2400, 1200)));

@@ -25,9 +25,8 @@ use std::path::Path;
 
 /// Reads a supported document from disk using optional pagination/slicing parameters.
 pub fn read_document(path: &Path, opts: &ReadDocOptions) -> DocResult<DocOutput> {
-    let format = detect_format(path).ok_or_else(|| {
-        DocError::UnsupportedFormat(path.display().to_string())
-    })?;
+    let format = detect_format(path)
+        .ok_or_else(|| DocError::UnsupportedFormat(path.display().to_string()))?;
     match format {
         DocFormat::Pdf => pdf_read::read_pdf(path, opts),
         DocFormat::Xlsx | DocFormat::Xls | DocFormat::Xlsb | DocFormat::Ods => {
@@ -85,7 +84,11 @@ pub fn describe_build_spec(path: &Path, format: DocFormat, spec: &DocBuildSpec) 
     }
     if !spec.sheets.is_empty() {
         let rows: usize = spec.sheets.iter().map(|s| s.rows.len()).sum();
-        parts.push(format!("{} sheet(s), {} data row(s)", spec.sheets.len(), rows));
+        parts.push(format!(
+            "{} sheet(s), {} data row(s)",
+            spec.sheets.len(),
+            rows
+        ));
     }
     if !spec.cell_edits.is_empty() {
         parts.push(format!("{} cell edit(s)", spec.cell_edits.len()));

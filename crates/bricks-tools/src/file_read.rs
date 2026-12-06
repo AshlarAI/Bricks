@@ -148,12 +148,12 @@ impl Tool for FileReadTool {
                 })
                 .await
                 {
-                    Ok(Ok(out)) => ToolResult::success(out.render_text()).with_metadata(
-                        serde_json::json!({
+                    Ok(Ok(out)) => {
+                        ToolResult::success(out.render_text()).with_metadata(serde_json::json!({
                             "format": out.format.as_str(),
                             "truncated": out.truncated,
-                        }),
-                    ),
+                        }))
+                    }
                     Ok(Err(e)) => {
                         ToolResult::error(format!("Cannot parse document {}: {e}", input.file_path))
                     }
@@ -721,7 +721,11 @@ mod tests {
         std::fs::write(&fake_pdf, "plain text line\n").unwrap();
         let fake_res = read(&fake_pdf, serde_json::json!({})).await;
         assert!(!fake_res.is_error, "{}", fake_res.content);
-        assert!(fake_res.content.contains("1 | plain text line"), "{}", fake_res.content);
+        assert!(
+            fake_res.content.contains("1 | plain text line"),
+            "{}",
+            fake_res.content
+        );
 
         // Multi-page PDF with pages parameter.
         let pdf_path = tmp.path().join("multi.pdf");
@@ -746,8 +750,16 @@ mod tests {
         .unwrap();
         let pdf_res = read(&pdf_path, serde_json::json!({ "pages": "2" })).await;
         assert!(!pdf_res.is_error, "{}", pdf_res.content);
-        assert!(pdf_res.content.contains("Page two marker"), "{}", pdf_res.content);
-        assert!(!pdf_res.content.contains("Page one marker"), "{}", pdf_res.content);
+        assert!(
+            pdf_res.content.contains("Page two marker"),
+            "{}",
+            pdf_res.content
+        );
+        assert!(
+            !pdf_res.content.contains("Page one marker"),
+            "{}",
+            pdf_res.content
+        );
 
         // DOCX read.
         let docx_path = tmp.path().join("memo.docx");
@@ -763,7 +775,11 @@ mod tests {
         .unwrap();
         let docx_res = read(&docx_path, serde_json::json!({})).await;
         assert!(!docx_res.is_error, "{}", docx_res.content);
-        assert!(docx_res.content.contains("Word body text."), "{}", docx_res.content);
+        assert!(
+            docx_res.content.contains("Word body text."),
+            "{}",
+            docx_res.content
+        );
 
         // XLSX read with sheet and range slicing.
         let xlsx_path = tmp.path().join("data.xlsx");
@@ -831,8 +847,16 @@ mod tests {
         .unwrap();
         let pptx_res = read(&pptx_path, serde_json::json!({ "slides": "2" })).await;
         assert!(!pptx_res.is_error, "{}", pptx_res.content);
-        assert!(pptx_res.content.contains("Closing Slide"), "{}", pptx_res.content);
-        assert!(!pptx_res.content.contains("Intro Slide"), "{}", pptx_res.content);
+        assert!(
+            pptx_res.content.contains("Closing Slide"),
+            "{}",
+            pptx_res.content
+        );
+        assert!(
+            !pptx_res.content.contains("Intro Slide"),
+            "{}",
+            pptx_res.content
+        );
     }
 
     #[tokio::test]

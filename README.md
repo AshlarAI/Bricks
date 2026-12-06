@@ -54,10 +54,10 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 ### 💬 A workspace made for real projects
 
 - **Projects and conversations.** A project is simply a folder. Search titles and messages, pin, rename, fork or delete conversations, and pick up any session later. If a project moves, Bricks asks you where it went.
-- **A composer that keeps up.** Attach files, folders and images, mention files with `@`, run `/` commands, recall earlier requests, and choose the model and thinking level for each conversation. Large pastes over 10,000 characters automatically attach as `pasted.txt` instead of crowding the input box.
+- **A composer that keeps up.** Attach files, folders, images, and office or PDF documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX`), mention files with `@`, run `/` commands, recall earlier requests, and choose the model and thinking level for each conversation. Oversized images (up to 20 MiB) are adaptively resized and compressed in pure Rust to fit provider limits, and large pastes over 10,000 characters automatically attach as `pasted.txt` instead of crowding the input box.
 - **Tabs, embedded browser and downloads.** Manage workspaces and browser tabs in a global top-bar tab strip with a `+` launcher, browse with a Chrome-style Google omnibox, capture tab screenshots straight into composer attachments, and track files in the downloads menu. On Windows, the app uses a frameless titlebar.
-- **Runs you can follow.** Tool activity folds under each run, with a timer while it works. The plan stays in sight, the agent can ask you questions (with an optional countdown), and you can edit a message and run it again. Streaming responses recover automatically from mid-stream interruptions and guard against stalled connections.
-- **Reader, changes and terminal.** Open project files in tabs, see what a conversation changed, browse Git status, commits and diffs, and keep several terminals open in the project folder.
+- **Runs you can follow and steer.** Tool activity folds under each run, with a timer while it works. While an assistant response streams, you can queue steering messages in the `QueuedMessages` panel above the composer to send now, edit, or remove without interrupting the current stream. The plan stays in sight, the agent can ask you questions (with an optional countdown), and you can edit a message and run it again. Streaming responses recover automatically from mid-stream interruptions and guard against stalled connections.
+- **Reader, changes and terminal.** Open project files and supported documents inside or outside the workspace in tabs (with Markdown preview and Finder reveal for documents), see what a conversation changed, browse Git status, commits and diffs, and keep several terminals open in the project folder.
 
 ### 🎨 Answers that are pleasant to read
 
@@ -78,17 +78,18 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 
   | Area | Tools |
   |---|---|
-  | Files | `Read` (text and images), `Write`, `Edit`, `ApplyPatch` |
-  | Search and code | `Glob`, `Grep`, `CodeSearch`, `CodeScout`, `CodeStats` |
+  | Files and documents | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides` slicing, images, and videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF` creation and editing) |
+  | Search and code | `Glob`, `Grep`, `CodeStats` |
   | Commands | `Bash`, `PowerShell` |
   | Web | `WebFetch`, `WebSearch` |
-  | Planning and skills | `TodoWrite`, `Skill`, `Ask` (interactive sessions) |
+  | Planning, history, and skills | `TodoWrite`, `ReadSessionHistory`, `Skill`, `Ask` (interactive sessions) |
   | Sub-agents | `Agent`, `Managent`, `Messagent` |
 
+- **Native documents without external runtimes.** The pure-Rust `bricks-docs` crate parses `PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, and `PPTX` files and builds or edits `XLSX`, `DOCX`, `PPTX` (including OOXML `notesMaster` support for speaker notes), and `PDF` documents in-process.
 - **Parallel and safe.** Independent tool calls run side by side. File edits are checked again before an atomic write, and `Bash` runs both foreground commands and background jobs (`run`, `list`, `status`, `output`, `wait`, `stop`).
-- **Sub-agents.** Hand missions to the built-in `general` and `explore` agents, or to your own profiles. Parallel writers work in isolated Git worktrees, and their changes come back for you to inspect before they are applied. On the desktop, each sub-agent opens as a read-only branch of the conversation with live text and thinking streams (thinking stays collapsed by default).
-- **Code understanding.** Lexical search, Tree-sitter context for Rust, TypeScript, JavaScript, Python and Go, optional language servers, and `CodeStats` (`kodestats 0.2.0` with directory breakdowns, code-only and no-tests filters, tracked or changed-file views, and `.kodestatsignore` support).
-- **Context management.** Track usage by source, compact or clear a conversation, and shrink long tool outputs while keeping the originals one click away.
+- **Sub-agents.** Hand missions to the built-in `general` and `explore` agents, or to your own profiles. Read-only `explore` sub-agents deny writing tools including `DocBuild`. Parallel writers work in isolated Git worktrees, and their changes come back for you to inspect before they are applied. On the desktop, each sub-agent opens as a read-only branch of the conversation with live text and thinking streams (thinking stays collapsed by default).
+- **Code understanding.** Lexical search, Tree-sitter syntax support for Rust, TypeScript, JavaScript, Python and Go, optional language servers, and `CodeStats` (`kodestats 0.2.0` with directory breakdowns, code-only and no-tests filters, tracked or changed-file views, and `.kodestatsignore` support).
+- **Context management.** Track usage by source, run late token-pressure and idle-time microcompaction with Anthropic prompt-cache breakpoints, compact or clear a conversation (with `12,000`-token summary budgets and post-compaction restoration of recently read files), query pre-compaction history and snapshots with `ReadSessionHistory`, and shrink long tool outputs (`minimal` compression by default) while keeping the originals one click away.
 - **Memory.** Optional long-term notes (280 characters each), global or per project, kept as plain Markdown files you can read, edit and delete.
 - **Skills.** Install Agent Skills in Bricks' own store. Project skills run only once you trust them.
 - **Web.** Search with DuckDuckGo, Brave, Tavily or Exa, with retries, caching and time and domain filters, and read pages as clean Markdown.
@@ -143,7 +144,7 @@ Everything is set up from the app:
 
 | Section | What you set |
 |---|---|
-| **General** | Interface language, permissions for new conversations, keeping the computer awake, diagrams and the question timer |
+| **General** | Interface language, compression level (`minimal` by default), default permission profile for new conversations (`EXECUTE (recommended)`), keeping the computer awake, diagrams and the question timer |
 | **Appearance** | Theme and app icon |
 | **Models** | Providers, keys, models, limits, reasoning profiles and tool execution |
 | **Application** | Version, platform and Bricks' folders |
@@ -158,7 +159,7 @@ Each conversation keeps its own permission policy, and running work can be stopp
 
 Want to build your own agent? The engine behind Bricks is available through the `bricks` facade and the `bricks-*` crates: the same model connections, tools, context management, sessions and permission engine as the desktop app. Add tools with the `Tool` trait and its derive macro, connect MCP servers over stdio or Streamable HTTP, and hook into the agent lifecycle.
 
-Further crates cover workflows (`bricks-workflows`), sandboxes (`bricks-vms`), embeddings (`bricks-embeddings`), an agent template language (`bricks-agentlang`) and self-evolving orchestration (`bricks-agentrl`).
+Further crates cover native document processing (`bricks-docs`), workflows (`bricks-workflows`), sandboxes (`bricks-vms`), an agent template language (`bricks-agentlang`) and self-evolving orchestration (`bricks-agentrl`).
 
 Start with the [agent API](docs/content/docs/api-agent.mdx), the [architecture](docs/content/docs/architecture.mdx) and the [crate map](docs/content/docs/crate-map.mdx).
 

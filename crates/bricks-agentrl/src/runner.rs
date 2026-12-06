@@ -716,7 +716,10 @@ mod bricks_config_tests {
         assert!(r.bricks_config().is_none());
         // Default level `minimal` and no custom rule: built-in generic rule compresses noise.
         let out = tool_result(&r, work.path()).await;
-        assert!(out.contains("[bricks: output reduced by rule `generic`"), "{out}");
+        assert!(
+            out.contains("[bricks: output reduced by rule `generic`"),
+            "{out}"
+        );
         assert!(out.contains("result: keep me"));
         assert!(!out.contains("noise line 150"));
 

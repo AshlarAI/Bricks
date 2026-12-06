@@ -1839,7 +1839,10 @@ mod tests {
         assert!(!one.is_error, "{}", one.content);
         assert_eq!(one.content, "m0001 sent to sub_0000.");
         assert_eq!(
-            c0.drain_messages(),
+            c0.drain_messages()
+                .into_iter()
+                .map(|m| m.text)
+                .collect::<Vec<_>>(),
             vec!["[Messagent m0001 from main to sub_0000]\none".to_string()]
         );
         assert_eq!(c1.pending_messages(), 0);
@@ -1862,7 +1865,10 @@ mod tests {
         .await;
         assert_eq!(team.content, "m0003 sent to the team.");
         assert_eq!(
-            cm.drain_messages(),
+            cm.drain_messages()
+                .into_iter()
+                .map(|m| m.text)
+                .collect::<Vec<_>>(),
             vec!["[Messagent m0003 from sub_0000 to team]\nall".to_string()]
         );
         assert_eq!(

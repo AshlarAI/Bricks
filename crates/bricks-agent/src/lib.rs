@@ -2061,8 +2061,10 @@ mod tests {
     fn default_compression_level_respects_precedence() {
         use bricks_compression::CompressionLevel;
 
-        let mut cfg = BricksConfig::default();
-        cfg.compression_level = Some(CompressionLevel::Minimal);
+        let cfg = BricksConfig {
+            compression_level: Some(CompressionLevel::Minimal),
+            ..Default::default()
+        };
 
         // Fallback applies when neither explicit compression_level nor bricks_config sets one.
         let fallback_only = Agent::builder()

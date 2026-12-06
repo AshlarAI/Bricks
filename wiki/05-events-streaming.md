@@ -115,7 +115,7 @@ impl AgentStream {
 
 With `InteractivePolicy::via_stream()`, each tool call emits `PermissionRequired` and waits for `respond_permission(request.id, decision)`. Request ids are unique, including renewed approvals after a preview changes; unknown or already answered ids are ignored. An allow authorizes this call only; to change what later calls may do, change the session's [permission policy](08-permissions.md). Without `run_stream`, this policy denies calls.
 
-`inject_message()` queues nonblank user messages, in order, for the next model request. They enter both histories after pending tool results. A message queued during the final answer causes another model turn. Messages submitted after completion are ignored. Cancellation stops permission waits as well as running work; queued input is retained in the histories even if the run is interrupted. Dropping an active stream cancels its run.
+`inject_message()` queues nonblank user messages, in order, for the next model request. They enter both histories after pending tool results at a turn boundary without interrupting an active assistant stream, emitting `AgentEvent::MessageInjected`. A message queued during the final answer causes another model turn. Messages submitted after completion are ignored. In `bricks_agent::control`, `Command::Inject` emits `Event::MessageQueued` (`message_queued`), `Command::Dequeue` removes a pending entry and emits `Event::MessageDequeued` (`message_dequeued`), and delivery emits `Event::MessageInjected` (`message_injected`), backing the Desktop `QueuedMessages` panel above the composer. Cancellation stops permission waits as well as running work; queued input is retained in the histories even if the run is interrupted. Dropping an active stream cancels its run.
 
 The stream receives every event. `event_filter` does not apply to it (see below).
 
@@ -221,7 +221,7 @@ The enum is defined in [`crates/bricks-agent/src/events.rs`](../crates/bricks-ag
 - **Streaming:** `TextDelta`, `ThinkingDelta`, `StreamRetry`
 - **Tools:** `ToolStart`, `ToolProgress`, `ToolPermissionCheck`, `ToolEnd` (with `duration`, `executed`, `status`, and compression stats)
 - **Permissions:** `PermissionRequired` (with the stream approver: a call the policy asks about)
-- **Turns and model requests:** `TurnStart`, `TurnComplete`, `ModelRequestStart`, `ModelResponseStart`
+- **Turns and model requests:** `TurnStart`, `MessageInjected`, `TurnComplete`, `ModelRequestStart`, `ModelResponseStart`
 - **Context:** `TokenWarning`, `CompactStart`, `CompactEnd`, `CompactionResult`, `ContextUpdate`
 - **Sessions and plans:** `SessionLoaded`, `SessionSaved`, `PlanUpdated`
 - **Cost:** `CostUpdate`
