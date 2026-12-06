@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 257 (2026/12/06)
+
+- Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.6` for the `2026.12.6` release.
+
 ### Commit 256 (2026/12/06)
 
 - Fix `bricks-agent` unit test compilation (`runtime.rs`), `ToolResult` text assertion (`runner/context.rs`), and `docs/bricks.example.json` `summary_max_tokens` default (`12000`), resolve workspace Clippy `-D warnings` lints, and apply `cargo fmt --all`.
