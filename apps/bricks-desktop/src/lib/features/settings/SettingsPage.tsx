@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   AppWindowIcon,
   ArrowLeftIcon,
+  BinocularsIcon,
   BrainIcon,
   ChartColumnIcon,
   CpuIcon,
@@ -47,12 +48,14 @@ import MemorySettings from './MemorySettings'
 import ModelSettings from './ModelSettings'
 import SkillsSettings from './SkillsSettings'
 import UsageSettings from './UsageSettings'
+import WebSearchSettings from './WebSearchSettings'
 
 type SectionId =
   | 'general'
   | 'appearance'
   | 'models'
   | 'browser'
+  | 'webSearch'
   | 'application'
   | 'profiles'
   | 'memory'
@@ -75,6 +78,7 @@ const GROUPS: { label: string; sections: Section[] }[] = [
       { id: 'appearance', get label() { return t('settings.appearance') }, icon: PaletteIcon, content: AppearanceSettings },
       { id: 'models', get label() { return t('settings.models') }, icon: CpuIcon, content: ModelSettings },
       { id: 'browser', get label() { return t('settings.browser') }, icon: GlobeIcon, content: BrowserSettings },
+      { id: 'webSearch', get label() { return t('settings.webSearch') }, icon: BinocularsIcon, content: WebSearchSettings },
       { id: 'application', get label() { return t('settings.application') }, icon: AppWindowIcon, content: ApplicationSettings },
     ],
   },

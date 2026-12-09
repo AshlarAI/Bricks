@@ -15,6 +15,39 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct WebRuntime(pub Arc<WebContext>);
 
+/// Result of a provider-native web search call (`web_search_20260209`).
+#[derive(Debug, Clone)]
+pub struct NativeSearchHit {
+    pub title: String,
+    pub url: String,
+    pub page_age: Option<String>,
+}
+
+/// Outcome returned by [`NativeWebSearchBackend::search`].
+#[derive(Debug, Clone)]
+pub struct NativeSearchOutcome {
+    pub hits: Vec<NativeSearchHit>,
+    pub summary: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+/// Provider-native search bridge injected by `bricks-agent`.
+#[async_trait::async_trait]
+pub trait NativeWebSearchBackend: Send + Sync {
+    fn supports_native_web_search(&self) -> bool;
+    async fn search(
+        &self,
+        query: &str,
+        max_uses: usize,
+        include_domains: &[String],
+        exclude_domains: &[String],
+    ) -> Result<NativeSearchOutcome, String>;
+}
+
+/// Installed in `ToolContext::extensions` by `bricks-agent`.
+#[derive(Clone)]
+pub struct NativeWebSearchHandle(pub Arc<dyn NativeWebSearchBackend>);
+
 static DEFAULTS: once_cell::sync::Lazy<dashmap::DashMap<String, Arc<WebContext>>> =
     once_cell::sync::Lazy::new(dashmap::DashMap::new);
 

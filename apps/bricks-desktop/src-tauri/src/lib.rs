@@ -94,6 +94,8 @@ pub fn run() {
             commands::app::permissions_default_set,
             commands::app::events_subscribe,
             commands::app::events_unsubscribe,
+            commands::web_search::web_search_settings_get,
+            commands::web_search::web_search_settings_set,
             // Auto-updater
             commands::updater::update_state,
             commands::updater::update_check,

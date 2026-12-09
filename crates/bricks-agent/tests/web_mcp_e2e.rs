@@ -127,6 +127,7 @@ async fn site() -> TestServer {
 
 fn web_config(server: &TestServer) -> bricks_web::WebConfig {
     let mut c = bricks_web::WebConfig::default();
+    c.search.fallback.clear();
     c.fetch.allow_private = vec!["127.0.0.1".into()];
     c.fetch.page_timeout = Duration::from_millis(800);
     let ddg = c

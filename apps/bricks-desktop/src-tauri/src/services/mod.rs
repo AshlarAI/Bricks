@@ -25,6 +25,7 @@ pub mod shutdown_guard;
 pub mod skills;
 pub mod updater;
 pub mod usage_ledger;
+pub mod web_search;
 
 use crate::contract::{IpcError, IpcErrorCode};
 use crate::i18n::{msg, tr};

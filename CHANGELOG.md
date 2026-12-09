@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 260 (2026/12/09)
+
+- Add DuckDuckGo Lite fallback (`ddg_lite`) and stored `api_key` support in `bricks-web` search configuration.
+- Add priority server-side `NativeWebSearch` (`web_search_20260209`) in `bricks-agent` and `bricks-provider` for `anthropic_messages` endpoints on `z.ai`, `bigmodel.cn`, and `deepseek.com`, falling back to `bricks-web` when unsupported, disabled, or failing.
+- Add desktop `WebSearchSettings` (`web_search_settings_get` / `web_search_settings_set`), localized missing-key error handling, inline provider API key / endpoint editing, and a numbered drag-and-drop `SortableList` for fallback ordering without delete actions.
+
 ### Commit 259 (2026/12/09)
 
 - Replace the shared workspace writer lock with file-level `ReadFileState` optimistic concurrency and `ApprovedState::reapproved` checks, convert `FileNoteStore` to `RwLock`, enable stateless parallel read-only execution and `RunCancel` for `PowerShellTool`, and unify agent and tool timeouts in seconds (`*_secs` with a `3600`s loop-guard timeout).

@@ -18,3 +18,4 @@ pub mod skills;
 pub mod slash;
 pub mod updater;
 pub mod usage;
+pub mod web_search;

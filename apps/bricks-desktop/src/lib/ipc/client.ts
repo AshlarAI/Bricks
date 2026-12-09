@@ -41,6 +41,8 @@ import type { ComputerUseStatus } from './bindings/ComputerUseStatus'
 import type { ComputerUsePermission } from './bindings/ComputerUsePermission'
 import type { UpdateMetadata } from './bindings/UpdateMetadata'
 import type { UpdateStatus } from './bindings/UpdateStatus'
+import type { WebSearchSettingsPatch } from './bindings/WebSearchSettingsPatch'
+import type { WebSearchSettingsView } from './bindings/WebSearchSettingsView'
 import type { Command, CompressionLevel, ModelChoice, SessionPolicy, Snapshot } from './engine'
 
 export type { CompressionLevel }
@@ -96,6 +98,10 @@ export type * from './bindings/SessionSearchHit'
 export type * from './bindings/Theme'
 export type * from './bindings/UpdateMetadata'
 export type * from './bindings/UpdateStatus'
+export type * from './bindings/WebSearchProviderPatch'
+export type * from './bindings/WebSearchProviderView'
+export type * from './bindings/WebSearchSettingsPatch'
+export type * from './bindings/WebSearchSettingsView'
 
 /** A failed command, as the Rust side reports it. */
 export class IpcError extends Error {
@@ -141,6 +147,9 @@ export const appIconShow = (dark: boolean) => call<void>('app_icon_show', { dark
 export const permissionsDefaultGet = () => call<PermissionsDefault>('permissions_default_get')
 export const permissionsDefaultSet = (policy: SessionPolicy) =>
   call<void>('permissions_default_set', { policy })
+export const webSearchSettingsGet = () => call<WebSearchSettingsView>('web_search_settings_get')
+export const webSearchSettingsSet = (patch: WebSearchSettingsPatch) =>
+  call<WebSearchSettingsView>('web_search_settings_set', { patch })
 export const updateState = () => call<UpdateStatus>('update_state')
 export const updateCheck = () => call<UpdateStatus>('update_check')
 export const updateDownload = () => call<UpdateStatus>('update_download')

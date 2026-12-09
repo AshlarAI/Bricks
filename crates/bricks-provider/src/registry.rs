@@ -186,6 +186,34 @@ pub struct ResolvedModel {
     pub pricing: Option<Pricing>,
     /// Tools start while the answer still streams (`async_tool_calls`).
     pub async_tool_calls: bool,
+    /// Provider-native `web_search` tool is supported for this model.
+    pub native_web_search: bool,
+}
+
+/// Strict native `web_search` gate (aligned with ZCode):
+/// requires `anthropic_messages` wire protocol, and unless overridden by config,
+/// an HTTPS endpoint on `bigmodel.cn`, `z.ai`, `deepseek.com`, or a subdomain.
+fn resolve_native_web_search(
+    protocol: Protocol,
+    url: &Url,
+    explicit: Option<bool>,
+) -> bool {
+    if protocol != Protocol::AnthropicMessages {
+        return false;
+    }
+    if let Some(enabled) = explicit {
+        return enabled;
+    }
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    const ALLOWED_DOMAINS: &[&str] = &["bigmodel.cn", "z.ai", "deepseek.com"];
+    ALLOWED_DOMAINS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 impl std::fmt::Debug for ResolvedModel {
@@ -267,6 +295,12 @@ impl ResolvedModel {
             headers.insert(k.clone(), v.clone());
         }
 
+        let native_web_search = resolve_native_web_search(
+            protocol,
+            &url,
+            model.native_web_search.or(provider.native_web_search),
+        );
+
         Ok(ResolvedModel {
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
@@ -287,6 +321,7 @@ impl ResolvedModel {
             remove_parameters: model.remove_parameters.clone(),
             reasoning: model.reasoning.clone(),
             async_tool_calls: model.async_tool_calls,
+            native_web_search,
             pricing: model
                 .pricing
                 .as_ref()
@@ -683,5 +718,48 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("url"), "{e}");
+    }
+
+    #[test]
+    fn native_web_search_strict_gate_and_override() {
+        let resolve = |protocol: &str, endpoint: &str, explicit: Option<bool>| {
+            let mut model = serde_json::json!({
+                "id": "m",
+                "name": "M",
+                "api_model": "m",
+                "limits": { "max_input_tokens": 1000, "max_output_tokens": 100 }
+            });
+            if let Some(v) = explicit {
+                model["native_web_search"] = Value::Bool(v);
+            }
+            let json = serde_json::json!({
+                "schema_version": 1,
+                "providers": [{
+                    "id": "p",
+                    "name": "P",
+                    "endpoint": endpoint,
+                    "protocol": protocol,
+                    "auth": "none",
+                    "models": [model]
+                }]
+            })
+            .to_string();
+            ProviderRegistry::from_json_str(&json, "c.json")
+                .unwrap()
+                .resolve("p/m")
+                .unwrap()
+                .native_web_search
+        };
+
+        assert!(resolve("anthropic_messages", "https://api.z.ai/api/anthropic", None));
+        assert!(resolve("anthropic_messages", "https://open.bigmodel.cn/api/anthropic", None));
+        assert!(resolve("anthropic_messages", "https://api.deepseek.com/anthropic", None));
+        assert!(!resolve("anthropic_messages", "https://opencode.ai/inference", None));
+        assert!(!resolve("anthropic_messages", "http://127.0.0.1:8080/v1", None));
+        assert!(!resolve("chat_completions", "https://api.z.ai/api/paas/v4", None));
+        assert!(!resolve("responses", "https://api.z.ai/v1", None));
+        assert!(resolve("anthropic_messages", "http://127.0.0.1:8080/v1", Some(true)));
+        assert!(!resolve("anthropic_messages", "https://api.z.ai/api/anthropic", Some(false)));
+        assert!(!resolve("chat_completions", "https://api.z.ai/v1", Some(true)));
     }
 }

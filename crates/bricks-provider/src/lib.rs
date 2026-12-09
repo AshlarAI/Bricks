@@ -46,8 +46,9 @@ pub use decimal::Decimal;
 pub use modality::{Capabilities, ProtocolSupport, protocol_support};
 pub use pricing::{DEFAULT_TARIFF, Pricing};
 pub use provider::{
-    ConfiguredProvider, ProviderBuilder, REASONING_PROFILE_OPTION, SESSION_ID_OPTION,
-    SKIP_CACHE_WRITE_OPTION, USER_AGENT, session_header,
+    ConfiguredProvider, NATIVE_WEB_SEARCH_OPTION, NativeWebSearchTool, ProviderBuilder,
+    REASONING_PROFILE_OPTION, SESSION_ID_OPTION, SKIP_CACHE_WRITE_OPTION, USER_AGENT,
+    session_header,
 };
 pub use registry::{ModelRef, ProviderRegistry, ResolvedModel};
 pub use stream::StreamAccumulator;
@@ -269,6 +270,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether this provider/model supports provider-native `web_search`.
+    fn supports_native_web_search(&self) -> bool {
+        false
+    }
+
     /// Send a streaming completion request.
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
 
@@ -303,6 +309,9 @@ impl Provider for Box<dyn Provider> {
     }
     fn async_tool_calls(&self) -> bool {
         (**self).async_tool_calls()
+    }
+    fn supports_native_web_search(&self) -> bool {
+        (**self).supports_native_web_search()
     }
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         (**self).complete(request).await

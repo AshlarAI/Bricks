@@ -55,8 +55,9 @@
   },
   "web": {
     "search": {
+      "native_web_search": true,
       "provider": "duckduckgo",
-      "fallback": [],
+      "fallback": ["ddg_lite"],
       "max_attempts": 3,
       "timeout_ms": 5000,
       "budget_ms": 12000,

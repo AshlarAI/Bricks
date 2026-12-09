@@ -128,5 +128,9 @@ fn export_bindings() {
         SkillSourceView,
         SkillChange,
         SkillProblem,
+        WebSearchProviderView,
+        WebSearchSettingsView,
+        WebSearchProviderPatch,
+        WebSearchSettingsPatch,
     );
 }

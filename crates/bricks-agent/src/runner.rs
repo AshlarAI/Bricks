@@ -855,6 +855,11 @@ async fn run_loop(
     agent.extensions.insert(bricks_tools::VideoSupport(
         agent.provider().video_transport() != bricks_provider::VideoTransport::None,
     ));
+    agent
+        .extensions
+        .insert(bricks_tools::web_runtime::NativeWebSearchHandle(Arc::new(
+            crate::native_web_search::AgentNativeWebSearch::new(Arc::clone(&agent.selection)),
+        )));
     agent.extensions.insert(Arc::clone(&agent.read_file_state));
     let tool_ctx = ToolContext {
         working_dir: agent.working_dir.clone(),

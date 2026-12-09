@@ -1535,3 +1535,54 @@ pub struct BrowserState {
     #[ts(type = "number")]
     pub state_seq: u64,
 }
+
+// ─── Web search settings (`web.search` in config.json) ───────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WebSearchProviderView {
+    pub id: String,
+    pub needs_key: bool,
+    pub has_api_key: bool,
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    pub endpoint: String,
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WebSearchSettingsView {
+    pub native_web_search: bool,
+    pub provider: String,
+    pub fallback: Vec<String>,
+    pub providers: Vec<WebSearchProviderView>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WebSearchProviderPatch {
+    pub id: String,
+    /// `None`: keep existing `api_key`, `Some("")`: remove, `Some(key)`: set.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// `None`: keep existing `api_key_env`, `Some("")`: remove, `Some(var)`: set.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// `None`: keep existing endpoint, `Some("")`: reset to default, `Some(url)`: set.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// `None`: keep existing mode, `Some("")`: remove, `Some(mode)`: set.
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WebSearchSettingsPatch {
+    #[serde(default)]
+    pub native_web_search: Option<bool>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fallback: Option<Vec<String>>,
+    #[serde(default)]
+    pub providers: Vec<WebSearchProviderPatch>,
+}

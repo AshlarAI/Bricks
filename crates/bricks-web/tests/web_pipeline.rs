@@ -28,6 +28,7 @@ fn fixture(path: &str) -> String {
 
 fn local_config() -> WebConfig {
     let mut c = WebConfig::default();
+    c.search.fallback.clear();
     c.fetch.allow_private = vec!["127.0.0.1".into()];
     c.fetch.page_timeout = Duration::from_millis(800);
     c.search.timeout = Duration::from_millis(800);

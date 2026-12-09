@@ -82,7 +82,11 @@ impl StreamAccumulator {
                 continue;
             }
             let is_text = self.block_types.get(&index).is_none_or(|t| {
-                t == "text" || !matches!(t.as_str(), "tool_use" | "thinking" | "redacted_thinking")
+                t == "text"
+                    || !matches!(
+                        t.as_str(),
+                        "tool_use" | "server_tool_use" | "thinking" | "redacted_thinking"
+                    )
             });
             if !is_text {
                 continue;
@@ -147,11 +151,27 @@ impl StreamAccumulator {
                     .push_str(&signature);
             }
             StreamEvent::ContentBlockStop { index } => {
+                if self.content_blocks.contains_key(&index) {
+                    return;
+                }
                 let block_type = self.block_types.get(&index).cloned().unwrap_or_default();
                 let block = match block_type.as_str() {
                     "text" => ContentBlock::Text {
                         text: self.partial_text.remove(&index).unwrap_or_default(),
                     },
+                    "server_tool_use" => {
+                        let json_str = self.partial_json.remove(&index).unwrap_or_default();
+                        let input = serde_json::from_str::<serde_json::Value>(&json_str)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        ContentBlock::ProtocolItem {
+                            protocol: "anthropic_server_tool_use".to_string(),
+                            item: serde_json::json!({
+                                "id": self.tool_use_ids.remove(&index).unwrap_or_default(),
+                                "name": self.tool_use_names.remove(&index).unwrap_or_default(),
+                                "input": input,
+                            }),
+                        }
+                    }
                     "tool_use" => {
                         let json_str = self.partial_json.remove(&index).unwrap_or_default();
                         let input = if json_str.trim().is_empty() {

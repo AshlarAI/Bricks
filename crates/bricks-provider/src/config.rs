@@ -279,6 +279,10 @@ pub struct ProviderConfig {
     pub headers: BTreeMap<String, Secret>,
     #[serde(default)]
     pub compat: Compat,
+    /// Override native `web_search` capability for this provider's models
+    /// (`None`: strict protocol + host allowlist).
+    #[serde(default)]
+    pub native_web_search: Option<bool>,
     #[serde(default)]
     pub models: Vec<ModelConfig>,
 }
@@ -345,6 +349,10 @@ pub struct ModelConfig {
     /// configured, and a session that already uses it keeps it.
     #[serde(default = "enabled_default")]
     pub enabled: bool,
+    /// Override native `web_search` capability for this model (`None`: inherit
+    /// provider setting, else strict protocol + host allowlist).
+    #[serde(default)]
+    pub native_web_search: Option<bool>,
 }
 
 fn enabled_default() -> bool {

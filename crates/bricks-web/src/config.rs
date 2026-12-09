@@ -63,7 +63,7 @@ impl fmt::Display for ProviderKind {
 }
 
 /// An API key. `Debug` and `Display` never show it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Secret(String);
 
 impl Secret {
@@ -105,6 +105,10 @@ pub struct ProviderConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchConfig {
+    /// Enable provider-native web search (`web_search_20260209`) when the
+    /// active LLM satisfies the strict protocol/host gate. Prioritized over
+    /// client-side search providers when eligible.
+    pub native_web_search: bool,
     /// Tried first.
     pub provider: ProviderKind,
     /// Tried in order after `provider` fails in a way that allows it.
@@ -229,8 +233,9 @@ impl Default for WebConfig {
         .collect();
         Self {
             search: SearchConfig {
+                native_web_search: true,
                 provider: ProviderKind::DuckDuckGo,
-                fallback: Vec::new(),
+                fallback: vec![ProviderKind::DdgLite],
                 max_attempts: 3,
                 timeout: Duration::from_secs(5),
                 budget: Duration::from_secs(12),
@@ -291,6 +296,7 @@ struct FileWeb {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct FileSearch {
+    native_web_search: Option<bool>,
     provider: Option<ProviderKind>,
     fallback: Option<Vec<ProviderKind>>,
     max_attempts: Option<usize>,
@@ -311,6 +317,7 @@ struct FileSearch {
 #[serde(deny_unknown_fields)]
 struct FileProvider {
     endpoint: Option<String>,
+    api_key: Option<Secret>,
     api_key_env: Option<String>,
     mode: Option<String>,
 }
@@ -388,6 +395,7 @@ impl WebConfig {
             });
         };
         if let Some(s) = web.search {
+            set(&mut c.search.native_web_search, s.native_web_search);
             if let Some(p) = s.provider {
                 c.search.provider = p;
             }
@@ -418,6 +426,11 @@ impl WebConfig {
                 if let Some(e) = fp.endpoint {
                     pc.endpoint = Url::parse(&e)
                         .map_err(|err| format!("web.search.{kind}.endpoint: {err}"))?;
+                }
+                if let Some(key) = fp.api_key
+                    && !key.expose().trim().is_empty()
+                {
+                    pc.api_key = Some(Secret::new(key.expose().trim()));
                 }
                 pc.api_key_env = fp.api_key_env;
                 pc.mode = fp.mode;
@@ -500,7 +513,8 @@ impl WebConfig {
             }
         }
         for k in s.chain() {
-            if k.needs_key() && s.provider(k).api_key_env.is_none() {
+            let pc = s.provider(k);
+            if k.needs_key() && pc.api_key_env.is_none() && pc.api_key.is_none() {
                 return Err(format!(
                     "web.search: {k} is used but web.search.{k}.api_key_env is not set"
                 ));
@@ -553,6 +567,9 @@ impl WebConfig {
     ) {
         let chain = self.search.chain();
         for p in &mut self.search.providers {
+            if p.api_key.is_some() {
+                continue;
+            }
             let Some(var) = &p.api_key_env else { continue };
             p.api_key = env(var).filter(|v| !v.trim().is_empty()).map(Secret::new);
             if p.api_key.is_none() && chain.contains(&p.kind) {
@@ -648,7 +665,10 @@ mod tests {
     fn defaults_without_a_section() {
         let l = WebConfig::from_config_json_with_env(r#"{"context":{"x":1}}"#, env_none).unwrap();
         assert_eq!(l.config, WebConfig::default());
-        assert_eq!(l.config.search.chain(), vec![ProviderKind::DuckDuckGo]);
+        assert_eq!(
+            l.config.search.chain(),
+            vec![ProviderKind::DuckDuckGo, ProviderKind::DdgLite]
+        );
         let f = &l.config.fetch;
         assert_eq!(
             (f.max_pages, f.concurrency, f.per_host, f.max_page_bytes),
@@ -728,5 +748,27 @@ mod tests {
     fn loopback_http_endpoints_are_allowed_for_local_servers() {
         let json = r#"{"web":{"search":{"provider":"tavily","tavily":{"api_key_env":"T","endpoint":"http://127.0.0.1:9/search"}}}}"#;
         assert!(WebConfig::from_config_json_with_env(json, env_none).is_ok());
+    }
+
+    #[test]
+    fn native_web_search_default_and_direct_api_key_are_supported() {
+        let def = WebConfig::from_config_json_with_env("{}", env_none).unwrap();
+        assert!(def.config.search.native_web_search);
+
+        let json = r#"{
+            "web": {
+                "search": {
+                    "native_web_search": false,
+                    "provider": "tavily",
+                    "tavily": { "api_key": "tvly-secret-test-key" }
+                }
+            }
+        }"#;
+        let loaded = WebConfig::from_config_json_with_env(json, env_none).unwrap();
+        assert!(!loaded.config.search.native_web_search);
+        assert!(loaded.config.search.provider(ProviderKind::Tavily).api_key.is_some());
+        assert!(loaded.diagnostics.is_empty());
+        let dump = format!("{:?}", loaded.config);
+        assert!(!dump.contains("tvly-secret-test-key"), "{dump}");
     }
 }

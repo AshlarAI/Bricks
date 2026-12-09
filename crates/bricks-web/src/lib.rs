@@ -145,6 +145,26 @@ impl WebContext {
             .search_with_options(query, opts.results, search_opts)
             .await;
         let search_ms = t0.elapsed().as_millis() as u64;
+        let (pages, selection, mut timings) = self.read_and_rank_hits(query, opts, &search.hits).await;
+        timings.search_ms = search_ms;
+        timings.total_ms = t0.elapsed().as_millis() as u64;
+        Research {
+            search,
+            pages,
+            selection,
+            timings,
+        }
+    }
+
+    /// Read and rank a slice of [`SearchHit`]s using the configured fetch,
+    /// extraction, and BM25 passage-selection pipeline.
+    pub async fn read_and_rank_hits(
+        &self,
+        query: &str,
+        opts: ResearchOptions,
+        hits: &[SearchHit],
+    ) -> (Vec<PageResult>, Option<Selection>, Timings) {
+        let t0 = Instant::now();
         let target_count = opts.read_pages.min(self.config.fetch.max_pages);
         let mut pages: Vec<PageResult> = Vec::new();
         let mut fetch_ms: u64 = 0;
@@ -154,7 +174,7 @@ impl WebContext {
         let fetch_start = Instant::now();
         let fetch_deadline = fetch_start + self.config.fetch.budget;
 
-        while cursor < search.hits.len() {
+        while cursor < hits.len() {
             let ok_count = pages.iter().filter(|p| p.outcome.is_ok()).count();
             let remaining_needed = target_count.saturating_sub(ok_count);
             if remaining_needed == 0 {
@@ -163,8 +183,8 @@ impl WebContext {
             if cursor > 0 && Instant::now() >= fetch_deadline {
                 break;
             }
-            let end = (cursor + remaining_needed).min(search.hits.len());
-            let batch = &search.hits[cursor..end];
+            let end = (cursor + remaining_needed).min(hits.len());
+            let batch = &hits[cursor..end];
             cursor = end;
             let (mut batch_pages, bf_ms, be_ms) =
                 self.read_many(batch, &mut seen_final, fetch_deadline).await;
@@ -186,18 +206,17 @@ impl WebContext {
         let selection = (!pages.is_empty() && docs.iter().any(|d| !d.is_empty()))
             .then(|| rank::select(query, &docs, &self.config.passages));
         let rank_ms = t3.elapsed().as_millis() as u64;
-        Research {
-            search,
+        (
             pages,
             selection,
-            timings: Timings {
-                search_ms,
+            Timings {
+                search_ms: 0,
                 fetch_ms,
                 extract_ms,
                 rank_ms,
                 total_ms: t0.elapsed().as_millis() as u64,
             },
-        }
+        )
     }
 
     /// Download (or take from the store) and extract several pages; results

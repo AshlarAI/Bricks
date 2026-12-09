@@ -575,6 +575,7 @@ dependencies = [
  "bricks-skills",
  "bricks-tools",
  "bricks-types",
+ "bricks-web",
  "chrono",
  "dirs 5.0.1",
  "ignore",

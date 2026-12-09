@@ -9,6 +9,7 @@ pub mod control;
 pub mod deferred;
 pub mod events;
 pub mod instruction_files;
+mod native_web_search;
 pub mod permission;
 pub mod reporters;
 mod request_env;
@@ -257,7 +258,7 @@ pub struct Agent {
     /// [`Agent::set_model`] / [`Agent::set_reasoning`]. A run takes one
     /// snapshot per request: a request never combines an old provider with
     /// a new profile.
-    selection: parking_lot::RwLock<Selection>,
+    pub(crate) selection: Arc<parking_lot::RwLock<Selection>>,
     tools: Vec<Box<dyn Tool>>,
     system_prompt: Option<String>,
     /// The Bricks prompt, assembled for each request from its announced
@@ -1820,12 +1821,12 @@ impl AgentBuilder {
         let run_cancel = cancel_token.child_token();
         let compact_cancel = cancel_token.child_token();
         let agent = Agent {
-            selection: parking_lot::RwLock::new(Selection {
+            selection: Arc::new(parking_lot::RwLock::new(Selection {
                 provider: Arc::from(provider),
                 label: self.model,
                 reasoning: self.reasoning_profile,
                 generation: 0,
-            }),
+            })),
             tools,
             system_prompt: self.system_prompt,
             prompt_options: self.prompt_options,

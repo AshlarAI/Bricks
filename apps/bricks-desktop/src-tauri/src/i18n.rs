@@ -288,6 +288,7 @@ messages! {
     SHUTDOWN_BLOCK_RUNS_MANY: "{count} conversations running", "{count} conversations en cours";
     SHUTDOWN_BLOCK_TERM_ONE: "1 active terminal", "1 terminal actif";
     SHUTDOWN_BLOCK_TERMS_MANY: "{count} active terminals", "{count} terminaux actifs";
+    NO_API_KEY_SET: "No API key set", "Aucune clé API définie";
 }
 
 #[cfg(test)]

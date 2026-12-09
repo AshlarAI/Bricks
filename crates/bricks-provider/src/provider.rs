@@ -40,6 +40,21 @@ pub const SESSION_ID_OPTION: &str = "session_id";
 /// not emit prompt-cache write breakpoints on messages (`cache_control`).
 pub const SKIP_CACHE_WRITE_OPTION: &str = "skip_cache_write";
 
+/// Option key carrying [`NativeWebSearchTool`] for an Anthropic-compatible
+/// provider-native `web_search` request.
+pub const NATIVE_WEB_SEARCH_OPTION: &str = "native_web_search";
+
+/// Configuration for the Anthropic `web_search_20260209` server tool.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct NativeWebSearchTool {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_domains: Vec<String>,
+}
+
 /// What Bricks calls itself on every model request.
 pub const USER_AGENT: &str = concat!("Bricks/", env!("CARGO_PKG_VERSION"));
 
@@ -477,6 +492,10 @@ impl Provider for ConfiguredProvider {
 
     fn async_tool_calls(&self) -> bool {
         self.model.async_tool_calls
+    }
+
+    fn supports_native_web_search(&self) -> bool {
+        self.model.native_web_search
     }
 
     fn request_identity(&self, options: &crate::ProviderOptions) -> Option<crate::RequestIdentity> {

@@ -47,7 +47,10 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         }
     }
 
-    if !req.tools.is_empty() {
+    let native_search = req
+        .options
+        .get::<crate::NativeWebSearchTool>(crate::NATIVE_WEB_SEARCH_OPTION);
+    if !req.tools.is_empty() || native_search.is_some() {
         let mut tools =
             crate::adapt::adapt_tools(&req.tools, crate::adapt::SchemaDialect::AnthropicNative);
         if ctx.compat.prompt_cache_markers
@@ -55,8 +58,23 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         {
             last["cache_control"] = json!({ "type": "ephemeral" });
         }
+        if let Some(native) = native_search {
+            let mut spec = json!({
+                "type": "web_search_20260209",
+                "name": "web_search",
+                "max_uses": native.max_uses.unwrap_or(8),
+            });
+            if !native.allowed_domains.is_empty() && native.blocked_domains.is_empty() {
+                spec["allowed_domains"] = json!(native.allowed_domains);
+            } else if !native.blocked_domains.is_empty() && native.allowed_domains.is_empty() {
+                spec["blocked_domains"] = json!(native.blocked_domains);
+            }
+            tools.push(spec);
+        }
         body["tools"] = Value::Array(tools);
-        if req.options.get::<String>("tool_choice").as_deref() == Some("required") {
+        if !req.tools.is_empty()
+            && req.options.get::<String>("tool_choice").as_deref() == Some("required")
+        {
             body["tool_choice"] = json!({ "type": "any" });
         }
     }
@@ -329,6 +347,14 @@ pub(crate) fn parse_sse_event(event: Option<&str>, data: &str) -> Option<StreamE
                     name: None,
                 });
             }
+            // Anthropic server-side web search results arrive whole inside content_block_start.
+            if block_type == "web_search_tool_result" {
+                return Some(StreamEvent::ProtocolItem {
+                    index,
+                    protocol: "anthropic_web_search".to_string(),
+                    item: block.clone(),
+                });
+            }
             Some(StreamEvent::ContentBlockStart {
                 index,
                 block_type,
@@ -454,6 +480,22 @@ pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
                     id: block["data"].as_str().map(String::from),
                     name: None,
                 });
+            }
+            "server_tool_use" => {
+                out.push(StreamEvent::ProtocolItem {
+                    index: i,
+                    protocol: "anthropic_server_tool_use".into(),
+                    item: block.clone(),
+                });
+                continue;
+            }
+            "web_search_tool_result" => {
+                out.push(StreamEvent::ProtocolItem {
+                    index: i,
+                    protocol: "anthropic_web_search".into(),
+                    item: block.clone(),
+                });
+                continue;
             }
             _ => continue,
         }
@@ -917,5 +959,57 @@ mod tests {
         assert!(matches!(&b[0], ContentBlock::Thinking { signature, .. } if signature == "S"));
         assert_eq!(r.usage.cache_read_input_tokens, 7);
         assert!(response_to_events(&json!({"type":"error","error":{"message":"bad"}})).is_err());
+    }
+
+    #[test]
+    fn native_web_search_request_and_sse_results() {
+        let mut r = CompletionRequest::new("m");
+        r.system = Some("You are an assistant for performing a web search tool use.".into());
+        r.messages.push(Message::user("Perform a web search for the query: rust"));
+        r.options.set(
+            crate::NATIVE_WEB_SEARCH_OPTION,
+            crate::NativeWebSearchTool {
+                max_uses: Some(5),
+                allowed_domains: vec!["docs.rs".into()],
+                blocked_domains: vec![],
+            },
+        );
+        let b = body(&r).unwrap();
+        assert_eq!(
+            b["tools"],
+            json!([{
+                "type": "web_search_20260209",
+                "name": "web_search",
+                "max_uses": 5,
+                "allowed_domains": ["docs.rs"]
+            }])
+        );
+        assert!(b.get("tool_choice").is_none());
+
+        let resp = sse(&[
+            ("message_start", json!({"type":"message_start","message":{"id":"msg_ws","model":"glm","usage":{"input_tokens":10,"output_tokens":1}}})),
+            ("content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv_1","name":"web_search"}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"rust\"}"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":0})),
+            ("content_block_start", json!({"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","url":"https://docs.rs/tokio","title":"Tokio docs","page_age":"2026-01-01"}]}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":1})),
+            ("content_block_start", json!({"type":"content_block_start","index":2,"content_block":{"type":"text"}})),
+            ("content_block_delta", json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Found [Tokio](https://docs.rs/tokio)"}})),
+            ("content_block_stop", json!({"type":"content_block_stop","index":2})),
+            ("message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}})),
+            ("message_stop", json!({"type":"message_stop"})),
+        ])
+        .unwrap();
+        assert_eq!(resp.stop_reason, StopReason::EndTurn);
+        let MessageContent::Blocks(blocks) = &resp.message.content else {
+            panic!("expected blocks");
+        };
+        assert!(matches!(
+            &blocks[1],
+            ContentBlock::ProtocolItem { protocol, item }
+                if protocol == "anthropic_web_search"
+                    && item["content"][0]["url"] == "https://docs.rs/tokio"
+        ));
+        assert_eq!(resp.message.get_all_text(), "Found [Tokio](https://docs.rs/tokio)");
     }
 }
