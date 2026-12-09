@@ -1,25 +1,23 @@
-//! Reveal in the Finder a file a sub-agent changed (`result.files_changed`).
+//! Workspace and reveal-target resolution for files in a session or sub-agent
+//! workspace (`reader_file_reveal`).
 //!
-//! The agent is looked up in an open session of the engine, and the root of the
-//! workspace it works in is the one the engine recorded for it: the project
-//! folder of a shared agent, the root of the worktree of an isolated one. The
-//! frontend sends no folder. `resolve_reveal_target` checks the path against that root,
-//! symbolic links resolved, and returns what to reveal. The reveal itself is one
-//! call to the opener plugin, which selects the item in its folder: nothing is
-//! opened, executed or run.
+//! For a sub-agent, the workspace root is the one the engine recorded for it:
+//! the project folder of a shared agent, the root of the worktree of an
+//! isolated one. `resolve_reveal_target` checks a relative path against that
+//! root (symbolic links resolved) and returns what to reveal, while
+//! `resolve_absolute_reveal_target` resolves the deepest existing canonical
+//! ancestor of a validated absolute path.
 
 use crate::commands::inspect::open_or_not_found;
+#[cfg(test)]
+use crate::commands::project_file::PATH_LIMIT;
+use crate::commands::project_file::validate_absolute_path;
 use crate::contract::{IpcError, IpcErrorCode, IpcResult};
 use crate::engine::AppState;
 use crate::git::validate_relative_path;
 use crate::i18n::{msg, tr};
-use crate::services::{error, invalid, io_error, join_error, not_found};
-use std::path::{Component, Path, PathBuf};
-use tauri::State;
-use tauri::opener::OpenerExt;
-
-/// Longest path accepted, as for the other path commands.
-const PATH_LIMIT: usize = 4096;
+use crate::services::{invalid, io_error, not_found};
+use std::path::{Path, PathBuf};
 
 /// The root of the workspace an agent works in, as the engine recorded it. A
 /// shared agent works in `workspace`, the project folder. An isolated agent
@@ -94,26 +92,7 @@ pub fn resolve_reveal_target(root: &Path, path: &str) -> IpcResult<PathBuf> {
         message: tr!(msg::THE_AGENTS_WORKSPACE_IS_NO_LONGER, e = e),
     })?;
     let candidate = candidate_of(&root, path)?;
-    let mut existing = candidate.clone();
-    // The deepest existing entry: a missing file or folder is replaced by its parent.
-    loop {
-        match std::fs::symlink_metadata(&existing) {
-            Ok(_) => break,
-            Err(e) if is_missing(&e) => {
-                if !existing.pop() {
-                    return Err(outside(path));
-                }
-            }
-            Err(e) => return Err(io_error(&tr!(msg::READING, path = path), e)),
-        }
-    }
-    // Canonical form: every link on the way is followed, so a link out of `root` shows here.
-    let resolved = std::fs::canonicalize(&existing).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            invalid(tr!(msg::GOES_THROUGH_A_BROKEN_SYMBOLIC_LINK, path = path))
-        }
-        _ => io_error(&tr!(msg::READING, path = path), e),
-    })?;
+    let (existing, resolved) = deepest_existing_canonical(&candidate, path, || outside(path))?;
     if !resolved.starts_with(&root) {
         let allowed_doc = Path::new(path).is_absolute()
             && ((existing == candidate
@@ -129,20 +108,51 @@ pub fn resolve_reveal_target(root: &Path, path: &str) -> IpcResult<PathBuf> {
     Ok(resolved)
 }
 
+/// Validates an absolute `path` and returns its deepest existing canonical
+/// ancestor (the file itself when present, or its nearest existing parent
+/// folder). Refuses `.` / `..`, oversized/NUL paths, and broken links.
+pub(crate) fn resolve_absolute_reveal_target(path: &str) -> IpcResult<PathBuf> {
+    validate_absolute_path(path)?;
+    let (_, resolved) =
+        deepest_existing_canonical(Path::new(path), path, || invalid(tr!(msg::INVALID_PATH)))?;
+    Ok(resolved)
+}
+
+/// Finds the deepest existing entry at or above `candidate` and returns
+/// `(existing, canonical_resolved)`.
+fn deepest_existing_canonical(
+    candidate: &Path,
+    path: &str,
+    on_root_exhausted: impl FnOnce() -> IpcError,
+) -> IpcResult<(PathBuf, PathBuf)> {
+    let mut existing = candidate.to_path_buf();
+    // The deepest existing entry: a missing file or folder is replaced by its parent.
+    loop {
+        match std::fs::symlink_metadata(&existing) {
+            Ok(_) => break,
+            Err(e) if is_missing(&e) => {
+                if !existing.pop() {
+                    return Err(on_root_exhausted());
+                }
+            }
+            Err(e) => return Err(io_error(&tr!(msg::READING, path = path), e)),
+        }
+    }
+    // Canonical form: every link on the way is followed, so a link out of `root` shows here.
+    let resolved = std::fs::canonicalize(&existing).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            invalid(tr!(msg::GOES_THROUGH_A_BROKEN_SYMBOLIC_LINK, path = path))
+        }
+        _ => io_error(&tr!(msg::READING, path = path), e),
+    })?;
+    Ok((existing, resolved))
+}
+
 /// The path to resolve, not yet canonical: `path` itself when absolute, or
 /// `path` joined to `root` when relative (checked by the shared path rules).
-pub(crate) fn candidate_of(root: &Path, path: &str) -> IpcResult<PathBuf> {
+fn candidate_of(root: &Path, path: &str) -> IpcResult<PathBuf> {
     if Path::new(path).is_absolute() {
-        if path.is_empty() || path.len() > PATH_LIMIT || path.contains('\0') {
-            return Err(invalid(tr!(msg::INVALID_PATH)));
-        }
-        // An absolute path holds no `..`: a folder not yet there cannot be resolved lexically.
-        let escapes = Path::new(path)
-            .components()
-            .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)));
-        if escapes {
-            return Err(outside(path));
-        }
+        validate_absolute_path(path)?;
         return Ok(PathBuf::from(path));
     }
     validate_relative_path(path)?;
@@ -159,27 +169,6 @@ fn is_missing(e: &std::io::Error) -> bool {
 
 fn outside(path: &str) -> IpcError {
     invalid(tr!(msg::LEAVES_THE_AGENTS_WORKSPACE_REFUSED, path = path))
-}
-
-/// Reveals in the Finder the file `path` that sub-agent `agent_id` of the open
-/// session `session_id` changed. Nothing is opened or run.
-#[tauri::command]
-pub async fn reveal_agent_file(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    session_id: String,
-    agent_id: String,
-    path: String,
-) -> IpcResult<()> {
-    let root = agent_root_of(&state, &session_id, &agent_id)?;
-    tokio::task::spawn_blocking(move || {
-        let target = resolve_reveal_target(&root, &path)?;
-        app.opener()
-            .reveal_item_in_dir(&target)
-            .map_err(|e| error(IpcErrorCode::Io, tr!(msg::COULD_NOT_SHOW_IT_IN_THE, e = e)))
-    })
-    .await
-    .map_err(join_error)?
 }
 
 #[cfg(test)]

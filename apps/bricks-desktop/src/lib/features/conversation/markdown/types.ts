@@ -72,7 +72,7 @@ export interface FileReference {
   endLine?: number
 }
 
-/** Read-only window of a project file (IPC `project_file_read`): generated binding, same names. */
+/** Read-only window of a file (IPC `reader_file_read`): generated binding, same names. */
 export type { ProjectFileWindow } from '../../../ipc/bindings/ProjectFileWindow'
 
 /** A heading of a message, in document order: `id` is the HTML id, `text` plain text, `level` the Markdown level (1–6). */

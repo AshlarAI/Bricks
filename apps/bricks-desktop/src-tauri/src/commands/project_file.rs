@@ -9,7 +9,6 @@
 //! documents). A window holds the whole file read.
 
 use crate::contract::{IpcError, IpcErrorCode, IpcResult, ProjectFileWindow};
-use crate::engine::AppState;
 use crate::git::{is_binary_content, validate_relative_path};
 use crate::i18n::{msg, tr};
 use crate::services::attachments::MAX_DOCUMENT_BYTES;
@@ -17,11 +16,10 @@ use crate::services::{invalid, io_error, join_error, not_found};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use tauri::State;
 use tauri::dialog::DialogExt;
 
 /// Longest path accepted by `read_any_window`, matching the other path commands.
-const PATH_LIMIT: usize = 4096;
+pub(crate) const PATH_LIMIT: usize = 4096;
 
 /// Bytes read from one file at most; the rest of a larger file is not read.
 pub const READ_LIMIT: u64 = 2 * 1024 * 1024;
@@ -105,6 +103,7 @@ pub(crate) fn read_target(
             .map_err(|e| doc_read_error(shown, e))?;
         let text = output.render_text();
         return build_window(
+            target,
             shown,
             &text,
             output.truncated,
@@ -136,7 +135,15 @@ pub(crate) fn read_target(
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid(tr!(msg::ISNT_UTF_8_TEXT, shown = shown)))?;
 
-    build_window(shown, text, truncated, language_of(shown), line, end_line)
+    build_window(
+        target,
+        shown,
+        text,
+        truncated,
+        language_of(shown),
+        line,
+        end_line,
+    )
 }
 
 fn doc_read_error(shown: &str, err: bricks_docs::DocError) -> IpcError {
@@ -151,6 +158,7 @@ fn doc_read_error(shown: &str, err: bricks_docs::DocError) -> IpcError {
 }
 
 fn build_window(
+    target: &Path,
     shown: &str,
     text: &str,
     truncated: bool,
@@ -176,6 +184,7 @@ fn build_window(
 
     Ok(ProjectFileWindow {
         path: shown.to_string(),
+        absolute: target.to_string_lossy().into_owned(),
         start: first,
         lines: window,
         total_lines: total,
@@ -255,8 +264,12 @@ pub fn language_of(rel: &str) -> Option<String> {
 /// Validates an absolute path for read-only inspection (`read_any_window`):
 /// rejects empty/oversized/NUL strings, drive-relative paths (`C:foo.txt`), and
 /// `.` / `..` components.
-fn validate_absolute_path(path: &str) -> IpcResult<()> {
-    if path.is_empty() || path.len() > PATH_LIMIT || path.contains('\0') {
+pub(crate) fn validate_absolute_path(path: &str) -> IpcResult<()> {
+    if path.is_empty()
+        || path.len() > PATH_LIMIT
+        || path.contains('\0')
+        || !Path::new(path).is_absolute()
+    {
         return Err(invalid(tr!(msg::INVALID_PATH)));
     }
     let mut components = Path::new(path).components();
@@ -306,30 +319,6 @@ pub fn read_any_window(
     }
     let root = root.ok_or_else(|| invalid(tr!(msg::INVALID_PATH_IT_MUST_BE_RELATIVE)))?;
     read_window(root, path, line, end_line)
-}
-
-/// Reads the window of a file in the project `project_id`, or an absolute path
-/// for multi-path references (see `read_any_window`).
-#[tauri::command]
-pub async fn project_file_read(
-    state: State<'_, AppState>,
-    project_id: String,
-    path: String,
-    line: Option<u32>,
-    end_line: Option<u32>,
-) -> IpcResult<ProjectFileWindow> {
-    let root = if Path::new(&path).is_absolute() {
-        if project_id.is_empty() {
-            None
-        } else {
-            state.project_path(&project_id).ok()
-        }
-    } else {
-        Some(state.project_path(&project_id)?)
-    };
-    tokio::task::spawn_blocking(move || read_any_window(root.as_deref(), &path, line, end_line))
-        .await
-        .map_err(join_error)?
 }
 
 /// What `save_svg_file` accepts: an SVG document of at most `SVG_LIMIT` bytes.

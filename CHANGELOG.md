@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 259 (2026/12/09)
+
+- Replace the shared workspace writer lock with file-level `ReadFileState` optimistic concurrency and `ApprovedState::reapproved` checks, convert `FileNoteStore` to `RwLock`, enable stateless parallel read-only execution and `RunCancel` for `PowerShellTool`, and unify agent and tool timeouts in seconds (`*_secs` with a `3600`s loop-guard timeout).
+- Merge `FileView.tsx`, `reader_file_read`/`reader_file_reveal`, and `project_file_read` into a unified `reader_file` IPC path and `ReaderPanel` / `ReaderStore` with project-scoped tabs, line highlight ranges, and `chats` workspace exclusion.
+- Update CTauri (`2b845f75e`) and implement native macOS and Windows quit and OS shutdown/restart protection via `shutdown_guard`, root `QuitDialog` (`app_request_quit` and `DesktopEvent::QuitRequested`), single-pass shutdown (`run_shutdown_once`), Windows synchronous `on_forced_shutdown`, and install-time `UpdateDialog` lock, while bumping bundled Cua Driver to `0.73.7` across release scripts and documentation.
+
 ### Commit 258 (2026/12/06)
 
 - Parallelize `release.yml` (`lint`, `test`, `security_audit`, and `build` run concurrently after `init`, gated together at `publish`), split `ci.yml` into parallel `rust-lint` and `rust-test` jobs, enable `mold` linker on Linux, cancel superseded `main` CI runs, and skip CI on docs-only commits.

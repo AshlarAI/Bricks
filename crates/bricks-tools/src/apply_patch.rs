@@ -137,6 +137,14 @@ impl Tool for ApplyPatchTool {
             {
                 return stale;
             }
+            if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
+                ctx,
+                path,
+                shown,
+                current.as_deref(),
+            ) {
+                return stale;
+            }
         }
         match apply_unified_patch(&input.patch, &ctx.working_dir) {
             Ok(changes) if changes.is_empty() => ToolResult::error(NO_FILE_CHANGES),

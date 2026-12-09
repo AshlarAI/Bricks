@@ -273,6 +273,14 @@ impl Tool for DocBuildTool {
         {
             return stale;
         }
+        if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
+            ctx,
+            &absolute,
+            &input.file_path,
+            current.as_deref(),
+        ) {
+            return stale;
+        }
 
         let target = match pfs::write_target(&absolute) {
             Ok(target) => target,

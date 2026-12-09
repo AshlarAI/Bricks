@@ -325,10 +325,10 @@ pub struct Agent {
     /// retry_after_max_wait_ms`): a longer one ends the retries.
     pub(crate) retry_after_max_wait: std::time::Duration,
     /// Maximum idle gap between stream events before aborting (`[agent]
-    /// stream_idle_timeout_ms`).
+    /// stream_idle_timeout_secs`).
     pub(crate) stream_idle_timeout: std::time::Duration,
     /// Maximum wait for initial HTTP response headers (`[agent]
-    /// response_timeout_ms`).
+    /// response_timeout_secs`).
     pub(crate) response_timeout: std::time::Duration,
     cost_tracker: Arc<CostTracker>,
     auto_compact: bool,
@@ -1709,8 +1709,8 @@ impl AgentBuilder {
 
         let bricks = self.bricks_config.unwrap_or_default();
         let retry_after_max_wait_ms = bricks.agent.retry_after_max_wait_ms;
-        let stream_idle_timeout_ms = bricks.agent.stream_idle_timeout_ms;
-        let response_timeout_ms = bricks.agent.response_timeout_ms;
+        let stream_idle_timeout_secs = bricks.agent.stream_idle_timeout_secs;
+        let response_timeout_secs = bricks.agent.response_timeout_secs;
         let mut policy = self.context_policy.unwrap_or(bricks.context);
         if let Some(t) = self.compact_threshold {
             policy.compact_threshold = t;
@@ -1860,8 +1860,8 @@ impl AgentBuilder {
             event_handler: self.event_handler,
             shell_session_id: session_for_store.clone(),
             retry_after_max_wait: std::time::Duration::from_millis(retry_after_max_wait_ms),
-            stream_idle_timeout: std::time::Duration::from_millis(stream_idle_timeout_ms),
-            response_timeout: std::time::Duration::from_millis(response_timeout_ms),
+            stream_idle_timeout: std::time::Duration::from_secs(stream_idle_timeout_secs),
+            response_timeout: std::time::Duration::from_secs(response_timeout_secs),
             broadcast_tx,
             reporters: self.reporters,
             event_filter: self.event_filter,

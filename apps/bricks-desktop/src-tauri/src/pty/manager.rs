@@ -164,6 +164,7 @@ impl PtyManager {
                 input: input_tx,
             }),
         );
+        crate::services::shutdown_guard::sync();
 
         let inner = Arc::clone(&self.inner);
         let id = info.id.clone();
@@ -233,15 +234,25 @@ impl PtyManager {
         let removed = self.inner.sessions.lock().remove(id);
         if let Some(session) = removed {
             session.control.kill();
+            crate::services::shutdown_guard::sync();
         }
     }
 
     pub fn kill_all(&self) {
         let sessions: Vec<Arc<Session>> =
             self.inner.sessions.lock().drain().map(|(_, s)| s).collect();
+        let had_sessions = !sessions.is_empty();
         for session in sessions {
             session.control.kill();
         }
+        if had_sessions {
+            crate::services::shutdown_guard::sync();
+        }
+    }
+
+    /// Number of currently open terminals.
+    pub fn count(&self) -> u32 {
+        u32::try_from(self.inner.sessions.lock().len()).unwrap_or(u32::MAX)
     }
 
     /// Open terminals, oldest first, optionally for one project.
@@ -270,9 +281,16 @@ impl Inner {
     /// Forget a terminal whose shell exited. Checks `seq` so a newer session
     /// under the same id (never happens with uuids, but cheap) is kept.
     fn remove_exited(&self, id: &str, seq: u64) {
-        let mut sessions = self.sessions.lock();
-        if sessions.get(id).is_some_and(|s| s.seq == seq) {
-            sessions.remove(id);
+        let removed = {
+            let mut sessions = self.sessions.lock();
+            if sessions.get(id).is_some_and(|s| s.seq == seq) {
+                sessions.remove(id).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            crate::services::shutdown_guard::sync();
         }
     }
 }

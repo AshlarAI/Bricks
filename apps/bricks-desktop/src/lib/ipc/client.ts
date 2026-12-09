@@ -36,7 +36,6 @@ import type { ImportedAttachment } from './bindings/ImportedAttachment'
 import type { ResolvedAttachment } from './bindings/ResolvedAttachment'
 import type { SessionItem } from './bindings/SessionItem'
 import type { SessionSearchHit } from './bindings/SessionSearchHit'
-import type { ProjectFileWindow } from './bindings/ProjectFileWindow'
 import type { PermissionsDefault } from './bindings/PermissionsDefault'
 import type { ComputerUseStatus } from './bindings/ComputerUseStatus'
 import type { ComputerUsePermission } from './bindings/ComputerUsePermission'
@@ -216,15 +215,8 @@ export const memoryDelete = (scope: MemoryScope, projectId: string | null) =>
 export const memoryDeleteRetired = (projectId: string) =>
   call<void>('memory_delete_retired', { projectId })
 
-// ─── Project files (references of messages, SVG export) ─────────────────────
+// ─── Exports (SVG, code, PNG) ────────────────────────────────────────────────
 
-/** Read-only window of a project file: `line` alone centres a window on it, with `endLine` a range. */
-export const projectFileRead = (
-  projectId: string,
-  path: string,
-  line: number | null = null,
-  endLine: number | null = null,
-) => call<ProjectFileWindow>('project_file_read', { projectId, path, line, endLine })
 /** Native save dialog for an SVG document: the path written, or null when cancelled. */
 export const saveSvgFile = (defaultName: string, contents: string) =>
   call<string | null>('save_svg_file', { defaultName, contents })
@@ -234,13 +226,6 @@ export const saveTextFile = (defaultName: string, contents: string) =>
 /** The save dialog for a PNG image; `null` when it is cancelled. */
 export const savePngFile = (defaultName: string, contents: Uint8Array) =>
   call<string | null>('save_png_file', { defaultName, contents: Array.from(contents) })
-/**
- * Reveals in the Finder a file a sub-agent changed, resolved in that agent's
- * recorded workspace (shared project or isolated worktree) by Rust; a deleted
- * file reveals its nearest existing folder. Nothing is opened or run.
- */
-export const revealAgentFile = (sessionId: string, agentId: string, path: string) =>
-  call<void>('reveal_agent_file', { sessionId, agentId, path })
 
 // ─── Conversations ───────────────────────────────────────────────────────────
 
@@ -368,6 +353,7 @@ export const sessionConfig = (sessionId: string) =>
 export const sessionLocate = (sessionId: string) =>
   call<SessionItem>('session_locate', { sessionId })
 export const appQuit = () => call<void>('app_quit')
+export const appRequestQuit = () => call<void>('app_request_quit')
 
 export type * from './bindings/ProjectFileEntry'
 import type { ProjectFileEntry } from './bindings/ProjectFileEntry'

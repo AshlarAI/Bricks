@@ -19,10 +19,22 @@ import { ObservableStore, useStoreSelector, useStoreVersion } from './observable
 
 export type ReaderMode = 'source' | 'preview' | 'changes'
 
+/** Scope of a reader tab strip: session-bound, project-bound (before first session), or global. */
+export interface ReaderScope {
+  sessionId?: string | null
+  projectId?: string | null
+}
+
+export function scopeKeyFor(scope: ReaderScope): string {
+  if (scope.sessionId) return `session:${scope.sessionId}`
+  if (scope.projectId) return `project:${scope.projectId}`
+  return 'global'
+}
+
 /** What a caller asks the reader to open. */
 export interface ReaderTarget {
-  sessionId: string
-  projectId: string | null
+  sessionId?: string | null
+  projectId?: string | null
   /** The agent whose workspace holds the file; absent or `null`: the main agent. */
   agentId?: string | null
   /** The path as the conversation gives it: relative to the workspace, or absolute. */
@@ -113,11 +125,13 @@ function isTabFile(tab: ReaderTab, agentId: string | null, file: EditedFile): bo
   return tab.isRelative && (agentId ?? '') === tab.agentId && normalizePath(file.path) === tab.path
 }
 
-/** One open file of a session. Read it through `reader`; its fields are the reader's state. */
+/** One open file in a reader scope. Read it through `reader`; its fields are the reader's state. */
 export class ReaderTab {
-  /** Fixed at creation: session, agent and the path first asked. */
+  /** Fixed at creation: scope, agent and the path first asked. */
   readonly id: string
-  readonly sessionId: string
+  scopeKey: string
+  sessionId: string | null
+  readonly projectId: string | null
   /** The agent whose workspace holds the file; `''` for the main agent. */
   readonly agentId: string
   /** The file's name as the conversation gives it. */
@@ -134,6 +148,12 @@ export class ReaderTab {
   language: string | null = null
   window: ReaderWindow | null = null
   scrollTop = 0
+  /** Highlighted 1-based line or range when opened from a file reference. */
+  highlightRange: { start: number; end: number } | null = null
+  /** Bumped each time a caller asks to focus a line/range on this tab. */
+  focusSeq = 0
+  /** Latest `focusSeq` the UI has already scrolled into view. */
+  scrolledFocusSeq = 0
   /** The mode the user picked; `mode` falls back to `source` when it is not available. */
   requested: ReaderMode = 'source'
   /** Paths that identify this file: the path asked, then the canonical path. */
@@ -146,16 +166,25 @@ export class ReaderTab {
   private opsCache: { items: readonly TimelineItem[]; keysLen: number; ops: PatchOperation[] } | null = null
 
   constructor(
-    init: { sessionId: string; agentId: string; path: string; request: string },
+    init: {
+      scopeKey: string
+      sessionId: string | null
+      projectId: string | null
+      agentId: string
+      path: string
+      request: string
+    },
     opsOf: (tab: ReaderTab) => PatchOperation[],
     itemsOf: ItemsOf = () => [],
   ) {
+    this.scopeKey = init.scopeKey
     this.sessionId = init.sessionId
+    this.projectId = init.projectId
     this.agentId = init.agentId
     this.path = init.path
     this.request = init.request
     this.title = baseName(init.path) || baseName(init.request)
-    this.id = `${init.sessionId}|${init.agentId}|${init.request}`
+    this.id = `${init.scopeKey}|${init.agentId}|${init.request}`
     this.isSvg = /\.svg$/i.test(init.path)
     this.opsOf = opsOf
     this.itemsOf = itemsOf
@@ -175,6 +204,7 @@ export class ReaderTab {
 
   /** The recorded edit operations of this file, in conversation order. */
   get operations(): PatchOperation[] {
+    if (!this.sessionId) return []
     const items = this.itemsOf(this.sessionId)
     if (this.opsCache && this.opsCache.items === items && this.opsCache.keysLen === this.keys.length) {
       return this.opsCache.ops
@@ -207,6 +237,31 @@ export class ReaderTab {
       this.keys = [...this.keys, key]
       this.opsCache = null
     }
+  }
+
+  /** @internal */
+  applyTargetRange(line: number | null, endLine: number | null): void {
+    if (line !== null) {
+      this.highlightRange = { start: line, end: endLine ?? line }
+      this.focusSeq += 1
+      this.requested = 'source'
+    } else {
+      this.highlightRange = null
+    }
+  }
+
+  /** @internal */
+  markFocused(seq: number): void {
+    if (seq > this.scrolledFocusSeq) {
+      this.scrolledFocusSeq = seq
+    }
+  }
+
+  /** @internal */
+  assignSession(scopeKey: string, sessionId: string): void {
+    this.scopeKey = scopeKey
+    this.sessionId = sessionId
+    this.opsCache = null
   }
 
   /** @internal */
@@ -262,13 +317,13 @@ export class ReaderTab {
   }
 }
 
-/** Tabs of the reader, per session. Use the `reader` instance; the class is exported for tests. */
+/** Tabs of the reader, per scope. Use the `reader` instance; the class is exported for tests. */
 export class ReaderStore extends ObservableStore {
   /** Bumped by every `open`: the right column shows the reader when it changes. */
   openRequests = 0
 
-  private tabsBySession = new Map<string, ReaderTab[]>()
-  private activeBySession = new Map<string, string>()
+  private tabsByScope = new Map<string, ReaderTab[]>()
+  private activeByScope = new Map<string, string>()
   private itemsOf: ItemsOf = () => []
   private readonly read: (request: ReaderFileRequest) => Promise<ReaderFileWindow>
   private seq = 0
@@ -283,15 +338,26 @@ export class ReaderStore extends ObservableStore {
     this.itemsOf = itemsOf
   }
 
+  /** The tabs of a scope, in the order they were opened. */
+  tabsFor(scope: ReaderScope): readonly ReaderTab[] {
+    return this.tabsByScope.get(scopeKeyFor(scope)) ?? EMPTY_TABS
+  }
+
+  /** The tab shown in a scope, or `null` when none is open. */
+  activeFor(scope: ReaderScope): ReaderTab | null {
+    const key = scopeKeyFor(scope)
+    const id = this.activeByScope.get(key)
+    return this.tabsOfScope(key).find((tab) => tab.id === id) ?? null
+  }
+
   /** The tabs of a session, in the order they were opened. */
   tabs(sessionId: string): readonly ReaderTab[] {
-    return this.tabsBySession.get(sessionId) ?? EMPTY_TABS
+    return sessionId ? this.tabsFor({ sessionId }) : EMPTY_TABS
   }
 
   /** The tab shown in a session, or `null` when none is open. */
   active(sessionId: string): ReaderTab | null {
-    const id = this.activeBySession.get(sessionId)
-    return this.tabs(sessionId).find((tab) => tab.id === id) ?? null
+    return sessionId ? this.activeFor({ sessionId }) : null
   }
 
   /**
@@ -301,15 +367,19 @@ export class ReaderStore extends ObservableStore {
    */
   open(target: ReaderTarget): ReaderTab {
     this.openRequests += 1
+    const sessionId = target.sessionId ?? null
+    const projectId = target.projectId ?? null
+    const scopeKey = scopeKeyFor({ sessionId, projectId })
     const agentId = target.agentId ?? ''
     const request = normalizePath(target.absolute || target.path)
     const range = { line: target.line ?? null, endLine: target.endLine ?? null }
 
-    const existing = this.tabs(target.sessionId).find(
+    const existing = this.tabsOfScope(scopeKey).find(
       (tab) => tab.agentId === agentId && tab.hasKey(request),
     )
     if (existing) {
       this.show(existing)
+      existing.applyTargetRange(range.line, range.endLine)
       if (range.line !== null || existing.window === null || existing.window.error !== null) {
         this.fetch(existing, range)
       }
@@ -319,18 +389,52 @@ export class ReaderStore extends ObservableStore {
 
     const path = normalizePath(target.path || request)
     const tab = new ReaderTab(
-      { sessionId: target.sessionId, agentId, path, request },
+      { scopeKey, sessionId, projectId, agentId, path, request },
       (owner) => this.operationsOf(owner),
       (sid) => this.itemsOf(sid),
     )
-    this.tabsBySession.set(target.sessionId, [...this.tabs(target.sessionId), tab])
+    tab.applyTargetRange(range.line, range.endLine)
+    this.tabsByScope.set(scopeKey, [...this.tabsOfScope(scopeKey), tab])
     this.show(tab)
     this.fetch(tab, range)
     this.emit()
     return tab
   }
 
-  /** Shows the tab `tabId` of its session. */
+  /** Migrates open project-scoped tabs into `sessionId` once a session starts or opens. */
+  adoptProjectTabs(projectId: string, sessionId: string): void {
+    if (!projectId || !sessionId) return
+    const fromKey = scopeKeyFor({ projectId })
+    const toKey = scopeKeyFor({ sessionId })
+    const fromTabs = this.tabsByScope.get(fromKey)
+    if (!fromTabs || fromTabs.length === 0) return
+
+    const fromActiveId = this.activeByScope.get(fromKey)
+    const merged = [...this.tabsOfScope(toKey)]
+    let nextActiveId = this.activeByScope.get(toKey) ?? null
+
+    for (const tab of fromTabs) {
+      const twin = merged.find(
+        (other) => other.agentId === tab.agentId && (other.hasKey(tab.request) || other.hasKey(tab.fullPath)),
+      )
+      if (twin) {
+        if (fromActiveId === tab.id && !nextActiveId) nextActiveId = twin.id
+        tab.close()
+      } else {
+        tab.assignSession(toKey, sessionId)
+        merged.push(tab)
+        if (fromActiveId === tab.id && !nextActiveId) nextActiveId = tab.id
+      }
+    }
+
+    this.tabsByScope.delete(fromKey)
+    this.activeByScope.delete(fromKey)
+    this.tabsByScope.set(toKey, merged)
+    if (nextActiveId) this.activeByScope.set(toKey, nextActiveId)
+    this.emit()
+  }
+
+  /** Shows the tab `tabId` of its scope. */
   activate(tabId: string): void {
     const tab = this.find(tabId)
     if (tab) {
@@ -363,16 +467,27 @@ export class ReaderStore extends ObservableStore {
     if (tab) tab.scrollTop = Math.max(0, px)
   }
 
+  /** Marks a `focusSeq` jump as already scrolled into view so tab switches keep user scroll. */
+  markFocused(tabId: string, seq: number): void {
+    this.find(tabId)?.markFocused(seq)
+  }
+
   /** Drops every tab of a session (its conversation is gone). */
   forget(sessionId: string): void {
-    for (const tab of this.tabs(sessionId)) tab.close()
-    this.tabsBySession.delete(sessionId)
-    this.activeBySession.delete(sessionId)
+    if (!sessionId) return
+    const key = scopeKeyFor({ sessionId })
+    for (const tab of this.tabsOfScope(key)) tab.close()
+    this.tabsByScope.delete(key)
+    this.activeByScope.delete(key)
     this.emit()
   }
 
+  private tabsOfScope(scopeKey: string): readonly ReaderTab[] {
+    return this.tabsByScope.get(scopeKey) ?? EMPTY_TABS
+  }
+
   private find(tabId: string): ReaderTab | null {
-    for (const tabs of this.tabsBySession.values()) {
+    for (const tabs of this.tabsByScope.values()) {
       const tab = tabs.find((t) => t.id === tabId)
       if (tab) return tab
     }
@@ -380,20 +495,20 @@ export class ReaderStore extends ObservableStore {
   }
 
   private show(tab: ReaderTab): void {
-    this.activeBySession.set(tab.sessionId, tab.id)
+    this.activeByScope.set(tab.scopeKey, tab.id)
   }
 
   private remove(tab: ReaderTab): void {
-    const list = this.tabs(tab.sessionId)
+    const list = this.tabsOfScope(tab.scopeKey)
     const index = list.indexOf(tab)
     if (index < 0) return
     tab.close()
     const rest = list.filter((other) => other !== tab)
-    this.tabsBySession.set(tab.sessionId, rest)
-    if (this.activeBySession.get(tab.sessionId) === tab.id) {
+    this.tabsByScope.set(tab.scopeKey, rest)
+    if (this.activeByScope.get(tab.scopeKey) === tab.id) {
       const next = rest[index] ?? rest[index - 1]
-      if (next) this.activeBySession.set(tab.sessionId, next.id)
-      else this.activeBySession.delete(tab.sessionId)
+      if (next) this.activeByScope.set(tab.scopeKey, next.id)
+      else this.activeByScope.delete(tab.scopeKey)
     }
   }
 
@@ -401,6 +516,7 @@ export class ReaderStore extends ObservableStore {
     const token = ++this.seq
     tab.beginLoad(token)
     this.read({
+      projectId: tab.projectId,
       sessionId: tab.sessionId,
       agentId: tab.agentId === '' ? null : tab.agentId,
       path: tab.request,
@@ -428,15 +544,23 @@ export class ReaderStore extends ObservableStore {
    */
   private adopt(tab: ReaderTab): void {
     const canonical = tab.fullPath
-    const twin = this.tabs(tab.sessionId).find(
+    const twin = this.tabsOfScope(tab.scopeKey).find(
       (other) => other !== tab && other.agentId === tab.agentId && other.hasKey(canonical),
     )
     if (!twin) return
-    if (this.activeBySession.get(tab.sessionId) === tab.id) this.show(twin)
+    if (tab.highlightRange) {
+      twin.highlightRange = tab.highlightRange
+      twin.focusSeq += 1
+      twin.requested = 'source'
+    } else {
+      twin.highlightRange = null
+    }
+    if (this.activeByScope.get(tab.scopeKey) === tab.id) this.show(twin)
     this.remove(tab)
   }
 
   private operationsOf(tab: ReaderTab): PatchOperation[] {
+    if (!tab.sessionId) return []
     const found: PatchOperation[] = []
     for (const item of this.itemsOf(tab.sessionId)) {
       if (item.kind !== 'edit') continue

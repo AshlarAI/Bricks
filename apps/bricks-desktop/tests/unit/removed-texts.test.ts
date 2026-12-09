@@ -146,7 +146,6 @@ describe('text direction and links', () => {
 		expect(withHtml).toEqual([
 			'lib/components/ui/chart.tsx',
 			'lib/features/conversation/markdown/MarkdownView.tsx',
-			'lib/features/inspect/FileView.tsx',
 			'lib/features/reader/ReaderPanel.tsx',
 		]);
 		expect(src('lib/features/conversation/markdown/MarkdownView.tsx')).toContain('MarkdownDocument');
@@ -156,7 +155,6 @@ describe('text direction and links', () => {
 		expect(src('lib/features/conversation/markdown/SvgViewer.tsx')).toContain('sandbox=""');
 		expect(src('lib/features/conversation/markdown/svg-viewer.ts')).toContain("script-src 'none'");
 		expect(src('lib/code-highlight.ts')).toContain('escapeHtml(');
-		expect(src('lib/features/inspect/FileView.tsx')).toContain('highlightedLines(');
 		expect(src('lib/features/reader/ReaderPanel.tsx')).toContain('highlightLines(');
 		expect(src('lib/components/ui/chart.tsx')).toMatch(/<style\s+dangerouslySetInnerHTML=/);
 	});

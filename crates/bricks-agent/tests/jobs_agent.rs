@@ -288,7 +288,7 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
             2 => tool_call(
                 "b3",
                 "Bash",
-                json!({ "action": "wait", "job_id": parent_ids[0], "timeout": 50 }),
+                json!({ "action": "wait", "job_id": parent_ids[0], "timeout_secs": 0.05 }),
             ),
             3 => tool_call(
                 "b4",
@@ -441,7 +441,7 @@ async fn waited_background_job_does_not_emit_duplicate_push_notification() {
             1 => tool_call(
                 "w2",
                 "Bash",
-                json!({ "action": "wait", "job_id": ids[0], "timeout": 5000 }),
+                json!({ "action": "wait", "job_id": ids[0], "timeout_secs": 5 }),
             ),
             _ => text("done"),
         };

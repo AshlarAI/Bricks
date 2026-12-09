@@ -5,7 +5,7 @@ import * as Trace from '$lib/components/ui/trace'
 import { formatWorked } from '../runend'
 import { useConversation, type AssistantItem, type Conversation } from '$lib/state/conversation'
 import { webSearchSources } from '../markdown/citations'
-import { ui } from '$lib/state/ui'
+import { reader } from '$lib/state/reader'
 import { useThrottledValue } from '../throttled'
 import { isAbsoluteFilePath } from '../markdown/fileref-parse'
 import type { FileReference } from '../markdown/types'
@@ -91,6 +91,7 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
   })()
 
   const projectId = conversation?.projectId
+  const sessionId = conversation?.sessionId ?? null
   const openFile = useCallback(
     (ref: FileReference) => {
       if (!projectId && !isAbsoluteFilePath(ref.path)) {
@@ -98,14 +99,15 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
         return
       }
       setLinkError(null)
-      ui.open('file', {
-        projectId: projectId ?? '',
+      reader.open({
+        sessionId,
+        projectId: projectId ?? null,
         path: ref.path,
-        line: ref.line !== undefined ? String(ref.line) : undefined,
-        endLine: ref.endLine !== undefined ? String(ref.endLine) : undefined,
+        line: ref.line ?? null,
+        endLine: ref.endLine ?? null,
       })
     },
-    [projectId],
+    [sessionId, projectId],
   )
 
   return (

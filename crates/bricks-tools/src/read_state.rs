@@ -76,6 +76,54 @@ impl ReadFileState {
         }
     }
 
+    /// Verify that if `ctx`'s `ReadFileState` has a recorded read for `path`,
+    /// `current_bytes` still matches the most recently recorded read window's
+    /// SHA-256 digest.
+    ///
+    /// Returns `Ok(())` when no `ReadFileState` is attached to `ctx`, or when
+    /// no prior read was recorded for `path`.
+    pub fn ensure_unchanged_since_read(
+        ctx: &crate::ToolContext,
+        path: &Path,
+        shown_path: &str,
+        current_bytes: Option<&[u8]>,
+    ) -> Result<(), crate::ToolResult> {
+        if let Some(approved) = ctx.extensions.get::<crate::preview::ApprovedState>()
+            && approved.is_reapproved()
+            && approved.expected(path).is_some()
+        {
+            return Ok(());
+        }
+        let Some(state) = Self::from_extensions(&ctx.extensions) else {
+            return Ok(());
+        };
+        let target = canonical_key_path(path);
+        let latest_sha256 = {
+            let inner = state.inner.lock();
+            inner
+                .entries
+                .iter()
+                .filter(|(k, _)| k.canonical_path == target)
+                .max_by_key(|(_, entry)| entry.order)
+                .map(|(_, entry)| entry.stamp.sha256)
+        };
+        let Some(expected_sha256) = latest_sha256 else {
+            return Ok(());
+        };
+        let Some(bytes) = current_bytes else {
+            return Err(crate::ToolResult::error(format!(
+                "{shown_path} was deleted or changed on disk since you last read it (possibly by another agent or external process). Read or inspect it again before writing; nothing was written."
+            )));
+        };
+        let actual_sha256: [u8; 32] = Sha256::digest(bytes).into();
+        if actual_sha256 != expected_sha256 {
+            return Err(crate::ToolResult::error(format!(
+                "{shown_path} has changed on disk since you last read it (modified by another agent or external process). Read it again before editing; nothing was written."
+            )));
+        }
+        Ok(())
+    }
+
     /// Returns `true` if `(path, offset, limit)` was previously recorded with the
     /// exact same fingerprint.
     pub fn check_unchanged(
@@ -336,5 +384,150 @@ mod tests {
         assert_eq!(recent[1].offset, 10);
         assert_eq!(recent[1].limit, 20);
         assert!(recent[0].order > recent[1].order);
+    }
+
+    fn ctx_with_state(dir: &Path, state: Arc<ReadFileState>) -> crate::ToolContext {
+        let ctx = crate::ToolContext {
+            working_dir: dir.to_path_buf(),
+            session_id: "read-state-test".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(crate::CostTracker::new()),
+            mcp_manager: None,
+            extensions: crate::Extensions::default(),
+        };
+        ctx.extensions.insert(state);
+        ctx
+    }
+
+    #[test]
+    fn ensure_unchanged_since_read_checks_prior_read_and_disk_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.txt");
+        std::fs::write(&file, b"v1\n").unwrap();
+
+        let state = Arc::new(ReadFileState::default());
+        let ctx = ctx_with_state(dir.path(), Arc::clone(&state));
+
+        // No prior read -> Ok even when file differs or is absent.
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v1\n"))
+                .is_ok()
+        );
+        assert!(ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", None).is_ok());
+
+        // Record a read, then check unchanged -> Ok.
+        let stamp = file_fingerprint(&file).unwrap();
+        state.record(&file, 0, 100, stamp);
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v1\n"))
+                .is_ok()
+        );
+
+        // Prior read + modified -> Err.
+        let err = ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v2\n"))
+            .unwrap_err();
+        assert!(err.is_error);
+        assert!(
+            err.content.contains("has changed on disk"),
+            "{}",
+            err.content
+        );
+
+        // Prior read + deleted -> Err.
+        let err =
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", None).unwrap_err();
+        assert!(err.is_error);
+        assert!(
+            err.content.contains("was deleted or changed on disk"),
+            "{}",
+            err.content
+        );
+
+        // Invalidated after write -> Ok even with new bytes or deleted.
+        ReadFileState::invalidate_in_ctx(&ctx, &file);
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v2\n"))
+                .is_ok()
+        );
+        assert!(ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", None).is_ok());
+    }
+
+    #[test]
+    fn ensure_unchanged_since_read_picks_highest_order_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.txt");
+        std::fs::write(&file, b"v1\n").unwrap();
+        let stamp1 = file_fingerprint(&file).unwrap();
+
+        let state = Arc::new(ReadFileState::default());
+        let ctx = ctx_with_state(dir.path(), Arc::clone(&state));
+        state.record(&file, 0, 10, stamp1);
+
+        std::fs::write(&file, b"v2\n").unwrap();
+        let stamp2 = file_fingerprint(&file).unwrap();
+        state.record(&file, 10, 20, stamp2);
+
+        // Latest window was recorded on v2, so v2 is Ok and v1 is stale.
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v2\n"))
+                .is_ok()
+        );
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "doc.txt", Some(b"v1\n"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ensure_unchanged_since_read_only_bypasses_when_reapproved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("doc.txt");
+        std::fs::write(&file, b"v1\n").unwrap();
+        let stamp1 = file_fingerprint(&file).unwrap();
+
+        let state = Arc::new(ReadFileState::default());
+        state.record(&file, 0, 100, stamp1);
+
+        // Disk moves to v2, and a non-reapproved ApprovedState is attached for v2.
+        std::fs::write(&file, b"v2\n").unwrap();
+        let preview = crate::preview::ChangePreview {
+            files: vec![crate::preview::file_change(
+                "doc.txt",
+                &file,
+                Some("v2\n"),
+                Some("v3\n"),
+            )],
+            refusal: None,
+        };
+
+        let ctx_normal = ctx_with_state(dir.path(), Arc::clone(&state));
+        ctx_normal
+            .extensions
+            .insert(crate::preview::ApprovedState::of(&preview));
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(
+                &ctx_normal,
+                &file,
+                "doc.txt",
+                Some(b"v2\n")
+            )
+            .is_err(),
+            "non-reapproved ApprovedState must not bypass ReadFileState"
+        );
+
+        let ctx_reapproved = ctx_with_state(dir.path(), Arc::clone(&state));
+        ctx_reapproved
+            .extensions
+            .insert(crate::preview::ApprovedState::of(&preview).into_reapproved());
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(
+                &ctx_reapproved,
+                &file,
+                "doc.txt",
+                Some(b"v2\n")
+            )
+            .is_ok(),
+            "re-approved ApprovedState must supersede ReadFileState"
+        );
     }
 }

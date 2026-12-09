@@ -59,21 +59,32 @@ pub(super) async fn decide_and_run(
     // Set once a hook changed the input: that input was decided again and
     // is what runs (the hook is not run a second time on its own output).
     let mut hooked = false;
+    let mut reapproved_after_stale = false;
     for _ in 0..MAX_DECISION_ROUNDS {
-        let approved = match decide(site, tool, tool_name, &input).await {
-            Decided::Run(approved) => approved,
+        let (approved, decide_reapproved) = match decide(site, tool, tool_name, &input).await {
+            Decided::Run {
+                preview,
+                reapproved,
+            } => (preview, reapproved),
             Decided::Denied(reason) => {
                 return CallRun::not_run(ToolResult::error(format!("Permission denied: {reason}")));
             }
             Decided::NotRun(reason) => return CallRun::not_run(ToolResult::error(reason)),
         };
+        let is_reapproved = reapproved_after_stale || decide_reapproved;
         if hooked {
             let mut exec_ctx = site.tool_ctx.clone();
             if let Some(change) = &approved {
-                exec_ctx.extensions = exec_ctx.extensions.with_local(ApprovedState::of(change));
+                let state = ApprovedState::of(change);
+                exec_ctx.extensions = exec_ctx.extensions.with_local(if is_reapproved {
+                    state.into_reapproved()
+                } else {
+                    state
+                });
             }
             let result = execute_admitted(tool, input.clone(), &exec_ctx).await;
             if is_stale_approval(&result) {
+                reapproved_after_stale = true;
                 continue;
             }
             return CallRun {
@@ -110,11 +121,17 @@ pub(super) async fn decide_and_run(
 
         let mut exec_ctx = site.tool_ctx.clone();
         if let Some(change) = &approved {
-            exec_ctx.extensions = exec_ctx.extensions.with_local(ApprovedState::of(change));
+            let state = ApprovedState::of(change);
+            exec_ctx.extensions = exec_ctx.extensions.with_local(if is_reapproved {
+                state.into_reapproved()
+            } else {
+                state
+            });
         }
         let result = execute_admitted(tool, effective.clone(), &exec_ctx).await;
         if is_stale_approval(&result) {
             input = effective;
+            reapproved_after_stale = true;
             continue;
         }
         return CallRun {
@@ -133,8 +150,11 @@ pub(super) async fn decide_and_run(
 #[derive(Debug)]
 enum Decided {
     /// Run it, with the change it was approved for (`None` when it has no
-    /// change to show).
-    Run(Option<ChangePreview>),
+    /// change to show) and whether a stale preview was recomputed and re-approved.
+    Run {
+        preview: Option<ChangePreview>,
+        reapproved: bool,
+    },
     /// The permission policy refused it: why.
     Denied(String),
     /// Not run for a reason of the call itself (the tool would refuse it, or
@@ -198,20 +218,20 @@ async fn decide(
             _ => {
                 return match decision {
                     PermissionDecision::Deny(reason) => Decided::Denied(reason),
-                    PermissionDecision::Allow | PermissionDecision::AllowOnce => {
-                        Decided::Run(preview)
-                    }
+                    PermissionDecision::Allow | PermissionDecision::AllowOnce => Decided::Run {
+                        preview,
+                        reapproved: stale_rounds > 0,
+                    },
                 };
             }
         }
     }
 }
 
-/// Run a tool, admitted as a writer of the workspace when it may write
-/// (level `write`, `execute` or `dangerous`): while a sub-agent works in
-/// this checkout, another agent's writing call waits for it. A delegation
-/// call holds nothing for its parent (its child does), so a parent waiting
-/// for its child cannot deadlock.
+/// Run a tool, enforcing isolated worktree read-only boundaries for
+/// writing calls (`write`, `execute`, `dangerous`, `forbidden`) other than
+/// delegation tools. Shared-workspace calls execute concurrently without a
+/// workspace-wide writer lock.
 async fn execute_admitted(
     tool: &dyn bricks_tools::Tool,
     input: serde_json::Value,
@@ -222,46 +242,14 @@ async fn execute_admitted(
         tool.permission_level_for_ctx(&input, ctx),
         L::Write | L::Execute | L::Dangerous | L::Forbidden
     ) && !crate::subagent::DELEGATION_TOOLS.contains(&tool.name());
-    if !writes {
-        return tool.execute(input, ctx).await;
-    }
-    if let Some(other) = another_agents_worktree(&input, ctx) {
+    if writes && let Some(other) = another_agents_worktree(&input, ctx) {
         return ToolResult::error(format!(
             "`{}` is in {other}'s worktree: another agent's worktree is read-only for you \
              (Read, Grep, Glob, CodeStats). Write in your own workspace.",
             other_path(&input, ctx).unwrap_or_default()
         ));
     }
-    // A child of the shared workspace takes it at its first writing call
-    // and keeps it to its end: its edits are never interleaved with
-    // another's. A child that only reads never blocks anyone.
-    if let Some(lease) = ctx.extensions.get::<crate::agents::runtime::LeaseHandle>()
-        && lease.0.writer_dir() == Some(ctx.working_dir.as_path())
-    {
-        let timeout = crate::agents::runtime::WRITER_CLAIM_TIMEOUT;
-        return match lease.0.claim_writer(timeout).await {
-            Ok(true) => tool.execute(input, ctx).await,
-            Ok(false) => ToolResult::error("cancelled while waiting for the workspace"),
-            Err(holder) => ToolResult::error(format!(
-                "the workspace stayed held by another writer ({holder}) for {}: nothing was \
-                 written. Go on reading, or try again later.",
-                bricks_types::duration::display_ms(timeout)
-            )),
-        };
-    }
-    let holder = ctx
-        .extensions
-        .get::<crate::agents::AgentIdentity>()
-        .map(|i| i.agent_id.clone())
-        .unwrap_or_else(|| "agent".into());
-    let cancel = crate::subagent::run_token(&ctx.extensions).unwrap_or_default();
-    let gate = crate::agents::admission::writers_for(&ctx.working_dir);
-    match gate.acquire(&holder, &cancel, |_| {}).await {
-        Some(_guard) => tool.execute(input, ctx).await,
-        None => {
-            ToolResult::error("cancelled while waiting for another agent writing in this workspace")
-        }
-    }
+    tool.execute(input, ctx).await
 }
 
 /// The paths a writing call names (`file_path`, `path`).
@@ -340,10 +328,8 @@ fn other_path(input: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::admission::writers_for;
     use crate::agents::runtime::{
         ActivityLease, AgentRuntime, LeaseHandle, Limits, RuntimeHandle, Scheduler,
-        WRITER_CLAIM_TIMEOUT,
     };
     use crate::agents::spawn::{AgentIdentity, SpawnInfo};
     use crate::agents::workspace::WorkspaceManager;
@@ -396,7 +382,7 @@ mod tests {
             max_concurrent: 4,
             max_depth: 3,
             max_queued: 4,
-            admission_timeout: Duration::from_secs(5),
+            admission_timeout: Some(Duration::from_secs(5)),
             background_drain: Duration::from_secs(5),
         }
     }
@@ -549,107 +535,36 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// A refused write into another worktree claims nothing in the shared
-    /// workspace either.
+    /// Shared-workspace agents can write concurrently without a workspace-wide
+    /// lock blocking them.
     #[tokio::test]
-    async fn a_refused_write_into_another_worktree_claims_no_workspace() {
-        let (_base, me, other, _) = layout();
-        let rt = runtime(&[
-            ("sub_0000", "shared", &me),
-            ("sub_0001", "worktree", &other),
-        ]);
-        let scheduler = Scheduler::new(limits());
-        let cancel = CancellationToken::new();
-        let slot = scheduler.acquire(&cancel, || {}).await.unwrap();
-        let lease = ActivityLease::shared(
-            Arc::clone(&scheduler),
-            "sub_0000".into(),
-            slot,
-            me.clone(),
-            cancel.clone(),
-        );
-        let (tool, calls) = fake(PermissionLevel::Write);
-        let r = execute_admitted(
-            &tool,
-            write_to(&other.join("src/lib.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&lease))),
-        )
-        .await;
-        assert!(r.is_error, "{}", r.content);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert!(writers_for(&me).holder().is_none(), "nothing claimed");
-        lease.release().await;
-    }
-
-    /// A shared-workspace child takes the workspace at its first writing call,
-    /// not at its first call: reads before it hold nothing.
-    #[tokio::test]
-    async fn a_shared_child_claims_the_workspace_at_its_first_write() {
+    async fn shared_workspace_agents_write_without_workspace_lock_blocking() {
         let (_base, me, _, _) = layout();
-        let rt = runtime(&[("sub_0000", "shared", &me)]);
+        let rt = runtime(&[("sub_0000", "shared", &me), ("sub_0001", "shared", &me)]);
         let scheduler = Scheduler::new(limits());
         let cancel = CancellationToken::new();
-        let slot = scheduler.acquire(&cancel, || {}).await.unwrap();
-        let lease = ActivityLease::shared(
-            Arc::clone(&scheduler),
-            "sub_0000".into(),
-            slot,
-            me.clone(),
-            cancel.clone(),
-        );
-        let c = ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&lease)));
-        let (read, read_calls) = fake(PermissionLevel::ReadOnly);
-        let r = execute_admitted(&read, write_to(&me.join("a.rs")), &c).await;
-        assert!(!r.is_error, "{}", r.content);
-        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
-        assert!(writers_for(&me).holder().is_none(), "a read holds nothing");
-        let (write, write_calls) = fake(PermissionLevel::Write);
-        let r = execute_admitted(&write, write_to(&me.join("a.rs")), &c).await;
-        assert!(!r.is_error, "{}", r.content);
-        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(writers_for(&me).holder().as_deref(), Some("sub_0000"));
-        lease.release().await;
-        assert!(writers_for(&me).holder().is_none());
-    }
-
-    /// Another writer keeps the shared workspace: the write waits the claim
-    /// timeout (virtual time here), then is refused with the holder's name and
-    /// runs nothing.
-    #[tokio::test(start_paused = true)]
-    async fn a_write_waits_for_the_shared_workspace_then_is_refused_with_its_holder() {
-        let (_base, me, _, _) = layout();
-        let rt = runtime(&[("sub_0000", "shared", &me)]);
-        let scheduler = Scheduler::new(limits());
-        let cancel = CancellationToken::new();
-        let slot = scheduler.acquire(&cancel, || {}).await.unwrap();
-        let _other = writers_for(&me)
-            .acquire("sub_0009", &cancel, |_| {})
-            .await
-            .unwrap();
-        let lease = ActivityLease::shared(
-            Arc::clone(&scheduler),
-            "sub_0000".into(),
-            slot,
-            me.clone(),
-            cancel.clone(),
-        );
+        let s0 = scheduler.acquire(&cancel, || {}).await.unwrap();
+        let s1 = scheduler.acquire(&cancel, || {}).await.unwrap();
+        let l0 = ActivityLease::new(Arc::clone(&scheduler), s0, cancel.clone());
+        let l1 = ActivityLease::new(Arc::clone(&scheduler), s1, cancel.clone());
         let (write, calls) = fake(PermissionLevel::Write);
-        let started = tokio::time::Instant::now();
-        let r = execute_admitted(
+        let r0 = execute_admitted(
             &write,
             write_to(&me.join("a.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&lease))),
+            &ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&l0))),
         )
         .await;
-        assert!(r.is_error, "{}", r.content);
-        assert!(
-            r.content.contains("sub_0009") && r.content.contains("nothing was written"),
-            "{}",
-            r.content
-        );
-        assert_eq!(started.elapsed(), WRITER_CLAIM_TIMEOUT);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        lease.release().await;
+        let r1 = execute_admitted(
+            &write,
+            write_to(&me.join("b.rs")),
+            &ctx(&rt, &me, Some("sub_0001"), Some(Arc::clone(&l1))),
+        )
+        .await;
+        assert!(!r0.is_error, "{}", r0.content);
+        assert!(!r1.is_error, "{}", r1.content);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        l0.release().await;
+        l1.release().await;
     }
 
     /// A `..` segment from the caller's own worktree into another one is
@@ -803,5 +718,60 @@ mod tests {
         assert!(executed);
         assert_eq!(asked, 1);
         assert_eq!(on_disk, "ALPHA\n");
+    }
+
+    /// Under `AllowAll` (via `decide_and_run`), a stale `ReadFileState` still
+    /// rejects an overwrite when another agent modified the file after `Read`.
+    #[tokio::test]
+    async fn decide_and_run_rejects_stale_read_when_not_reapproved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.txt");
+        std::fs::write(&path, "v1\n").unwrap();
+
+        let state_b = Arc::new(bricks_tools::ReadFileState::default());
+        let tool_ctx_b = ctx(&runtime(&[]), dir.path(), None, None);
+        tool_ctx_b.extensions.insert(Arc::clone(&state_b));
+
+        // Agent B reads v1.
+        let read_res = bricks_tools::file_read::FileReadTool
+            .execute(
+                serde_json::json!({ "file_path": "shared.txt" }),
+                &tool_ctx_b,
+            )
+            .await;
+        assert!(!read_res.is_error, "{}", read_res.content);
+
+        // Agent A modifies the file to v2 on disk before Agent B calls Write.
+        std::fs::write(&path, "v2\n").unwrap();
+
+        let policy = Policy {
+            answer: PermissionDecision::Allow,
+            asked: AtomicUsize::new(0),
+        };
+        let site = CallSite {
+            tool_id: "w1",
+            tool_ctx: &tool_ctx_b,
+            permissions: &policy,
+            hooks: &[],
+            turn: 1,
+            cumulative_cost: 0.0,
+            message_count: 0,
+        };
+        let run = decide_and_run(
+            &site,
+            &bricks_tools::file_write::FileWriteTool,
+            "Write",
+            serde_json::json!({ "file_path": "shared.txt", "content": "agent-b\n" }),
+        )
+        .await;
+        assert!(run.result.is_error, "expected stale-read rejection");
+        assert!(
+            run.result
+                .content
+                .contains("has changed on disk since you last read it"),
+            "{}",
+            run.result.content
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "v2\n");
     }
 }

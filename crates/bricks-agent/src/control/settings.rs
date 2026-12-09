@@ -19,14 +19,14 @@ use serde::{Deserialize, Serialize};
 
 /// Default for [`AgentSettings::retry_after_max_wait_ms`].
 pub const RETRY_AFTER_MAX_WAIT_MS: u64 = 60_000;
-/// Default for [`AgentSettings::stream_idle_timeout_ms`] (240 seconds).
-pub const STREAM_IDLE_TIMEOUT_MS: u64 = 240_000;
-/// Default for [`AgentSettings::response_timeout_ms`] (90 seconds).
-pub const RESPONSE_TIMEOUT_MS: u64 = 90_000;
-/// Minimum allowed timeout in milliseconds (1 second).
-pub const MIN_AGENT_TIMEOUT_MS: u64 = 1_000;
-/// Maximum allowed timeout in milliseconds (30 minutes).
-pub const MAX_AGENT_TIMEOUT_MS: u64 = 1_800_000;
+/// Default for [`AgentSettings::stream_idle_timeout_secs`] (240 seconds).
+pub const STREAM_IDLE_TIMEOUT_SECS: u64 = 240;
+/// Default for [`AgentSettings::response_timeout_secs`] (90 seconds).
+pub const RESPONSE_TIMEOUT_SECS: u64 = 90;
+/// Minimum allowed timeout in seconds (1 second).
+pub const MIN_AGENT_TIMEOUT_SECS: u64 = 1;
+/// Maximum allowed timeout in seconds (1 hour loop-guard).
+pub const MAX_AGENT_TIMEOUT_SECS: u64 = 3_600;
 
 /// `[agent]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,10 +40,10 @@ pub struct AgentSettings {
     /// longer one is not waited for: no retry is sent, and the error says
     /// why. `0`: no server-asked wait at all.
     pub retry_after_max_wait_ms: u64,
-    /// Maximum time with no stream event before considering a stream stalled.
-    pub stream_idle_timeout_ms: u64,
-    /// Maximum time waiting for initial response headers from a provider.
-    pub response_timeout_ms: u64,
+    /// Maximum time (in seconds) with no stream event before considering a stream stalled.
+    pub stream_idle_timeout_secs: u64,
+    /// Maximum time (in seconds) waiting for initial response headers from a provider.
+    pub response_timeout_secs: u64,
 }
 
 impl Default for AgentSettings {
@@ -53,8 +53,8 @@ impl Default for AgentSettings {
             reasoning: None,
             max_tokens: None,
             retry_after_max_wait_ms: RETRY_AFTER_MAX_WAIT_MS,
-            stream_idle_timeout_ms: STREAM_IDLE_TIMEOUT_MS,
-            response_timeout_ms: RESPONSE_TIMEOUT_MS,
+            stream_idle_timeout_secs: STREAM_IDLE_TIMEOUT_SECS,
+            response_timeout_secs: RESPONSE_TIMEOUT_SECS,
         }
     }
 }
@@ -68,6 +68,8 @@ pub(crate) struct FileAgent {
     reasoning: Option<String>,
     max_tokens: Option<u32>,
     retry_after_max_wait_ms: Option<u64>,
+    stream_idle_timeout_secs: Option<serde_json::Value>,
+    response_timeout_secs: Option<serde_json::Value>,
     stream_idle_timeout_ms: Option<serde_json::Value>,
     response_timeout_ms: Option<serde_json::Value>,
 }
@@ -114,16 +116,20 @@ pub(crate) fn from_json_doc_with_diagnostics(
                 "agent: model `{m}` must be `provider_id/model_id` as in ~/.bricks/config.json"
             ));
         }
-        let stream_idle_timeout_ms = parse_timeout_ms(
+        let stream_idle_timeout_secs = parse_timeout_secs(
+            "stream_idle_timeout_secs",
+            f.stream_idle_timeout_secs,
             "stream_idle_timeout_ms",
             f.stream_idle_timeout_ms,
-            STREAM_IDLE_TIMEOUT_MS,
+            STREAM_IDLE_TIMEOUT_SECS,
             &mut diagnostics,
         );
-        let response_timeout_ms = parse_timeout_ms(
+        let response_timeout_secs = parse_timeout_secs(
+            "response_timeout_secs",
+            f.response_timeout_secs,
             "response_timeout_ms",
             f.response_timeout_ms,
-            RESPONSE_TIMEOUT_MS,
+            RESPONSE_TIMEOUT_SECS,
             &mut diagnostics,
         );
         agent = AgentSettings {
@@ -131,39 +137,62 @@ pub(crate) fn from_json_doc_with_diagnostics(
             reasoning: f.reasoning,
             max_tokens: f.max_tokens,
             retry_after_max_wait_ms: f.retry_after_max_wait_ms.unwrap_or(RETRY_AFTER_MAX_WAIT_MS),
-            stream_idle_timeout_ms,
-            response_timeout_ms,
+            stream_idle_timeout_secs,
+            response_timeout_secs,
         };
     }
     Ok((agent, diagnostics))
 }
 
-fn parse_timeout_ms(
+fn parse_timeout_secs(
     key: &str,
-    raw: Option<serde_json::Value>,
-    default_ms: u64,
+    raw_secs: Option<serde_json::Value>,
+    legacy_key: &str,
+    raw_ms: Option<serde_json::Value>,
+    default_secs: u64,
     diagnostics: &mut Vec<String>,
 ) -> u64 {
-    let Some(val) = raw.filter(|v| !v.is_null()) else {
-        return default_ms;
-    };
-    match val.as_u64() {
-        Some(ms) if (MIN_AGENT_TIMEOUT_MS..=MAX_AGENT_TIMEOUT_MS).contains(&ms) => ms,
-        Some(ms) => {
-            diagnostics.push(format!(
-                "agent.{key} must be between {MIN_AGENT_TIMEOUT_MS} and {MAX_AGENT_TIMEOUT_MS} ms \
-                 (got {ms}; default {default_ms} ms used)"
-            ));
-            default_ms
-        }
-        None => {
-            diagnostics.push(format!(
-                "agent.{key} must be an integer between {MIN_AGENT_TIMEOUT_MS} and \
-                 {MAX_AGENT_TIMEOUT_MS} ms (default {default_ms} ms used)"
-            ));
-            default_ms
-        }
+    if let Some(val) = raw_secs.filter(|v| !v.is_null()) {
+        return match val.as_u64() {
+            Some(secs) if (MIN_AGENT_TIMEOUT_SECS..=MAX_AGENT_TIMEOUT_SECS).contains(&secs) => secs,
+            Some(secs) => {
+                diagnostics.push(format!(
+                    "agent.{key} must be between {MIN_AGENT_TIMEOUT_SECS} and {MAX_AGENT_TIMEOUT_SECS} secs \
+                     (got {secs}; default {default_secs} secs used)"
+                ));
+                default_secs
+            }
+            None => {
+                diagnostics.push(format!(
+                    "agent.{key} must be an integer between {MIN_AGENT_TIMEOUT_SECS} and \
+                     {MAX_AGENT_TIMEOUT_SECS} secs (default {default_secs} secs used)"
+                ));
+                default_secs
+            }
+        };
     }
+    if let Some(val) = raw_ms.filter(|v| !v.is_null()) {
+        let min_ms = MIN_AGENT_TIMEOUT_SECS * 1000;
+        let max_ms = MAX_AGENT_TIMEOUT_SECS * 1000;
+        return match val.as_u64() {
+            Some(ms) if (min_ms..=max_ms).contains(&ms) => ms.div_ceil(1000),
+            Some(ms) => {
+                diagnostics.push(format!(
+                    "agent.{legacy_key} must be between {min_ms} and {max_ms} ms \
+                     (got {ms}; default {default_secs} secs used)"
+                ));
+                default_secs
+            }
+            None => {
+                diagnostics.push(format!(
+                    "agent.{legacy_key} must be an integer between {min_ms} and \
+                     {max_ms} ms (default {default_secs} secs used)"
+                ));
+                default_secs
+            }
+        };
+    }
+    default_secs
 }
 
 #[cfg(test)]

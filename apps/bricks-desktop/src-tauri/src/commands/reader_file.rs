@@ -1,116 +1,142 @@
-//! The reader of a conversation: read-only windows of the files it names (a
-//! message reference, an edit, a run summary). A file is read in the workspace
-//! of the agent that named it, or in the project folder of the session when no
-//! agent is given. Nothing is written, run or opened.
+//! Unified read-only file viewer and Finder reveal for projects, conversations,
+//! sub-agent workspaces, and external absolute paths (`reader_file_read`,
+//! `reader_file_reveal`).
 //!
-//! A path is relative to that workspace (no `..`), or absolute and inside it.
-//! Once every symbolic link is followed, the file must still be inside the
-//! workspace, except for an absolute path to a supported document outside the
-//! workspace. The window itself is the one of `project_file_read`: the whole
-//! file, `READ_LIMIT` bytes read at most, binary and non UTF-8 content
-//! refused (except supported documents, which are extracted as Markdown). The
-//! file can also be revealed in the Finder, nothing more.
+//! Root resolution prefers an open session's sub-agent workspace when both
+//! `session_id` and `agent_id` are provided, then the open session's project
+//! folder when `session_id` is provided, then `project_id`'s folder when
+//! provided, and otherwise `None`.
+//!
+//! Relative paths stay strictly confined to that root (no `..`, no symbolic
+//! links leaving the root). Validated absolute paths are allowed in read-only
+//! mode (never reading more than `READ_LIMIT` bytes, refusing binary and non
+//! UTF-8 content, or extracting Markdown for supported documents) and reveal
+//! their deepest existing canonical ancestor.
 
-use crate::commands::agent_file::{agent_root_of, candidate_of, resolve_reveal_target};
+use crate::commands::agent_file::{
+    agent_root_of, resolve_absolute_reveal_target, resolve_reveal_target,
+};
 use crate::commands::inspect::open_or_not_found;
-use crate::commands::project_file::{canonical_or_missing, canonical_root, read_target};
+use crate::commands::project_file::read_any_window;
 use crate::contract::{IpcErrorCode, IpcResult, ProjectFileWindow};
 use crate::engine::AppState;
 use crate::i18n::{msg, tr};
-use crate::services::{error, invalid, join_error, not_found};
-use serde::{Deserialize, Serialize};
+use crate::services::{error, invalid, join_error};
 use std::path::{Path, PathBuf};
 use tauri::State;
 use tauri::opener::OpenerExt;
 
-/// A window of a file read by the reader: the window of `project_file_read`,
-/// and the canonical absolute path of the file (every link followed). The
-/// canonical path is what identifies the file in the reader.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReaderFileWindow {
-    #[serde(flatten)]
-    pub window: ProjectFileWindow,
-    /// The file itself, canonical: links followed, absolute.
-    pub absolute: String,
-}
-
-/// The folder a reader path is resolved from. An agent (`agent_id` not empty)
-/// works in the workspace the engine recorded for it: the project folder when
-/// shared, its worktree root when isolated. Without an agent, the project folder
-/// of the session. The session must be open, and an agent must belong to it.
-pub(crate) fn reader_root(
+/// Resolves the root folder for a file read or reveal:
+/// 1. `session_id` + `agent_id` (both non-empty): the agent's workspace root.
+/// 2. `session_id` (non-empty): the open session's project folder.
+/// 3. `project_id` (non-empty): the registered project folder.
+/// 4. Otherwise: `None` (only validated absolute paths are accepted).
+pub(crate) fn resolve_file_root(
     state: &AppState,
-    session_id: &str,
+    project_id: Option<&str>,
+    session_id: Option<&str>,
     agent_id: Option<&str>,
-) -> IpcResult<PathBuf> {
-    match agent_id.filter(|id| !id.is_empty()) {
-        Some(agent) => agent_root_of(state, session_id, agent),
-        None => {
-            let entry = open_or_not_found(state, session_id)?;
-            state.project_path(&entry.project_id)
+) -> IpcResult<Option<PathBuf>> {
+    let session = session_id.filter(|id| !id.is_empty());
+    let agent = agent_id.filter(|id| !id.is_empty());
+    let project = project_id.filter(|id| !id.is_empty());
+    match (session, agent, project) {
+        (Some(sid), Some(aid), _) => Ok(Some(agent_root_of(state, sid, aid)?)),
+        (Some(sid), None, _) => {
+            let entry = open_or_not_found(state, sid)?;
+            Ok(Some(state.project_path(&entry.project_id)?))
         }
+        (None, _, Some(pid)) => Ok(Some(state.project_path(pid)?)),
+        (None, _, None) => Ok(None),
     }
 }
 
-/// The window of `path` (relative to `root`, or absolute inside it, or an
-/// absolute path to a supported document outside `root`) asked by `line` and
-/// `end_line` (see `project_file_read`). `root` is the workspace of the agent,
-/// or the project folder.
+/// Resolves the root folder for `path`: when no session is named and `path` is
+/// already absolute, an unknown or stale `project_id` falls back to `None` so
+/// external absolute paths can still be inspected.
+fn resolve_file_root_for_path(
+    state: &AppState,
+    project_id: Option<&str>,
+    session_id: Option<&str>,
+    agent_id: Option<&str>,
+    path: &str,
+) -> IpcResult<Option<PathBuf>> {
+    let session = session_id.filter(|id| !id.is_empty());
+    if session.is_none() && Path::new(path).is_absolute() {
+        return Ok(project_id
+            .filter(|id| !id.is_empty())
+            .and_then(|pid| state.project_path(pid).ok()));
+    }
+    resolve_file_root(state, project_id, session_id, agent_id)
+}
+
+/// Reads a window of `path` relative to `root` (when `Some`) or as a
+/// validated read-only absolute path (`read_any_window`).
 pub fn read_in_root(
-    root: &Path,
+    root: Option<&Path>,
     path: &str,
     line: Option<u32>,
     end_line: Option<u32>,
-) -> IpcResult<ReaderFileWindow> {
-    let root = canonical_root(root, &tr!(msg::THE_READING_FOLDER))?;
-    let candidate = candidate_of(&root, path)?;
-    let target = canonical_or_missing(&candidate, path)?
-        .ok_or_else(|| not_found(tr!(msg::NO_LONGER_EXISTS_THE_FILE_WAS, path = path)))?;
-    if !target.starts_with(&root) {
-        let allowed_doc = Path::new(path).is_absolute() && bricks_docs::is_document_file(&target);
-        if !allowed_doc {
-            return Err(invalid(tr!(msg::LEAVES_THE_WORKSPACE_REFUSED, path = path)));
-        }
-    }
-    let window = read_target(&target, path, line, end_line)?;
-    Ok(ReaderFileWindow {
-        window,
-        absolute: target.to_string_lossy().into_owned(),
-    })
+) -> IpcResult<ProjectFileWindow> {
+    read_any_window(root, path, line, end_line)
 }
 
-/// Reads a window of a file for the reader of the open session `session_id`:
-/// in the workspace of `agent_id` when given, else in the project folder.
+/// Resolves what to reveal in the file manager for `path`: relative paths stay
+/// confined to `root` (`resolve_reveal_target`), while validated absolute paths
+/// resolve their deepest existing canonical ancestor.
+pub fn resolve_reveal_in_root(root: Option<&Path>, path: &str) -> IpcResult<PathBuf> {
+    if Path::new(path).is_absolute() {
+        return resolve_absolute_reveal_target(path);
+    }
+    let root = root.ok_or_else(|| invalid(tr!(msg::INVALID_PATH_IT_MUST_BE_RELATIVE)))?;
+    resolve_reveal_target(root, path)
+}
+
+/// Reads a window of a file: in the sub-agent's workspace (`session_id` +
+/// `agent_id`), in the open session's project (`session_id`), in `project_id`,
+/// or as a read-only absolute path when no root applies.
 #[tauri::command]
 pub async fn reader_file_read(
     state: State<'_, AppState>,
-    session_id: String,
+    project_id: Option<String>,
+    session_id: Option<String>,
     agent_id: Option<String>,
     path: String,
     line: Option<u32>,
     end_line: Option<u32>,
-) -> IpcResult<ReaderFileWindow> {
-    let root = reader_root(&state, &session_id, agent_id.as_deref())?;
-    tokio::task::spawn_blocking(move || read_in_root(&root, &path, line, end_line))
+) -> IpcResult<ProjectFileWindow> {
+    let root = resolve_file_root_for_path(
+        &state,
+        project_id.as_deref(),
+        session_id.as_deref(),
+        agent_id.as_deref(),
+        &path,
+    )?;
+    tokio::task::spawn_blocking(move || read_in_root(root.as_deref(), &path, line, end_line))
         .await
         .map_err(join_error)?
 }
 
-/// Reveals in the Finder a file of the reader of the open session `session_id`,
-/// resolved like `reader_file_read`; a deleted file reveals its nearest existing
-/// folder. Nothing is opened or run.
+/// Reveals in the Finder/file manager a file resolved like `reader_file_read`;
+/// a deleted file reveals its nearest existing folder. Nothing is opened or run.
 #[tauri::command]
 pub async fn reader_file_reveal(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    session_id: String,
+    project_id: Option<String>,
+    session_id: Option<String>,
     agent_id: Option<String>,
     path: String,
 ) -> IpcResult<()> {
-    let root = reader_root(&state, &session_id, agent_id.as_deref())?;
+    let root = resolve_file_root_for_path(
+        &state,
+        project_id.as_deref(),
+        session_id.as_deref(),
+        agent_id.as_deref(),
+        &path,
+    )?;
     tokio::task::spawn_blocking(move || {
-        let target = resolve_reveal_target(&root, &path)?;
+        let target = resolve_reveal_in_root(root.as_deref(), &path)?;
         app.opener()
             .reveal_item_in_dir(&target)
             .map_err(|e| error(IpcErrorCode::Io, tr!(msg::COULD_NOT_SHOW_IT_IN_THE, e = e)))
@@ -124,7 +150,9 @@ mod tests {
     use super::*;
     use crate::commands::agent_file::agent_root;
     use crate::commands::project_file::READ_LIMIT;
-    use crate::contract::{IpcError, IpcErrorCode};
+    use crate::contract::{IpcError, IpcErrorCode, OpenSessionRequest};
+    use bricks_provider::ProviderRegistry;
+    use std::sync::Arc;
 
     fn folder() -> tempfile::TempDir {
         tempfile::tempdir().expect("temporary folder")
@@ -153,35 +181,53 @@ mod tests {
     fn a_relative_path_reads_the_file_and_gives_its_canonical_path() {
         let dir = folder();
         write(dir.path(), "src/a.rs", b"fn a() {}\n");
-        let read = read_in_root(dir.path(), "src/a.rs", None, None).unwrap();
-        assert_eq!(read.window.path, "src/a.rs");
-        assert_eq!(read.window.lines, ["fn a() {}"]);
-        assert_eq!(read.window.language.as_deref(), Some("rust"));
+        let read = read_in_root(Some(dir.path()), "src/a.rs", None, None).unwrap();
+        assert_eq!(read.path, "src/a.rs");
+        assert_eq!(read.lines, ["fn a() {}"]);
+        assert_eq!(read.language.as_deref(), Some("rust"));
         let canonical = std::fs::canonicalize(dir.path().join("src/a.rs")).unwrap();
         assert_eq!(read.absolute, canonical.to_string_lossy());
     }
 
     #[test]
-    fn an_absolute_path_inside_the_root_is_accepted_in_any_spelling() {
+    fn an_absolute_path_inside_the_root_is_accepted_and_normalized() {
         let dir = folder();
         write(dir.path(), "src/a.rs", b"a\n");
         // The root as given is not canonical on macOS (a symbolic link in /var).
         let absolute = dir.path().join("src/a.rs");
-        let read = read_in_root(dir.path(), absolute.to_str().unwrap(), None, None).unwrap();
+        let read = read_in_root(Some(dir.path()), absolute.to_str().unwrap(), None, None).unwrap();
         let canonical = std::fs::canonicalize(&absolute).unwrap();
         assert_eq!(read.absolute, canonical.to_string_lossy());
-        assert_eq!(read.window.lines, ["a"]);
+        assert_eq!(read.path, "src/a.rs");
+        assert_eq!(read.lines, ["a"]);
     }
 
     #[test]
-    fn an_absolute_path_outside_the_root_is_refused() {
+    fn an_absolute_path_outside_the_root_or_with_no_root_is_allowed_read_only() {
         let dir = folder();
         let outside = folder();
-        write(outside.path(), "secret.txt", b"secret\n");
-        let path = outside.path().join("secret.txt");
-        let (code, message) = code_of(read_in_root(dir.path(), path.to_str().unwrap(), None, None));
+        write(outside.path(), "other.ts", b"const x = 1;\n");
+        write(outside.path(), "notes.md", b"# note\n");
+        let ts_path = outside.path().join("other.ts");
+        let ts_canonical = std::fs::canonicalize(&ts_path).unwrap();
+
+        let with_root =
+            read_in_root(Some(dir.path()), ts_path.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(with_root.path, ts_canonical.to_string_lossy());
+        assert_eq!(with_root.absolute, ts_canonical.to_string_lossy());
+        assert_eq!(with_root.lines, ["const x = 1;"]);
+        assert_eq!(with_root.language.as_deref(), Some("typescript"));
+
+        let md_path = outside.path().join("notes.md");
+        let md_canonical = std::fs::canonicalize(&md_path).unwrap();
+        let without_root = read_in_root(None, md_path.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(without_root.path, md_canonical.to_string_lossy());
+        assert_eq!(without_root.absolute, md_canonical.to_string_lossy());
+        assert_eq!(without_root.lines, ["# note"]);
+        assert_eq!(without_root.language.as_deref(), Some("markdown"));
+
+        let (code, _) = code_of(read_in_root(None, "src/a.rs", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
-        assert!(message.contains("leaves the workspace"), "{message}");
     }
 
     #[test]
@@ -197,11 +243,11 @@ mod tests {
             "",
             "./src/a.rs",
         ] {
-            let (code, _) = code_of(read_in_root(dir.path(), path, None, None));
+            let (code, _) = code_of(read_in_root(Some(dir.path()), path, None, None));
             assert_eq!(code, IpcErrorCode::Invalid, "refused: {path:?}");
         }
         let escaping = format!("{}/../secret.txt", dir.path().display());
-        let (code, _) = code_of(read_in_root(dir.path(), &escaping, None, None));
+        let (code, _) = code_of(read_in_root(Some(dir.path()), &escaping, None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
     }
 
@@ -216,9 +262,9 @@ mod tests {
             dir.path().join("lien.txt"),
         )
         .unwrap();
-        let (code, message) = code_of(read_in_root(dir.path(), "lien.txt", None, None));
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "lien.txt", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
-        assert!(message.contains("leaves the workspace"), "{message}");
+        assert!(message.contains("leaves the project"), "{message}");
     }
 
     #[cfg(unix)]
@@ -231,21 +277,31 @@ mod tests {
             dir.path().join("alias.md"),
         )
         .unwrap();
-        let read = read_in_root(dir.path(), "alias.md", None, None).unwrap();
+        let read = read_in_root(Some(dir.path()), "alias.md", None, None).unwrap();
         let target = std::fs::canonicalize(dir.path().join("real/notes.md")).unwrap();
         assert_eq!(read.absolute, target.to_string_lossy());
-        assert_eq!(read.window.lines, ["# titre"]);
-        assert_eq!(read.window.language.as_deref(), Some("markdown"));
+        assert_eq!(read.lines, ["# titre"]);
+        assert_eq!(read.language.as_deref(), Some("markdown"));
     }
 
     #[test]
     fn a_deleted_file_is_not_found_with_a_clear_message() {
         let dir = folder();
         write(dir.path(), "src/a.rs", b"a\n");
-        let (code, message) = code_of(read_in_root(dir.path(), "src/supprime.rs", None, None));
+        let (code, message) = code_of(read_in_root(
+            Some(dir.path()),
+            "src/supprime.rs",
+            None,
+            None,
+        ));
         assert_eq!(code, IpcErrorCode::NotFound);
-        assert!(message.contains("no longer exists"), "{message}");
-        let (code, _) = code_of(read_in_root(dir.path(), "src/a.rs/encore", None, None));
+        assert!(message.contains("doesn’t exist"), "{message}");
+        let (code, _) = code_of(read_in_root(
+            Some(dir.path()),
+            "src/a.rs/encore",
+            None,
+            None,
+        ));
         assert_eq!(
             code,
             IpcErrorCode::NotFound,
@@ -257,7 +313,7 @@ mod tests {
     fn a_folder_is_not_a_file() {
         let dir = folder();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
-        let (code, message) = code_of(read_in_root(dir.path(), "src", None, None));
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "src", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
         assert!(message.contains("isn’t a file"), "{message}");
     }
@@ -267,10 +323,10 @@ mod tests {
         let dir = folder();
         write(dir.path(), "image.dat", b"PNG\0\x01\x02 texte");
         write(dir.path(), "latin.txt", b"caf\xe9\n");
-        let (code, message) = code_of(read_in_root(dir.path(), "image.dat", None, None));
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "image.dat", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
         assert!(message.contains("binary file"), "{message}");
-        let (code, message) = code_of(read_in_root(dir.path(), "latin.txt", None, None));
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "latin.txt", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
         assert!(message.contains("UTF-8"), "{message}");
     }
@@ -281,35 +337,30 @@ mod tests {
         let line = format!("{}\n", "x".repeat(99));
         let content = line.repeat(3 * 1024 * 1024 / line.len());
         write(dir.path(), "large.log", content.as_bytes());
-        let read = read_in_root(dir.path(), "large.log", None, None).unwrap();
-        assert!(read.window.truncated, "the read limit cut the file");
+        let read = read_in_root(Some(dir.path()), "large.log", None, None).unwrap();
+        assert!(read.truncated, "the read limit cut the file");
         // No line cap: every line within the read limit is in the window.
-        assert_eq!(read.window.lines.len() as u32, read.window.total_lines);
+        assert_eq!(read.lines.len() as u32, read.total_lines);
         let read_lines = u32::try_from(READ_LIMIT / line.len() as u64).unwrap();
-        assert!(
-            read.window.total_lines + 2 >= read_lines && read.window.total_lines <= read_lines + 1
-        );
+        assert!(read.total_lines + 2 >= read_lines && read.total_lines <= read_lines + 1);
         // Asking for a range further down gives the same whole window, with the same flag.
-        let later = read_in_root(dir.path(), "large.log", Some(1000), Some(1500)).unwrap();
-        assert_eq!(later.window.start, 1);
-        assert!(later.window.truncated);
+        let later = read_in_root(Some(dir.path()), "large.log", Some(1000), Some(1500)).unwrap();
+        assert_eq!(later.start, 1);
+        assert!(later.truncated);
     }
 
     #[test]
-    fn windows_follow_the_line_numbers_of_project_file_read() {
+    fn windows_follow_the_line_numbers_of_reader_file_read() {
         let dir = folder();
         write(dir.path(), "big.txt", &numbered(1000));
         // No line cap: a line or a range opens the whole file, its numbers unchanged.
-        let centred = read_in_root(dir.path(), "big.txt", Some(500), None).unwrap();
-        assert_eq!(
-            (centred.window.start, centred.window.lines.len()),
-            (1, 1000)
-        );
-        let paged = read_in_root(dir.path(), "big.txt", Some(401), Some(800)).unwrap();
-        assert_eq!(paged.window.start, 1);
-        assert_eq!(paged.window.lines[400], "ligne 401");
-        assert_eq!(paged.window.lines[799], "ligne 800");
-        let (code, message) = code_of(read_in_root(dir.path(), "big.txt", Some(1001), None));
+        let centred = read_in_root(Some(dir.path()), "big.txt", Some(500), None).unwrap();
+        assert_eq!((centred.start, centred.lines.len()), (1, 1000));
+        let paged = read_in_root(Some(dir.path()), "big.txt", Some(401), Some(800)).unwrap();
+        assert_eq!(paged.start, 1);
+        assert_eq!(paged.lines[400], "ligne 401");
+        assert_eq!(paged.lines[799], "ligne 800");
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "big.txt", Some(1001), None));
         assert_eq!(code, IpcErrorCode::Invalid);
         assert!(message.contains("is past the end"), "{message}");
     }
@@ -318,8 +369,8 @@ mod tests {
     fn spaces_and_unicode_in_names_work() {
         let dir = folder();
         write(dir.path(), "dossier é/été élève.md", "été\n".as_bytes());
-        let read = read_in_root(dir.path(), "dossier é/été élève.md", None, None).unwrap();
-        assert_eq!(read.window.lines, ["été"]);
+        let read = read_in_root(Some(dir.path()), "dossier é/été élève.md", None, None).unwrap();
+        assert_eq!(read.lines, ["été"]);
         assert!(
             read.absolute.ends_with("dossier é/été élève.md"),
             "{}",
@@ -332,18 +383,18 @@ mod tests {
         let dir = folder();
         write(dir.path(), "a/notes.md", b"premier\n");
         write(dir.path(), "b/notes.md", b"second\n");
-        let first = read_in_root(dir.path(), "a/notes.md", None, None).unwrap();
-        let second = read_in_root(dir.path(), "b/notes.md", None, None).unwrap();
+        let first = read_in_root(Some(dir.path()), "a/notes.md", None, None).unwrap();
+        let second = read_in_root(Some(dir.path()), "b/notes.md", None, None).unwrap();
         assert_ne!(first.absolute, second.absolute);
-        assert_eq!(first.window.lines, ["premier"]);
-        assert_eq!(second.window.lines, ["second"]);
+        assert_eq!(first.lines, ["premier"]);
+        assert_eq!(second.lines, ["second"]);
     }
 
     #[test]
     fn a_missing_root_is_reported_as_folder_missing() {
         let dir = folder();
         let gone = dir.path().join("disparu");
-        let (code, _) = code_of(read_in_root(&gone, "src/a.rs", None, None));
+        let (code, _) = code_of(read_in_root(Some(&gone), "src/a.rs", None, None));
         assert_eq!(code, IpcErrorCode::FolderMissing);
     }
 
@@ -359,60 +410,142 @@ mod tests {
         let isolated =
             agent_root("worktree", project_str, Some(("kept", worktree.path()))).unwrap();
         assert_eq!(
-            read_in_root(&shared, "src/a.rs", None, None)
+            read_in_root(Some(&shared), "src/a.rs", None, None)
                 .unwrap()
-                .window
                 .lines,
             ["projet"]
         );
         assert_eq!(
-            read_in_root(&isolated, "src/a.rs", None, None)
+            read_in_root(Some(&isolated), "src/a.rs", None, None)
                 .unwrap()
-                .window
                 .lines,
             ["worktree"]
         );
-        let (code, _) = code_of(read_in_root(&shared, "src/seulement.rs", None, None));
+        let (code, _) = code_of(read_in_root(Some(&shared), "src/seulement.rs", None, None));
         assert_eq!(code, IpcErrorCode::NotFound, "the project has no such file");
-        // An absolute path of the worktree is read from the worktree root only.
         let absolute = worktree.path().join("src/seulement.rs");
-        let (code, _) = code_of(read_in_root(
-            &shared,
-            absolute.to_str().unwrap(),
-            None,
-            None,
-        ));
-        assert_eq!(code, IpcErrorCode::Invalid);
-        let read = read_in_root(&isolated, absolute.to_str().unwrap(), None, None).unwrap();
-        assert_eq!(read.window.lines, ["isole"]);
+        let read = read_in_root(Some(&isolated), absolute.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(read.path, "src/seulement.rs");
+        assert_eq!(read.lines, ["isole"]);
     }
 
     #[test]
-    fn an_unopened_session_or_agent_is_not_found() {
+    fn resolve_file_root_handles_project_only_none_and_unopened_session() {
         let home = folder();
         let work = folder();
         let state = AppState::assemble(
             home.path().to_path_buf(),
             Err("aucun registre dans ce test".into()),
         );
-        state
+        let project = state
             .projects
             .add(work.path().to_str().unwrap())
             .expect("project folder");
-        let (code, message) = code_of(reader_root(&state, "absente", None));
+
+        assert_eq!(resolve_file_root(&state, None, None, None).unwrap(), None);
+        assert_eq!(
+            resolve_file_root(&state, Some(""), Some(""), Some("")).unwrap(),
+            None
+        );
+
+        let by_project = resolve_file_root(&state, Some(&project.id), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&by_project).unwrap(),
+            std::fs::canonicalize(work.path()).unwrap()
+        );
+
+        let (code, _) = code_of(resolve_file_root(&state, Some("inconnu"), None, None));
+        assert_eq!(code, IpcErrorCode::NotFound);
+
+        let fallback = resolve_file_root_for_path(
+            &state,
+            Some("inconnu"),
+            None,
+            None,
+            work.path().join("a.rs").to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fallback, None);
+
+        let (code, message) = code_of(resolve_file_root(&state, None, Some("absente"), None));
         assert_eq!(code, IpcErrorCode::NotFound);
         assert!(message.contains("isn’t open"), "{message}");
-        let (code, _) = code_of(reader_root(&state, "absente", Some("agent-1")));
+        let (code, _) = code_of(resolve_file_root(
+            &state,
+            None,
+            Some("absente"),
+            Some("agent-1"),
+        ));
         assert_eq!(code, IpcErrorCode::NotFound);
-        let (code, _) = code_of(reader_root(&state, "absente", Some("")));
+        let (code, _) = code_of(resolve_file_root(&state, None, Some("absente"), Some("")));
         assert_eq!(code, IpcErrorCode::NotFound, "an empty agent is no agent");
+    }
+
+    #[tokio::test]
+    async fn resolve_file_root_resolves_open_session_and_rejects_unknown_agent() {
+        let home = folder();
+        let wd_dir = folder();
+        let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
+        let registry = ProviderRegistry::from_json_str(
+            &serde_json::json!({
+                "schema_version": 1,
+                "providers": [{
+                    "id": "p",
+                    "name": "Test provider",
+                    "endpoint": "https://api.example.com/v1",
+                    "protocol": "chat_completions",
+                    "auth": "none",
+                    "models": [{
+                        "id": "m",
+                        "name": "Test model",
+                        "api_model": "vendor-m",
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                        "streaming": true,
+                        "limits": { "max_input_tokens": 96000, "max_output_tokens": 8000 }
+                    }]
+                }]
+            })
+            .to_string(),
+            "test",
+        )
+        .expect("registry");
+        let state = AppState::assemble(home.path().to_path_buf(), Ok(Arc::new(registry)));
+        let project_id = state.projects.add(wd.to_str().unwrap()).unwrap().id;
+        let opened = state
+            .open_session(OpenSessionRequest {
+                project_id,
+                session_id: None,
+                model: Some("p/m".into()),
+                reasoning: None,
+            })
+            .await
+            .expect("open session");
+        let session_id = opened.session.id;
+
+        let by_session = resolve_file_root(&state, None, Some(&session_id), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::canonicalize(&by_session).unwrap(), wd);
+
+        let (code, _) = code_of(resolve_file_root(
+            &state,
+            None,
+            Some(&session_id),
+            Some("agent_absent"),
+        ));
+        assert_eq!(code, IpcErrorCode::NotFound);
+
+        let _ = state.close_session(&session_id, false).await;
     }
 
     #[test]
     fn the_window_serializes_with_its_canonical_path_next_to_the_window_fields() {
         let dir = folder();
         write(dir.path(), "a.md", b"# a\n");
-        let read = read_in_root(dir.path(), "a.md", None, None).unwrap();
+        let read = read_in_root(Some(dir.path()), "a.md", None, None).unwrap();
         let json = serde_json::to_value(&read).unwrap();
         for key in [
             "path",
@@ -444,12 +577,12 @@ mod tests {
             },
         )
         .unwrap();
-        let read = read_in_root(dir.path(), "notes.docx", None, None).unwrap();
-        assert_eq!(read.window.language.as_deref(), Some("markdown"));
+        let read = read_in_root(Some(dir.path()), "notes.docx", None, None).unwrap();
+        assert_eq!(read.language.as_deref(), Some("markdown"));
         assert!(
-            read.window.lines.join("\n").contains("Reader preview body"),
+            read.lines.join("\n").contains("Reader preview body"),
             "{:?}",
-            read.window.lines
+            read.lines
         );
         let canonical = std::fs::canonicalize(&path).unwrap();
         assert_eq!(read.absolute, canonical.to_string_lossy());
@@ -472,15 +605,12 @@ mod tests {
             },
         )
         .unwrap();
-        let read = read_in_root(dir.path(), path.to_str().unwrap(), None, None).unwrap();
-        assert_eq!(read.window.language.as_deref(), Some("markdown"));
+        let read = read_in_root(Some(dir.path()), path.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(read.language.as_deref(), Some("markdown"));
         assert!(
-            read.window
-                .lines
-                .join("\n")
-                .contains("External desktop doc"),
+            read.lines.join("\n").contains("External desktop doc"),
             "{:?}",
-            read.window.lines
+            read.lines
         );
         let canonical = std::fs::canonicalize(&path).unwrap();
         assert_eq!(read.absolute, canonical.to_string_lossy());
@@ -505,8 +635,57 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(&path, dir.path().join("lien.docx")).unwrap();
-        let (code, message) = code_of(read_in_root(dir.path(), "lien.docx", None, None));
+        let (code, message) = code_of(read_in_root(Some(dir.path()), "lien.docx", None, None));
         assert_eq!(code, IpcErrorCode::Invalid);
-        assert!(message.contains("leaves the workspace"), "{message}");
+        assert!(message.contains("leaves the project"), "{message}");
+    }
+
+    #[test]
+    fn resolve_reveal_in_root_handles_relative_and_absolute_paths() {
+        let dir = folder();
+        let outside = folder();
+        write(dir.path(), "src/a.rs", b"fn a() {}\n");
+        write(outside.path(), "ext.ts", b"export {};\n");
+
+        let ext_file = outside.path().join("ext.ts");
+        let got_none_abs = resolve_reveal_in_root(None, ext_file.to_str().unwrap()).unwrap();
+        assert_eq!(got_none_abs, std::fs::canonicalize(&ext_file).unwrap());
+
+        let got_root_abs =
+            resolve_reveal_in_root(Some(dir.path()), ext_file.to_str().unwrap()).unwrap();
+        assert_eq!(got_root_abs, std::fs::canonicalize(&ext_file).unwrap());
+
+        let ext_missing = outside.path().join("missing/file.rs");
+        let got_missing = resolve_reveal_in_root(None, ext_missing.to_str().unwrap()).unwrap();
+        assert_eq!(got_missing, std::fs::canonicalize(outside.path()).unwrap());
+
+        let (code, _) = code_of(resolve_reveal_in_root(None, "src/a.rs"));
+        assert_eq!(code, IpcErrorCode::Invalid);
+
+        let got_rel = resolve_reveal_in_root(Some(dir.path()), "src/a.rs").unwrap();
+        assert_eq!(
+            got_rel,
+            std::fs::canonicalize(dir.path().join("src/a.rs")).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_reveal_in_root_refuses_relative_escape_and_broken_absolute_symlink() {
+        let dir = folder();
+        let outside = folder();
+        write(outside.path(), "secret.txt", b"secret\n");
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            dir.path().join("escape.txt"),
+        )
+        .unwrap();
+        let (code, _) = code_of(resolve_reveal_in_root(Some(dir.path()), "escape.txt"));
+        assert_eq!(code, IpcErrorCode::Invalid);
+
+        let broken = outside.path().join("broken");
+        std::os::unix::fs::symlink(outside.path().join("absent"), &broken).unwrap();
+        let (code, _) = code_of(resolve_reveal_in_root(None, broken.to_str().unwrap()));
+        assert_eq!(code, IpcErrorCode::Invalid);
     }
 }

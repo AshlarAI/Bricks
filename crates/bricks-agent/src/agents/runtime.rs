@@ -15,14 +15,13 @@
 //! * a full queue, an admission timeout or a hard limit is an explicit
 //!   error; the tools stay in the catalogue.
 
-use super::admission::{WriterGuard, writers_for};
 use super::spawn::{AgentResult, InstanceState, SpawnInfo, SubAgentEvent};
 use crate::events::AgentEvent;
 use bricks_types::Usage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -31,12 +30,16 @@ use tokio_util::sync::CancellationToken;
 
 // ─── Limits ──────────────────────────────────────────────────────────────────
 
+/// Default loop-guard timeout for queued sub-agent slot admission (1 hour).
+pub const DEFAULT_ADMISSION_TIMEOUT_SECS: u64 = 3600;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     pub max_concurrent: usize,
     pub max_depth: u32,
     pub max_queued: usize,
-    pub admission_timeout: Duration,
+    /// Maximum wait for a free slot (`None` = wait until `CancellationToken` fires).
+    pub admission_timeout: Option<Duration>,
     /// Headless: how long to wait for background children after the answer.
     pub background_drain: Duration,
 }
@@ -46,7 +49,7 @@ pub struct Limits {
 pub enum AdmissionError {
     DepthExceeded { depth: u32, max: u32 },
     QueueFull { max: usize },
-    Timeout { ms: u64 },
+    Timeout { secs: u64 },
     Cancelled,
 }
 
@@ -61,9 +64,9 @@ impl std::fmt::Display for AdmissionError {
                 f,
                 "AgentQueueFull: {max} sub-agent(s) already wait for a slot ([agents] max_queued)"
             ),
-            Self::Timeout { ms } => write!(
+            Self::Timeout { secs } => write!(
                 f,
-                "AgentAdmissionTimeout: no slot within {ms} ms ([agents] admission_timeout_ms)"
+                "AgentAdmissionTimeout: no slot within {secs} secs ([agents] admission_timeout_secs)"
             ),
             Self::Cancelled => write!(f, "cancelled while waiting for a slot"),
         }
@@ -141,12 +144,18 @@ impl Scheduler {
             });
         }
         on_queued();
-        let r = tokio::select! {
-            p = Arc::clone(&self.slots).acquire_owned() => p.map_err(|_| AdmissionError::Cancelled),
-            _ = cancel.cancelled() => Err(AdmissionError::Cancelled),
-            _ = tokio::time::sleep(self.limits.admission_timeout) => Err(AdmissionError::Timeout {
-                ms: self.limits.admission_timeout.as_millis() as u64,
-            }),
+        let r = match self.limits.admission_timeout {
+            Some(limit) => tokio::select! {
+                p = Arc::clone(&self.slots).acquire_owned() => p.map_err(|_| AdmissionError::Cancelled),
+                _ = cancel.cancelled() => Err(AdmissionError::Cancelled),
+                _ = tokio::time::sleep(limit) => Err(AdmissionError::Timeout {
+                    secs: (limit.as_millis() as u64).div_ceil(1000),
+                }),
+            },
+            None => tokio::select! {
+                p = Arc::clone(&self.slots).acquire_owned() => p.map_err(|_| AdmissionError::Cancelled),
+                _ = cancel.cancelled() => Err(AdmissionError::Cancelled),
+            },
         };
         self.queued.fetch_sub(1, Ordering::SeqCst);
         if r.is_ok() {
@@ -176,26 +185,16 @@ impl Scheduler {
 
 // ─── Activity lease ──────────────────────────────────────────────────────────
 
-/// How long a writing call of a shared-workspace child waits for another
-/// writer to finish before it is refused (the child goes on, reading).
-pub const WRITER_CLAIM_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// What an active child holds: its slot and, in a shared workspace, the
-/// writer lease from its first writing call on (a child that only reads
-/// never takes it). Both are let go while it waits for its own children.
+/// What an active child holds: its scheduler slot. It is let go while the
+/// child waits for its own children and taken back afterwards.
 pub struct ActivityLease {
     scheduler: Arc<Scheduler>,
-    holder: String,
-    writer_dir: Option<PathBuf>,
     slot: tokio::sync::Mutex<Option<OwnedSemaphorePermit>>,
-    writer: tokio::sync::Mutex<Option<WriterGuard>>,
-    /// The writer lease was claimed: it is taken back after a wait.
-    claimed: std::sync::atomic::AtomicBool,
     /// Number of waits in progress. Its lock also orders the transitions:
-    /// the first wait lets the slot and lease go, the last one takes them
-    /// back before another wait can start, so two waits of one child never
-    /// both take a slot back (with one slot, the second would wait forever
-    /// for the one its own lease holds).
+    /// the first wait lets the slot go, the last one takes it back before
+    /// another wait can start, so two waits of one child never both take a
+    /// slot back (with one slot, the second would wait forever for the one
+    /// its own lease holds).
     waits: tokio::sync::Mutex<usize>,
     cancel: CancellationToken,
 }
@@ -203,112 +202,40 @@ pub struct ActivityLease {
 impl ActivityLease {
     pub fn new(
         scheduler: Arc<Scheduler>,
-        holder: String,
         slot: OwnedSemaphorePermit,
-        writer: Option<(PathBuf, WriterGuard)>,
         cancel: CancellationToken,
     ) -> Arc<Self> {
-        let (writer_dir, guard) = match writer {
-            Some((d, g)) => (Some(d), Some(g)),
-            None => (None, None),
-        };
-        let claimed = std::sync::atomic::AtomicBool::new(guard.is_some());
         Arc::new(Self {
             scheduler,
-            holder,
-            writer_dir,
             slot: tokio::sync::Mutex::new(Some(slot)),
-            writer: tokio::sync::Mutex::new(guard),
-            claimed,
             waits: tokio::sync::Mutex::new(0),
             cancel,
         })
     }
 
-    /// A child of the shared workspace `dir` that takes its writer lease at
-    /// its first writing call ([`Self::claim_writer`]), not before.
-    pub fn shared(
-        scheduler: Arc<Scheduler>,
-        holder: String,
-        slot: OwnedSemaphorePermit,
-        dir: PathBuf,
-        cancel: CancellationToken,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            scheduler,
-            holder,
-            writer_dir: Some(dir),
-            slot: tokio::sync::Mutex::new(Some(slot)),
-            writer: tokio::sync::Mutex::new(None),
-            claimed: std::sync::atomic::AtomicBool::new(false),
-            waits: tokio::sync::Mutex::new(0),
-            cancel,
-        })
-    }
-
-    /// The workspace this lease writes in, when it is a shared one.
-    pub fn writer_dir(&self) -> Option<&Path> {
-        self.writer_dir.as_deref()
-    }
-
-    /// Take the shared workspace's writer lease for the rest of the run, at
-    /// the first writing call (once held, at once). `Err` with the holder
-    /// when another writer keeps it past `timeout`; `Ok(false)` if cancelled.
-    pub async fn claim_writer(&self, timeout: Duration) -> Result<bool, String> {
-        let Some(dir) = &self.writer_dir else {
-            return Ok(true);
-        };
-        let mut writer = self.writer.lock().await;
-        if writer.is_some() {
-            return Ok(true);
-        }
-        let gate = writers_for(dir);
-        match tokio::time::timeout(timeout, gate.acquire(&self.holder, &self.cancel, |_| {})).await
-        {
-            Ok(Some(g)) => {
-                *writer = Some(g);
-                self.claimed
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(true)
-            }
-            Ok(None) => Ok(false),
-            Err(_) => Err(gate.holder().unwrap_or_else(|| "another agent".into())),
-        }
-    }
-
-    /// Run `fut` (waiting for children) without holding the slot or the
-    /// writer lease; take them back afterwards (writer first, then slot).
+    /// Run `fut` (waiting for children) without holding the slot; take it
+    /// back afterwards.
     pub async fn waiting<F: std::future::Future>(&self, fut: F) -> F::Output {
         {
             let mut waits = self.waits.lock().await;
             *waits += 1;
             if *waits == 1 {
                 self.slot.lock().await.take();
-                self.writer.lock().await.take();
             }
         }
         let out = fut.await;
         let mut waits = self.waits.lock().await;
         *waits -= 1;
         if *waits == 0 {
-            if let Some(dir) = &self.writer_dir
-                && self.claimed.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                let g = writers_for(dir)
-                    .acquire(&self.holder, &self.cancel, |_| {})
-                    .await;
-                *self.writer.lock().await = g;
-            }
             let p = self.scheduler.reacquire(&self.cancel).await;
             *self.slot.lock().await = p;
         }
         out
     }
 
-    /// Let everything go (end of the child).
+    /// Let the slot go (end of the child).
     pub async fn release(&self) {
         self.slot.lock().await.take();
-        self.writer.lock().await.take();
     }
 }
 
@@ -1430,7 +1357,7 @@ mod tests {
             max_concurrent,
             max_depth,
             max_queued,
-            admission_timeout: Duration::from_secs(5),
+            admission_timeout: Some(Duration::from_secs(5)),
             background_drain: Duration::from_secs(5),
         }
     }
@@ -1453,14 +1380,14 @@ mod tests {
     #[tokio::test]
     async fn queue_full_timeout_and_cancellation() {
         let s = Scheduler::new(Limits {
-            admission_timeout: Duration::from_millis(50),
+            admission_timeout: Some(Duration::from_millis(50)),
             ..limits(1, 2, 10, 1)
         });
         let never = CancellationToken::new();
         let p = s.acquire(&never, || {}).await.unwrap();
         // One may wait; it times out.
         let t = s.acquire(&never, || {}).await;
-        assert_eq!(t.err(), Some(AdmissionError::Timeout { ms: 50 }));
+        assert_eq!(t.err(), Some(AdmissionError::Timeout { secs: 1 }));
         // Queue full: a waiter is there, a second is refused at once.
         let s2 = Arc::clone(&s);
         let waiter = tokio::spawn(async move {
@@ -1490,13 +1417,7 @@ mod tests {
         let s = Scheduler::new(limits(1, 3, 10, 4));
         let cancel = CancellationToken::new();
         let parent_slot = s.acquire(&cancel, || {}).await.unwrap();
-        let lease = ActivityLease::new(
-            Arc::clone(&s),
-            "parent".into(),
-            parent_slot,
-            None,
-            cancel.clone(),
-        );
+        let lease = ActivityLease::new(Arc::clone(&s), parent_slot, cancel.clone());
         let s2 = Arc::clone(&s);
         // The child needs the only slot: it gets it while the parent waits.
         let got = lease
@@ -1519,19 +1440,13 @@ mod tests {
     #[tokio::test]
     async fn an_expired_grandchild_leaks_no_slot_of_a_waiting_child() {
         let s = Scheduler::new(Limits {
-            admission_timeout: Duration::from_millis(50),
+            admission_timeout: Some(Duration::from_millis(50)),
             ..limits(2, 3, 10, 4)
         });
         let never = CancellationToken::new();
         let sibling_holds = s.acquire(&never, || {}).await.unwrap();
         let child_slot = s.acquire(&never, || {}).await.unwrap();
-        let lease = ActivityLease::new(
-            Arc::clone(&s),
-            "child".into(),
-            child_slot,
-            None,
-            never.clone(),
-        );
+        let lease = ActivityLease::new(Arc::clone(&s), child_slot, never.clone());
         // The sibling queues now; the child's slot goes to it when released.
         // It holds the slot for a while, then lets go: the child takes its
         // slot back then.
@@ -1549,52 +1464,13 @@ mod tests {
         let grandchild = lease
             .waiting(async move { s2.acquire(&CancellationToken::new(), || {}).await.err() })
             .await;
-        assert_eq!(grandchild, Some(AdmissionError::Timeout { ms: 50 }));
+        assert_eq!(grandchild, Some(AdmissionError::Timeout { secs: 1 }));
         assert_eq!(s.stats().queued, 0, "the expired wait gave its place back");
         sibling.await.unwrap();
         lease.release().await;
         drop(sibling_holds);
         assert_eq!(s.stats().active, 0);
         assert!(s.acquire(&CancellationToken::new(), || {}).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn the_writer_lease_is_released_while_waiting() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
-        let cancel = CancellationToken::new();
-        let slot = s.acquire(&cancel, || {}).await.unwrap();
-        let g = writers_for(d.path())
-            .acquire("child", &cancel, |_| {})
-            .await
-            .unwrap();
-        let lease = ActivityLease::new(
-            Arc::clone(&s),
-            "child".into(),
-            slot,
-            Some((d.path().to_path_buf(), g)),
-            cancel.clone(),
-        );
-        let dir = d.path().to_path_buf();
-        let grandchild_got_it = lease
-            .waiting(async move {
-                writers_for(&dir)
-                    .acquire("grandchild", &CancellationToken::new(), |_| {})
-                    .await
-                    .is_some()
-            })
-            .await;
-        assert!(
-            grandchild_got_it,
-            "no deadlock: the parent's writer lease was released"
-        );
-        assert_eq!(
-            writers_for(d.path()).holder().as_deref(),
-            Some("child"),
-            "taken back"
-        );
-        lease.release().await;
-        assert!(writers_for(d.path()).holder().is_none());
     }
 
     #[test]
@@ -2404,14 +2280,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_admission_window_of_sixty_seconds_expires_exactly_and_releases_nothing() {
         let s = Scheduler::new(Limits {
-            admission_timeout: Duration::from_secs(60),
+            admission_timeout: Some(Duration::from_secs(60)),
             ..limits(1, 3, 10, 4)
         });
         let never = CancellationToken::new();
         let holder = s.acquire(&never, || {}).await.unwrap();
         let t0 = tokio::time::Instant::now();
         let r = s.acquire(&never, || {}).await;
-        assert_eq!(r.err(), Some(AdmissionError::Timeout { ms: 60_000 }));
+        assert_eq!(r.err(), Some(AdmissionError::Timeout { secs: 60 }));
         assert_eq!(t0.elapsed(), Duration::from_secs(60));
         assert_eq!(s.stats().queued, 0);
         drop(holder);
@@ -2419,170 +2295,25 @@ mod tests {
         assert!(s.acquire(&never, || {}).await.is_ok());
     }
 
-    /// A shared-workspace lease of `holder`, with a slot of its own.
-    async fn shared_lease(
-        s: &Arc<Scheduler>,
-        holder: &str,
-        dir: &Path,
-        cancel: &CancellationToken,
-    ) -> Arc<ActivityLease> {
-        let slot = s.acquire(cancel, || {}).await.expect("a free slot");
-        ActivityLease::shared(
-            Arc::clone(s),
-            holder.into(),
-            slot,
-            dir.to_path_buf(),
-            cancel.clone(),
-        )
-    }
-
-    /// A shared-workspace child holds no writer lease at launch: while it
-    /// has only read, another agent writes at once.
-    #[tokio::test]
-    async fn a_shared_child_holds_no_writer_lease_until_it_claims_one() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
+    /// When `admission_timeout` is `None` (`admission_timeout_secs = 0`), a
+    /// queued child waits past 60s until cancelled or a slot opens.
+    #[tokio::test(start_paused = true)]
+    async fn unlimited_admission_waits_until_cancelled() {
+        let s = Scheduler::new(Limits {
+            admission_timeout: None,
+            ..limits(1, 3, 10, 4)
+        });
         let never = CancellationToken::new();
-        let lease = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        assert_eq!(lease.writer_dir(), Some(d.path()));
-        assert!(
-            writers_for(d.path()).holder().is_none(),
-            "nothing claimed at launch"
-        );
-        let other = tokio::time::timeout(
-            Duration::from_secs(1),
-            writers_for(d.path()).acquire("sub_0001", &never, |_| {}),
-        )
-        .await
-        .expect("an unclaimed lease does not block another writer")
-        .unwrap();
-        drop(other);
-        lease.release().await;
-        assert!(writers_for(d.path()).holder().is_none());
-    }
-
-    /// The first writing call takes the free workspace; a later one keeps it
-    /// at once; the end of the child lets it go.
-    #[tokio::test]
-    async fn the_first_writing_call_claims_the_free_workspace_until_the_end() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
-        let never = CancellationToken::new();
-        let lease = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        assert_eq!(
-            lease.claim_writer(Duration::from_millis(50)).await,
-            Ok(true)
-        );
-        assert_eq!(writers_for(d.path()).holder().as_deref(), Some("sub_0000"));
-        assert_eq!(
-            lease.claim_writer(Duration::from_millis(50)).await,
-            Ok(true)
-        );
-        lease.release().await;
-        assert!(writers_for(d.path()).holder().is_none());
-    }
-
-    /// Another writer keeps the workspace past the timeout: the claim fails
-    /// with its name, without taking it away; once it lets go, the claim works.
-    #[tokio::test]
-    async fn a_claim_is_refused_with_the_holder_name_while_another_keeps_the_workspace() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
-        let never = CancellationToken::new();
-        let other = writers_for(d.path())
-            .acquire("sub_0009", &never, |_| {})
-            .await
-            .unwrap();
-        let lease = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        assert_eq!(
-            lease.claim_writer(Duration::from_millis(50)).await,
-            Err("sub_0009".to_string())
-        );
-        assert_eq!(
-            writers_for(d.path()).holder().as_deref(),
-            Some("sub_0009"),
-            "not taken from its holder"
-        );
-        drop(other);
-        assert_eq!(
-            lease.claim_writer(Duration::from_millis(50)).await,
-            Ok(true)
-        );
-        assert_eq!(writers_for(d.path()).holder().as_deref(), Some("sub_0000"));
-        lease.release().await;
-    }
-
-    /// A child that only reads never takes the workspace: a sibling that
-    /// writes gets it at once, and the reader's own waits change nothing.
-    #[tokio::test]
-    async fn a_reader_child_never_blocks_a_writer_sibling() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(3, 3, 10, 4));
-        let never = CancellationToken::new();
-        let reader = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        let writer = shared_lease(&s, "sub_0001", d.path(), &never).await;
-        reader.waiting(async {}).await;
-        assert!(writers_for(d.path()).holder().is_none());
-        assert_eq!(
-            writer.claim_writer(Duration::from_millis(50)).await,
-            Ok(true)
-        );
-        assert_eq!(writers_for(d.path()).holder().as_deref(), Some("sub_0001"));
-        writer.release().await;
-        reader.release().await;
-    }
-
-    /// A claimed child that waits for its own child gives the workspace up
-    /// for that wait, and takes it back when the wait ends.
-    #[tokio::test]
-    async fn a_claimed_lease_is_released_during_a_wait_and_taken_back_after_it() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
-        let never = CancellationToken::new();
-        let lease = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        assert_eq!(
-            lease.claim_writer(Duration::from_millis(50)).await,
-            Ok(true)
-        );
-        let dir = d.path().to_path_buf();
-        let during = lease
-            .waiting(async move { writers_for(&dir).holder() })
-            .await;
-        assert_eq!(during, None, "released while waiting");
-        assert_eq!(
-            writers_for(d.path()).holder().as_deref(),
-            Some("sub_0000"),
-            "taken back after the wait"
-        );
-        lease.release().await;
-        assert!(writers_for(d.path()).holder().is_none());
-    }
-
-    /// A lease that never claimed does not take the workspace back after a
-    /// wait: another writer that took it in the meantime keeps it. (Had it
-    /// tried, the wait would never end, hence the timeout.)
-    #[tokio::test]
-    async fn an_unclaimed_lease_is_not_taken_back_after_a_wait() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Scheduler::new(limits(2, 3, 10, 4));
-        let never = CancellationToken::new();
-        let lease = shared_lease(&s, "sub_0000", d.path(), &never).await;
-        let dir = d.path().to_path_buf();
-        let guard = tokio::time::timeout(
-            Duration::from_secs(2),
-            lease.waiting(async move {
-                writers_for(&dir)
-                    .acquire("sub_0009", &CancellationToken::new(), |_| {})
-                    .await
-            }),
-        )
-        .await
-        .expect("the wait ends: nothing is taken back from another writer");
-        assert!(guard.is_some());
-        assert_eq!(writers_for(d.path()).holder().as_deref(), Some("sub_0009"));
-        drop(guard);
-        lease.release().await;
-        assert!(writers_for(d.path()).holder().is_none());
+        let _holder = s.acquire(&never, || {}).await.unwrap();
+        let cancel = CancellationToken::new();
+        let s2 = Arc::clone(&s);
+        let c2 = cancel.clone();
+        let waiter = tokio::spawn(async move { s2.acquire(&c2, || {}).await });
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(!waiter.is_finished(), "waiter must not time out when None");
+        cancel.cancel();
+        assert_eq!(waiter.await.unwrap().err(), Some(AdmissionError::Cancelled));
+        assert_eq!(s.stats().queued, 0);
     }
 
     /// `members` names the worktree of each sub-agent that has one; a

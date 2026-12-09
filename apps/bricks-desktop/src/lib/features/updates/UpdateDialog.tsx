@@ -121,7 +121,13 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busy && status.phase === 'ready') return
+        onOpenChange(next)
+      }}
+    >
       <DialogContent className="sm:max-w-md">
         {status.phase === 'downloading' && meta ? (
           <>

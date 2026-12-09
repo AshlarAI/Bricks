@@ -13,7 +13,7 @@ fn limits(max_concurrent: usize, max_queued: usize, window: Duration) -> Limits 
         max_concurrent,
         max_depth: 3,
         max_queued,
-        admission_timeout: window,
+        admission_timeout: Some(window),
         background_drain: Duration::from_secs(5),
     }
 }
@@ -49,7 +49,7 @@ async fn an_expired_window_leaves_nothing_reserved() {
     let holder = s.acquire(&never, || {}).await.unwrap();
     let started = std::time::Instant::now();
     let r = s.acquire(&never, || {}).await;
-    assert_eq!(r.err(), Some(AdmissionError::Timeout { ms: 60 }));
+    assert_eq!(r.err(), Some(AdmissionError::Timeout { secs: 1 }));
     assert!(started.elapsed() >= Duration::from_millis(55));
     assert_eq!(s.stats().queued, 0);
     assert_eq!(s.stats().active, 1, "only the holder");
@@ -88,7 +88,7 @@ async fn a_child_waiting_for_its_own_children_hands_its_slot_over_and_takes_it_b
     let s = Scheduler::new(limits(1, 4, Duration::from_millis(500)));
     let never = CancellationToken::new();
     let slot = s.acquire(&never, || {}).await.unwrap();
-    let lease = ActivityLease::new(Arc::clone(&s), "parent".into(), slot, None, never.clone());
+    let lease = ActivityLease::new(Arc::clone(&s), slot, never.clone());
     let s2 = Arc::clone(&s);
     let got = lease
         .waiting(async move {
@@ -117,7 +117,7 @@ async fn two_concurrent_waits_of_one_child_never_deadlock_on_its_own_slot() {
         let s = Scheduler::new(limits(1, 4, Duration::from_secs(5)));
         let never = CancellationToken::new();
         let slot = s.acquire(&never, || {}).await.unwrap();
-        let lease = ActivityLease::new(Arc::clone(&s), "child".into(), slot, None, never.clone());
+        let lease = ActivityLease::new(Arc::clone(&s), slot, never.clone());
         let mut a = {
             let l = Arc::clone(&lease);
             tokio::spawn(async move { l.waiting(async { tokio::task::yield_now().await }).await })
@@ -143,22 +143,29 @@ async fn two_concurrent_waits_of_one_child_never_deadlock_on_its_own_slot() {
     }
 }
 
-/// The windows and the drain as configured: 60 s admission, 16 slots, a
-/// drain that waits for sub-agents still running (they now always run in
-/// parallel), and an explicit value read as given. Shown with the config
-/// reader, not by waiting.
+/// The windows and the drain as configured: 3600 s admission (1h loop-guard),
+/// 16 slots, a drain that waits for sub-agents still running (they now always
+/// run in parallel), and an explicit value read as given (plus legacy `*_ms`
+/// fallback). Shown with the config reader, not by waiting.
 #[test]
-fn the_defaults_are_16_slots_60_seconds_of_admission_and_a_waiting_drain() {
+fn the_defaults_are_16_slots_3600_seconds_of_admission_and_a_waiting_drain() {
     let d = bricks_agent::BricksConfig::from_texts(None, &[]);
-    assert_eq!(d.agents.admission_timeout_ms, 60_000);
-    assert_eq!(d.agents.background_drain_ms, 600_000);
+    assert_eq!(d.agents.admission_timeout_secs, 3600);
+    assert_eq!(d.agents.background_drain_secs, 600);
     assert_eq!(d.agents.max_concurrent, 16);
     assert_eq!(d.agents.summary_chars, 30_000);
     assert_eq!(d.agents.max_depth, 1);
     let explicit = bricks_agent::BricksConfig::from_texts(
+        Some(r#"{"agents":{"admission_timeout_secs":15,"background_drain_secs":600}}"#),
+        &[],
+    );
+    assert_eq!(explicit.agents.admission_timeout_secs, 15);
+    assert_eq!(explicit.agents.background_drain_secs, 600);
+    let legacy = bricks_agent::BricksConfig::from_texts(
         Some(r#"{"agents":{"admission_timeout_ms":1500,"background_drain_ms":600000}}"#),
         &[],
     );
-    assert_eq!(explicit.agents.admission_timeout_ms, 1500);
-    assert_eq!(explicit.agents.background_drain_ms, 600_000);
+    assert!(legacy.diagnostics.is_empty(), "{:?}", legacy.diagnostics);
+    assert_eq!(legacy.agents.admission_timeout_secs, 2);
+    assert_eq!(legacy.agents.background_drain_secs, 600);
 }

@@ -408,6 +408,7 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
         return;
     };
     let mut running_changed = None;
+    let mut activity_settled = false;
     let mut refresh = false;
     let mut count_messages = false;
     let mut change = None;
@@ -495,10 +496,18 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
                 if command == "revise" && live.expected.front().is_some_and(|e| e.revision) =>
             {
                 live.expected.pop_front();
+                activity_settled = true;
+            }
+            Event::CommandRejected { .. } => {
+                activity_settled = true;
             }
             Event::HistoryRevised { user_index, .. } => {
                 revised = Some(u32::try_from(*user_index).unwrap_or(u32::MAX));
                 count_messages = true;
+                activity_settled = true;
+            }
+            Event::Compaction { .. } => {
+                activity_settled = true;
             }
             Event::ModelChanged { .. }
             | Event::ReasoningChanged { .. }
@@ -564,11 +573,27 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
         }
     }
     if let Some(running) = running_changed {
+        if !running {
+            activity_settled = true;
+        }
         hub.publish(DesktopEvent::SessionState {
             session_id: entry.session_id.clone(),
             open: true,
             running,
         });
+    }
+    if running_changed.is_some() || activity_settled || refresh {
+        crate::services::shutdown_guard::sync();
+    }
+    if activity_settled
+        && entry.is_busy()
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        let entry = Arc::clone(entry);
+        drop(runtime.spawn(async move {
+            entry.controller.wait_idle().await;
+            crate::services::shutdown_guard::sync();
+        }));
     }
     if refresh || count_messages {
         spawn_refresh(hub.clone(), entry.clone(), count_messages);

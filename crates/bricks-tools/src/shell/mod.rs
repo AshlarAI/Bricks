@@ -56,6 +56,10 @@ pub struct BashSettings {
     /// (absolute, or starting with `~`). An entry already there is not added
     /// again, and the session may change its `PATH` afterwards.
     pub extra_path: Vec<String>,
+    /// Default foreground command timeout in seconds (clamped >= 1).
+    pub default_timeout_secs: Option<u64>,
+    /// Maximum allowed command timeout in seconds (clamped >= 1).
+    pub max_timeout_secs: Option<u64>,
 }
 
 impl Default for BashSettings {
@@ -70,6 +74,8 @@ impl Default for BashSettings {
             } else {
                 Vec::new()
             },
+            default_timeout_secs: None,
+            max_timeout_secs: None,
         }
     }
 }
@@ -83,6 +89,12 @@ impl BashSettings {
             .iter()
             .filter_map(|entry| resolve_extra_path(entry, home.as_deref()).ok())
             .collect();
+        if let Some(secs) = self.max_timeout_secs {
+            config.max_timeout = Duration::from_secs(secs.max(1));
+        }
+        if let Some(secs) = self.default_timeout_secs {
+            config.default_timeout = Duration::from_secs(secs.max(1));
+        }
     }
 
     /// Why entries of `extra_path` cannot be used: they are ignored.
@@ -146,8 +158,8 @@ impl Default for ShellConfig {
             bash_path: None,
             pwsh_path: None,
             extra_path: Vec::new(),
-            default_timeout: Duration::from_secs(120),
-            max_timeout: Duration::from_secs(600),
+            default_timeout: Duration::from_secs(300),
+            max_timeout: Duration::from_secs(3600),
             term_grace: Duration::from_secs(2),
             drain: Duration::from_millis(500),
             progress_every: Duration::from_secs(10),
@@ -164,6 +176,7 @@ pub struct ShellSessions {
     dir: PathBuf,
     state: Arc<state::ShellState>,
     pwsh: tokio::sync::Mutex<Option<Arc<powershell::PwshSession>>>,
+    pwsh_cwd: parking_lot::Mutex<Option<PathBuf>>,
     /// Set when the PowerShell of this session ended; reported once by the
     /// next command, which runs in a new one.
     reset_notice: parking_lot::Mutex<Option<String>>,
@@ -210,6 +223,7 @@ pub fn session(id: &str, config: &ShellConfig) -> Arc<ShellSessions> {
                     .join(format!("{}-{}-{n}", sanitize(id), std::process::id())),
                 state: Arc::new(state::ShellState::with_extra_path(&config.extra_path)),
                 pwsh: tokio::sync::Mutex::new(None),
+                pwsh_cwd: parking_lot::Mutex::new(None),
                 reset_notice: parking_lot::Mutex::new(None),
                 tasks: parking_lot::Mutex::new(Vec::new()),
                 #[cfg(unix)]
@@ -325,6 +339,16 @@ impl ShellSessions {
         ));
     }
 
+    /// Last known working directory of this session's PowerShell, if any.
+    pub fn pwsh_cwd(&self) -> Option<PathBuf> {
+        self.pwsh_cwd.lock().clone()
+    }
+
+    /// Updates (or clears) the last known working directory of PowerShell.
+    pub fn set_pwsh_cwd(&self, cwd: Option<PathBuf>) {
+        *self.pwsh_cwd.lock() = cwd;
+    }
+
     /// The live PowerShell of this session.
     pub async fn pwsh(
         &self,
@@ -338,6 +362,7 @@ impl ShellSessions {
             }
             p.close().await;
             *slot = None;
+            self.set_pwsh_cwd(None);
             self.note_reset("PowerShell session");
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst);
@@ -495,10 +520,37 @@ mod tests {
         let good = std::env::temp_dir().join("tools");
         let settings = BashSettings {
             extra_path: vec![good.display().to_string(), "bin".into()],
+            ..Default::default()
         };
         let mut config = ShellConfig::default();
         settings.apply_to(&mut config);
         assert_eq!(config.extra_path, vec![good]);
         assert_eq!(settings.extra_path_problems().len(), 1);
+    }
+
+    #[test]
+    fn shell_config_defaults_and_timeout_settings_apply() {
+        let defaults = ShellConfig::default();
+        assert_eq!(defaults.default_timeout, Duration::from_secs(300));
+        assert_eq!(defaults.max_timeout, Duration::from_secs(3600));
+
+        let settings = BashSettings {
+            default_timeout_secs: Some(0),
+            max_timeout_secs: Some(0),
+            ..Default::default()
+        };
+        let mut config = ShellConfig::default();
+        settings.apply_to(&mut config);
+        assert_eq!(config.default_timeout, Duration::from_secs(1));
+        assert_eq!(config.max_timeout, Duration::from_secs(1));
+
+        let custom = BashSettings {
+            default_timeout_secs: Some(450),
+            max_timeout_secs: Some(7200),
+            ..Default::default()
+        };
+        custom.apply_to(&mut config);
+        assert_eq!(config.default_timeout, Duration::from_secs(450));
+        assert_eq!(config.max_timeout, Duration::from_secs(7200));
     }
 }

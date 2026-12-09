@@ -152,6 +152,7 @@ impl AppState {
             .insert(session_id.clone(), entry.clone());
         spawn_consumer(self.hub.clone(), entry.clone(), stream, stop);
         self.projects.touch(&project.id);
+        crate::services::shutdown_guard::sync();
         self.hub.publish(DesktopEvent::SessionState {
             session_id,
             open: true,
@@ -457,10 +458,46 @@ impl AppState {
             _ => Vec::new(),
         };
         let label = display.as_deref().and_then(normalize_label);
-        entry
+        let res = entry
             .send(command, label, copies)
             .await
-            .map_err(|reason| error(IpcErrorCode::Rejected, reason))
+            .map_err(|reason| error(IpcErrorCode::Rejected, reason));
+        if res.is_ok() {
+            crate::services::shutdown_guard::sync();
+        }
+        res
+    }
+
+    /// Titles of open sessions that are currently busy (running, compacting,
+    /// or resuming).
+    pub(crate) fn busy_session_titles(&self) -> Vec<String> {
+        let entries: Vec<Arc<OpenSession>> = self.sessions.lock().values().cloned().collect();
+        let mut titles: Vec<String> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                if !entry.is_busy() {
+                    return None;
+                }
+                let title = entry.controller.snapshot().title;
+                let trimmed = title.trim();
+                Some(if trimmed.is_empty() {
+                    tr!(msg::UNTITLED_CONVERSATION)
+                } else {
+                    trimmed.to_string()
+                })
+            })
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    /// Sends a non-blocking `Command::Cancel` to every open session controller.
+    /// Used by the synchronous forced-shutdown hook (`WM_ENDSESSION` on Windows).
+    pub(crate) fn cancel_all_runs(&self) {
+        let entries: Vec<Arc<OpenSession>> = self.sessions.lock().values().cloned().collect();
+        for entry in entries {
+            let _ = entry.controller.send(Command::Cancel);
+        }
     }
 
     /// The image a tool call showed the model (`Read` of an image), as a data URL,
@@ -531,6 +568,7 @@ impl AppState {
         }
         entry.controller.close().await;
         entry.stop_consumer();
+        crate::services::shutdown_guard::sync();
         self.hub.publish(DesktopEvent::SessionState {
             session_id: entry.session_id.clone(),
             open: false,

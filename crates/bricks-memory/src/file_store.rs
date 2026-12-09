@@ -15,7 +15,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use bricks_types::{BricksError, Result};
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -34,7 +34,7 @@ const INDEX_FILE: &str = "MEMORY.md";
 /// File-backed store of notes for one scope (`global` or one project).
 pub struct FileNoteStore {
     dir: PathBuf,
-    lock: Mutex<()>,
+    lock: RwLock<()>,
 }
 
 impl FileNoteStore {
@@ -42,7 +42,7 @@ impl FileNoteStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            lock: Mutex::new(()),
+            lock: RwLock::new(()),
         }
     }
 
@@ -53,7 +53,7 @@ impl FileNoteStore {
 
     /// Number of stored notes (0 when the directory does not exist).
     pub fn count(&self) -> Result<usize> {
-        let _g = self.lock.lock();
+        let _g = self.lock.read();
         Ok(self.load_all_unlocked()?.len())
     }
 
@@ -65,7 +65,7 @@ impl FileNoteStore {
                 "a page holds 1 to {PAGE_MAX} notes (got {limit})"
             )));
         }
-        let _g = self.lock.lock();
+        let _g = self.lock.read();
         let needle = query.map(normalize_text).unwrap_or_default();
         let mut notes: Vec<MemoryNote> = self
             .load_all_unlocked()?
@@ -91,7 +91,7 @@ impl FileNoteStore {
             return Ok(Vec::new());
         }
 
-        let _g = self.lock.lock();
+        let _g = self.lock.read();
         let mut scored: Vec<(usize, bool, MemoryNote)> = self
             .load_all_unlocked()?
             .into_iter()
@@ -126,7 +126,7 @@ impl FileNoteStore {
         text: &str,
     ) -> Result<MemoryNote> {
         let text = validate_note_text(text)?;
-        let _g = self.lock.lock();
+        let _g = self.lock.write();
         let mut existing = self.load_all_unlocked()?;
         if let Some(found) = existing.iter().find(|n| n.text == text) {
             return Ok(found.clone());
@@ -154,7 +154,7 @@ impl FileNoteStore {
     pub fn update(&self, id: &str, text: &str) -> Result<Option<MemoryNote>> {
         validate_note_id(id)?;
         let text = validate_note_text(text)?;
-        let _g = self.lock.lock();
+        let _g = self.lock.write();
         let path = self.note_path(id);
         if !path.is_file() {
             return Ok(None);
@@ -174,7 +174,7 @@ impl FileNoteStore {
     /// Delete one note by `id`. Returns `true` when the note existed.
     pub fn delete(&self, id: &str) -> Result<bool> {
         validate_note_id(id)?;
-        let _g = self.lock.lock();
+        let _g = self.lock.write();
         let path = self.note_path(id);
         if !path.is_file() {
             return Ok(false);
@@ -191,7 +191,7 @@ impl FileNoteStore {
 
     /// Remove all notes and `MEMORY.md` from this store. Returns the count removed.
     pub fn clear(&self) -> Result<usize> {
-        let _g = self.lock.lock();
+        let _g = self.lock.write();
         if !self.dir.exists() {
             return Ok(0);
         }
@@ -733,5 +733,38 @@ mod tests {
                 .total,
             0
         );
+    }
+
+    #[test]
+    fn concurrent_reads_do_not_block_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileNoteStore::new(dir.path().join("notes")));
+        let note = store
+            .write(Some("p1"), Some("s1"), "Concurrent read test note.")
+            .unwrap();
+
+        // Hold a shared read guard across the store's RwLock; concurrent read
+        // operations on another thread must still acquire read locks without
+        // blocking or deadlocking.
+        let _held_read = store.lock.read();
+        let store_clone = Arc::clone(&store);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let count = store_clone.count().unwrap();
+            let listed = store_clone.list(None, 0, 10).unwrap();
+            let searched = store_clone.search("Concurrent", 5).unwrap();
+            tx.send((count, listed.total, searched.len())).unwrap();
+        });
+
+        let (count, total, found) = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("concurrent reads blocked while a read lock was held");
+        assert_eq!(count, 1);
+        assert_eq!(total, 1);
+        assert_eq!(found, 1);
+        assert_eq!(store.list(None, 0, 10).unwrap().notes[0].id, note.id);
+
+        drop(_held_read);
+        handle.join().unwrap();
     }
 }

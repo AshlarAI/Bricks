@@ -555,7 +555,7 @@ pub(crate) enum JobRequest {
     },
     Wait {
         job_id: String,
-        timeout: Option<u64>,
+        timeout_secs: Option<f64>,
     },
     Stop {
         job_id: String,
@@ -564,8 +564,20 @@ pub(crate) enum JobRequest {
 
 pub(crate) const DEFAULT_LIMIT: u64 = 200;
 pub(crate) const MAX_LIMIT: u64 = 2000;
-pub(crate) const DEFAULT_WAIT_MS: u64 = 60_000;
-pub(crate) const MAX_JOB_WAIT_MS: u64 = 600_000;
+pub const DEFAULT_WAIT_SECS: u64 = 60;
+pub const DEFAULT_READY_SECS: u64 = 10;
+pub const MAX_JOB_WAIT_SECS: u64 = 3600;
+
+pub(crate) fn validate_timeout_secs(timeout_secs: Option<f64>) -> std::result::Result<(), String> {
+    if let Some(t) = timeout_secs
+        && (!t.is_finite() || t <= 0.0 || t > MAX_JOB_WAIT_SECS as f64)
+    {
+        return Err(format!(
+            "`timeout_secs` must be greater than 0 and at most {MAX_JOB_WAIT_SECS} (got {t})."
+        ));
+    }
+    Ok(())
+}
 
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) async fn job_action(
@@ -628,8 +640,8 @@ pub(crate) async fn job_action(
             let page = job.task.read(stream, position, limit);
             ToolResult::success(render_page(&page, reg.settings.max_page_bytes))
         }
-        JobRequest::Wait { timeout, .. } => {
-            let limit = Duration::from_millis(timeout.unwrap_or(DEFAULT_WAIT_MS));
+        JobRequest::Wait { timeout_secs, .. } => {
+            let limit = Duration::from_secs_f64(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS as f64));
             let ended = job.task.wait_finished(limit).await;
             if ended {
                 reg.mark_notified(id, Some(&viewer));
@@ -917,7 +929,7 @@ mod tests {
 
         let w = job(
             &a,
-            json!({ "action": "wait", "job_id": id, "timeout": 10_000 }),
+            json!({ "action": "wait", "job_id": id, "timeout_secs": 10.0 }),
         )
         .await;
         assert!(w.content.contains("completed"), "{}", w.content);
@@ -968,7 +980,7 @@ mod tests {
             start(
                 &a,
                 "sleep 30",
-                json!({ "ready_pattern": "never printed", "timeout": 10_000 }),
+                json!({ "ready_pattern": "never printed", "timeout_secs": 10.0 }),
             ),
         )
         .await;
@@ -996,7 +1008,7 @@ mod tests {
         let id = job_id(&start(&a, "echo done", json!({})).await.content);
         job(
             &a,
-            json!({ "action": "wait", "job_id": id, "timeout_ms": 10_000 }),
+            json!({ "action": "wait", "job_id": id, "timeout_secs": 10.0 }),
         )
         .await;
         let mut error = None;
@@ -1105,7 +1117,7 @@ mod tests {
         let r = start(
             &a,
             "sleep 300",
-            json!({ "ready_pattern": "LISTENING", "timeout": 200 }),
+            json!({ "ready_pattern": "LISTENING", "timeout_secs": 0.2 }),
         )
         .await;
         let id = job_id(&r.content);
@@ -1194,7 +1206,7 @@ mod tests {
         let id1 = job_id(&start(&a, "sleep 0.2; echo done", json!({})).await.content);
         let w = job(
             &a,
-            json!({ "action": "wait", "job_id": id1, "timeout": 5000 }),
+            json!({ "action": "wait", "job_id": id1, "timeout_secs": 5.0 }),
         )
         .await;
         assert!(w.content.contains("completed"), "{}", w.content);
@@ -1210,7 +1222,7 @@ mod tests {
         let id3 = job_id(&start(&a, "sleep 0.4; echo late", json!({})).await.content);
         let wt = job(
             &a,
-            json!({ "action": "wait", "job_id": id3, "timeout": 50 }),
+            json!({ "action": "wait", "job_id": id3, "timeout_secs": 0.05 }),
         )
         .await;
         assert!(wt.content.contains("Still running"), "{}", wt.content);

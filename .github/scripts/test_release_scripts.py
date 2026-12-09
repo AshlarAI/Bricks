@@ -161,8 +161,16 @@ class PrepareCuaDriverTests(unittest.TestCase):
                 bad.size = 3
                 tar.addfile(bad, io.BytesIO(b"bad"))
             for rel, mode, data in (
-                ("cua-driver-rs-0.72.0-darwin-arm64/CuaDriver.app/Contents/Info.plist", 0o644, b"<plist/>"),
-                ("cua-driver-rs-0.72.0-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver", 0o755, b"bin"),
+                (
+                    f"cua-driver-rs-{prepare_cua_driver.CUA_DRIVER_VERSION}-darwin-arm64/CuaDriver.app/Contents/Info.plist",
+                    0o644,
+                    b"<plist/>",
+                ),
+                (
+                    f"cua-driver-rs-{prepare_cua_driver.CUA_DRIVER_VERSION}-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver",
+                    0o755,
+                    b"bin",
+                ),
             ):
                 info = tarfile.TarInfo(rel)
                 info.size = len(data)

@@ -28,10 +28,12 @@ use tokio_util::sync::CancellationToken;
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
+/// Default drain timeout for background sub-agents in headless runs (10 minutes).
+pub const DEFAULT_BACKGROUND_DRAIN_SECS: u64 = 600;
+
 /// `[agents]` in `bricks.toml`: the runtime's own limits (never a
 /// profile's business rule).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DelegationSettings {
     /// Register the `Agent` tool in the agents of the CLI and controller.
     pub enabled: bool,
@@ -50,19 +52,17 @@ pub struct DelegationSettings {
     pub max_concurrent: usize,
     /// Deepest generation: the session's agent is 0, its children 1.
     pub max_depth: u32,
-    /// `auto` (a worktree for each sub-agent, since they run in parallel),
-    /// `shared` or `worktree`.
-    pub default_isolation: String,
     /// Children waiting for a slot at most.
     pub max_queued: usize,
-    /// How long a child may wait for a slot. Expired, the child is refused
-    /// with `AgentAdmissionTimeout` and nothing is left reserved.
-    pub admission_timeout_ms: u64,
+    /// How long a child may wait for a slot, in seconds (`0` = wait until
+    /// cancelled; default 3600 = 1 hour loop-guard). Expired, the child is
+    /// refused with `AgentAdmissionTimeout` and nothing is left reserved.
+    pub admission_timeout_secs: u64,
     /// Headless: how long sub-agents still running may go on after the
-    /// main run finished (counted from that end, and concurrent with the
-    /// memory maintenance); the run waits for them. What is still running
-    /// then is cancelled and reported. `0`: cancelled at once.
-    pub background_drain_ms: u64,
+    /// main run finished, in seconds (counted from that end, and concurrent
+    /// with the memory maintenance); the run waits for them. What is still
+    /// running then is cancelled and reported. `0`: cancelled at once.
+    pub background_drain_secs: u64,
     /// Bytes of profile skills preloaded into a child, in total. A profile
     /// whose skills exceed it is refused (nothing is cut).
     pub skills_max_bytes: usize,
@@ -81,13 +81,83 @@ impl Default for DelegationSettings {
             summary_chars: 30_000,
             max_concurrent: 16,
             max_depth: 1,
-            default_isolation: "auto".into(),
             max_queued: 64,
-            admission_timeout_ms: 60_000,
-            background_drain_ms: 600_000,
+            admission_timeout_secs: super::runtime::DEFAULT_ADMISSION_TIMEOUT_SECS,
+            background_drain_secs: DEFAULT_BACKGROUND_DRAIN_SECS,
             skills_max_bytes: 24_000,
             subagent_memory_write: false,
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawDelegationSettings {
+    enabled: bool,
+    auto_model: Option<String>,
+    reasoning_aliases: BTreeMap<String, String>,
+    max_context_chars: usize,
+    summary_chars: usize,
+    max_concurrent: usize,
+    max_depth: u32,
+    max_queued: usize,
+    admission_timeout_secs: Option<u64>,
+    background_drain_secs: Option<u64>,
+    admission_timeout_ms: Option<u64>,
+    background_drain_ms: Option<u64>,
+    skills_max_bytes: usize,
+    subagent_memory_write: bool,
+}
+
+impl Default for RawDelegationSettings {
+    fn default() -> Self {
+        let d = DelegationSettings::default();
+        Self {
+            enabled: d.enabled,
+            auto_model: d.auto_model,
+            reasoning_aliases: d.reasoning_aliases,
+            max_context_chars: d.max_context_chars,
+            summary_chars: d.summary_chars,
+            max_concurrent: d.max_concurrent,
+            max_depth: d.max_depth,
+            max_queued: d.max_queued,
+            admission_timeout_secs: None,
+            background_drain_secs: None,
+            admission_timeout_ms: None,
+            background_drain_ms: None,
+            skills_max_bytes: d.skills_max_bytes,
+            subagent_memory_write: d.subagent_memory_write,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DelegationSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawDelegationSettings::deserialize(deserializer)?;
+        let admission_timeout_secs = raw.admission_timeout_secs.unwrap_or_else(|| {
+            raw.admission_timeout_ms
+                .map(|ms| ms.div_ceil(1000))
+                .unwrap_or(super::runtime::DEFAULT_ADMISSION_TIMEOUT_SECS)
+        });
+        let background_drain_secs = raw.background_drain_secs.unwrap_or_else(|| {
+            raw.background_drain_ms
+                .map(|ms| ms.div_ceil(1000))
+                .unwrap_or(DEFAULT_BACKGROUND_DRAIN_SECS)
+        });
+        Ok(Self {
+            enabled: raw.enabled,
+            auto_model: raw.auto_model,
+            reasoning_aliases: raw.reasoning_aliases,
+            max_context_chars: raw.max_context_chars,
+            summary_chars: raw.summary_chars,
+            max_concurrent: raw.max_concurrent,
+            max_depth: raw.max_depth,
+            max_queued: raw.max_queued,
+            admission_timeout_secs,
+            background_drain_secs,
+            skills_max_bytes: raw.skills_max_bytes,
+            subagent_memory_write: raw.subagent_memory_write,
+        })
     }
 }
 
@@ -926,8 +996,9 @@ fn limits_of(s: &DelegationSettings) -> super::runtime::Limits {
         max_concurrent: s.max_concurrent.max(1),
         max_depth: s.max_depth,
         max_queued: s.max_queued,
-        admission_timeout: std::time::Duration::from_millis(s.admission_timeout_ms),
-        background_drain: std::time::Duration::from_millis(s.background_drain_ms),
+        admission_timeout: (s.admission_timeout_secs > 0)
+            .then(|| std::time::Duration::from_secs(s.admission_timeout_secs)),
+        background_drain: std::time::Duration::from_secs(s.background_drain_secs),
     }
 }
 
@@ -1721,25 +1792,11 @@ impl AgentSpawner {
             }
         };
 
-        // The shared workspace: one writer at a time, from its first writing
-        // call (dispatch.rs); a child that only reads holds nothing there.
-        let lease = if iso == Isolation::Shared {
-            super::runtime::ActivityLease::shared(
-                Arc::clone(&self.runtime.scheduler),
-                id.clone(),
-                permit,
-                cwd.clone(),
-                cancel.clone(),
-            )
-        } else {
-            super::runtime::ActivityLease::new(
-                Arc::clone(&self.runtime.scheduler),
-                id.clone(),
-                permit,
-                None,
-                cancel.clone(),
-            )
-        };
+        let lease = super::runtime::ActivityLease::new(
+            Arc::clone(&self.runtime.scheduler),
+            permit,
+            cancel.clone(),
+        );
         self.set_state(&sink, &id, InstanceState::Starting, None);
 
         let applied_reasoning = reasoning.clone();
@@ -2932,7 +2989,7 @@ mod tests {
                 max_concurrent: 2,
                 max_depth: 2,
                 max_queued: 10,
-                admission_timeout: std::time::Duration::from_secs(1),
+                admission_timeout: Some(std::time::Duration::from_secs(1)),
                 background_drain: std::time::Duration::from_secs(1),
             },
             ws,

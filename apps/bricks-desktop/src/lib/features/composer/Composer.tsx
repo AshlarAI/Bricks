@@ -33,7 +33,7 @@ import ChatErrorBanner from '$lib/features/conversation/ChatErrorBanner'
 import { resolveChatError, type ChatErrorView } from '$lib/features/conversation/chat-error'
 import { runEndSummary } from '$lib/features/conversation/runend'
 import {
-  appQuit,
+  appRequestQuit,
   attachmentImportBytes,
   attachmentImportPath,
   attachmentPreview,
@@ -54,7 +54,6 @@ import AttachmentChip from './AttachmentChip'
 import ModelSelect from './ModelSelect'
 import ContextGauge from '$lib/features/context/ContextGauge'
 import CommandPalette from '$lib/features/commands/CommandPalette'
-import QuitDialog from '$lib/features/commands/QuitDialog'
 import MentionPalette from './MentionPalette'
 import { QueuedMessages } from './QueuedMessages'
 import SkillPicker from './SkillPicker'
@@ -720,9 +719,6 @@ export function Composer({ conversation }: ComposerProps) {
   /** The `/compact` sent from here: its progress and result show near the composer. */
   const [compactWatch, setCompactWatch] = useState<{ sessionId: string; sentAt: number } | null>(null)
 
-  /** Active runs listed by `/quit`; `null` when the confirmation is closed. */
-  const [quitRuns, setQuitRuns] = useState<string[] | null>(null)
-
   /**
    * The open conversation, or the single new one created for the project's
    * draft (shared by concurrent callers; the app state copies the draft into
@@ -1123,17 +1119,10 @@ export function Composer({ conversation }: ComposerProps) {
     }
   }
 
-  /** `/quit`: asks first when a run is active, then closes the application. */
+  /** `/quit`: checks for active runs or open terminals on the host, then quits or prompts. */
   async function requestQuit(): Promise<string | null> {
-    const active = [...app.conversations.values()]
-      .filter((c) => c.running)
-      .map((c) => c.title || t('composer.untitledConversation'))
-    if (active.length > 0) {
-      setQuitRuns(active)
-      return null
-    }
     try {
-      await appQuit()
+      await appRequestQuit()
       return null
     } catch (e) {
       return errorMessage(e)
@@ -1805,8 +1794,6 @@ export function Composer({ conversation }: ComposerProps) {
           </div>
         </div>
       </section>
-
-      <QuitDialog runs={quitRuns} onClose={() => setQuitRuns(null)} />
     </>
   )
 }

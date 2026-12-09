@@ -46,6 +46,7 @@ import TerminalPanel from '$lib/features/terminal/TerminalPanel'
 import SettingsPage from '$lib/features/settings/SettingsPage'
 import UpdateDialog from '$lib/features/updates/UpdateDialog'
 import FolderMissingDialog from '$lib/features/navigation/FolderMissingDialog'
+import QuitDialog from '$lib/features/commands/QuitDialog'
 import InspectorHost from '$lib/features/commands/InspectorHost'
 import WelcomeView from '$lib/features/conversation/welcome/WelcomeView'
 import { prefillDraft } from '$lib/features/conversation/welcome/starters'
@@ -119,6 +120,7 @@ export function App() {
   const hasProviders = useApp((s) => s.hasProviders)
   const rightView = useApp((s) => s.rightView)
   const lastError = useApp((s) => s.lastError)
+  const quitPrompt = useApp((s) => s.quitPrompt)
 
   const currentKeepAwake = useConversation(current, (c) => c.keepAwake) ?? false
   const currentRunning = useConversation(current, (c) => c.running) ?? false
@@ -477,6 +479,7 @@ export function App() {
       {settingsOpen && <SettingsPage systemButtons={systemButtons} />}
       <UpdateDialog open={updateDialogOpen} onOpenChange={(open) => ui.setUpdateDialogOpen(open)} />
       <FolderMissingDialog />
+      <QuitDialog prompt={quitPrompt} onClose={() => app.clearQuitPrompt()} />
       <InspectorHost />
       <Toaster richColors />
     </TooltipProvider>

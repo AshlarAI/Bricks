@@ -118,6 +118,11 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "timeout_ms",
         ),
         (
+            json!({ "action": "wait", "job_id": "job_x", "timeout": 10 }),
+            "timeout",
+        ),
+        (json!({ "command": "true", "timeout": 10 }), "timeout"),
+        (
             json!({ "action": "output", "job_id": "job_x", "limit": 0 }),
             "must be between 1 and 2000 (got 0)",
         ),
@@ -126,20 +131,24 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "must be between 1 and 2000 (got 2001)",
         ),
         (
-            json!({ "action": "wait", "job_id": "job_x", "timeout": 0 }),
-            "must be between 1 and 600000 (got 0)",
+            json!({ "action": "wait", "job_id": "job_x", "timeout_secs": 0 }),
+            "must be greater than 0 and at most 3600 (got 0)",
         ),
         (
-            json!({ "action": "wait", "job_id": "job_x", "timeout": 600001 }),
-            "must be between 1 and 600000 (got 600001)",
+            json!({ "action": "wait", "job_id": "job_x", "timeout_secs": -0.5 }),
+            "must be greater than 0 and at most 3600 (got -0.5)",
         ),
         (
-            json!({ "command": "true", "timeout": 0 }),
-            "must be between 1 and 600000 (got 0)",
+            json!({ "action": "wait", "job_id": "job_x", "timeout_secs": 3600.1 }),
+            "must be greater than 0 and at most 3600 (got 3600.1)",
         ),
         (
-            json!({ "command": "true", "timeout": 600001 }),
-            "must be between 1 and 600000 (got 600001)",
+            json!({ "command": "true", "timeout_secs": 0 }),
+            "must be greater than 0 and at most 3600 (got 0)",
+        ),
+        (
+            json!({ "command": "true", "timeout_secs": 3600.1 }),
+            "must be greater than 0 and at most 3600 (got 3600.1)",
         ),
         (
             json!({ "action": "output", "job_id": "job_x", "offset": -1 }),
@@ -189,7 +198,7 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "not allowed with `action: \"list\"`",
         ),
         (
-            json!({ "action": "list", "timeout": 100 }),
+            json!({ "action": "list", "timeout_secs": 10 }),
             "not allowed with `action: \"list\"`",
         ),
         (
@@ -225,7 +234,7 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "not allowed with `action: \"status\"`",
         ),
         (
-            json!({ "action": "status", "job_id": "job_x", "timeout": 100 }),
+            json!({ "action": "status", "job_id": "job_x", "timeout_secs": 10 }),
             "not allowed with `action: \"status\"`",
         ),
         (
@@ -241,7 +250,7 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "not allowed with `action: \"output\"`",
         ),
         (
-            json!({ "action": "output", "job_id": "job_x", "timeout": 100 }),
+            json!({ "action": "output", "job_id": "job_x", "timeout_secs": 10 }),
             "not allowed with `action: \"output\"`",
         ),
         (
@@ -281,7 +290,7 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
             "not allowed with `action: \"stop\"`",
         ),
         (
-            json!({ "action": "stop", "job_id": "job_x", "timeout": 100 }),
+            json!({ "action": "stop", "job_id": "job_x", "timeout_secs": 10 }),
             "not allowed with `action: \"stop\"`",
         ),
         (
@@ -302,8 +311,8 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
     for input in [
         json!({ "action": "output", "job_id": "job_x", "limit": 1 }),
         json!({ "action": "output", "job_id": "job_x", "limit": 2000 }),
-        json!({ "action": "wait", "job_id": "job_x", "timeout": 1 }),
-        json!({ "action": "wait", "job_id": "job_x", "timeout": 600000 }),
+        json!({ "action": "wait", "job_id": "job_x", "timeout_secs": 0.001 }),
+        json!({ "action": "wait", "job_id": "job_x", "timeout_secs": 3600 }),
     ] {
         let r = job(&reg, &c, input.clone()).await;
         assert_eq!(r.content, NO_ACCESSIBLE_JOB, "{input}");
@@ -335,7 +344,7 @@ async fn background_jobs_are_followed_by_their_owner_only() {
     for id in [bg1.as_str(), bg2.as_str(), "job_000000000000"] {
         for action in ["status", "output", "wait", "stop"] {
             let input = if action == "wait" {
-                json!({ "action": action, "job_id": id, "timeout": 50 })
+                json!({ "action": action, "job_id": id, "timeout_secs": 0.05 })
             } else {
                 json!({ "action": action, "job_id": id })
             };
@@ -433,7 +442,7 @@ async fn offset_pages_advance_and_an_empty_page_keeps_its_offset() {
         job(
             &reg,
             &a,
-            json!({ "action": "wait", "job_id": id, "timeout": 10000 })
+            json!({ "action": "wait", "job_id": id, "timeout_secs": 10 })
         )
         .await
         .content
@@ -601,7 +610,7 @@ async fn a_first_line_longer_than_the_page_is_cut_on_a_character_and_the_cursor_
     job(
         &reg,
         &a,
-        json!({ "action": "wait", "job_id": id, "timeout": 10000 }),
+        json!({ "action": "wait", "job_id": id, "timeout_secs": 10 }),
     )
     .await;
 
@@ -714,7 +723,7 @@ async fn a_short_wait_leaves_the_job_running_and_stop_is_idempotent_for_the_grou
     let w = job(
         &reg,
         &a,
-        json!({ "action": "wait", "job_id": id, "timeout": 200 }),
+        json!({ "action": "wait", "job_id": id, "timeout_secs": 0.2 }),
     )
     .await;
     assert!(!w.is_error, "{}", w.content);
@@ -807,12 +816,12 @@ async fn bash_from_shell_runs_foreground_and_refuses_background_before_anything_
 
     // Foreground commands run without a registry, and their timeout ends them.
     let quick = bash
-        .execute(json!({ "command": "echo quick", "timeout": 5000 }), &c)
+        .execute(json!({ "command": "echo quick", "timeout_secs": 5 }), &c)
         .await;
     assert!(!quick.is_error, "{}", quick.content);
     assert!(quick.content.contains("quick"), "{}", quick.content);
     let slow = bash
-        .execute(json!({ "command": "sleep 30", "timeout": 300 }), &c)
+        .execute(json!({ "command": "sleep 30", "timeout_secs": 0.3 }), &c)
         .await;
     assert_eq!(
         slow.report.as_ref().unwrap().status,
@@ -895,7 +904,7 @@ async fn a_started_job_that_ended_or_is_not_ready_shows_its_last_lines() {
     let waiting = BashTool::with_jobs(Arc::clone(&reg))
         .execute(
             json!({ "command": "echo booting; sleep 30", "background": true,
-                    "ready_pattern": "listening", "timeout": 300 }),
+                    "ready_pattern": "listening", "timeout_secs": 0.3 }),
             &c,
         )
         .await;
@@ -1019,7 +1028,7 @@ async fn full_bash_job_lifecycle_run_wait_output_tail_stop() {
 
     let waited = bash
         .execute(
-            json!({ "action": "wait", "job_id": id, "timeout": 5000 }),
+            json!({ "action": "wait", "job_id": id, "timeout_secs": 5 }),
             &c,
         )
         .await;

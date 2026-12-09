@@ -30,7 +30,7 @@ The workspace in `Cargo.toml` has 22 members, including `bricks` (the facade cra
 - **Attachments and queued steering:** Document attachments (`AttachmentKind::Document`), adaptive image compression via `image_prep`, and the `QueuedMessages` panel above the composer (`message_queued`, `message_dequeued`, `message_injected`) to send now, edit, or remove steering messages without interrupting an active stream.
 - **Settings and permissions:** Default `CompressionLevel::Minimal` selector in General settings and `EXECUTE (recommended)` permission profile labeling.
 - **Embedded Chromium browser:** Multi-tab web browsing inside the side panel with an omnibox address bar, screenshot capture into chat attachments, and download management.
-- **Computer use:** Integration with **Cua Driver `0.72.0`** (`cua-driver` / `cua-driver.exe`) for GUI automation.
+- **Computer use:** Integration with **Cua Driver `0.73.7`** (`cua-driver` / `cua-driver.exe`) for GUI automation.
 
 ## Dependency Flow
 

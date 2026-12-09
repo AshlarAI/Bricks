@@ -291,3 +291,86 @@ describe('windows', () => {
 		expect(tab.modes).toEqual(['source', 'preview']);
 	});
 });
+
+describe('project, global, adoption, and line highlighting', () => {
+	it('opens a file with projectId only (no sessionId) and keeps it separate from session scopes', async () => {
+		const { read, requests } = diskRead({ [`${PROJECT}/src/a.rs`]: ['fn a() {}'] });
+		const reader = new ReaderStore(read);
+		const tab = reader.open({ sessionId: null, projectId: 'p1', path: 'src/a.rs' });
+		await settle();
+		expect(tab.sessionId).toBeNull();
+		expect(tab.projectId).toBe('p1');
+		expect(reader.tabsFor({ projectId: 'p1' })).toEqual([tab]);
+		expect(reader.activeFor({ projectId: 'p1' })).toBe(tab);
+		expect(reader.tabsFor({ sessionId: SESSION, projectId: 'p1' })).toEqual([]);
+		expect(requests[0]).toMatchObject({ projectId: 'p1', sessionId: null, path: 'src/a.rs' });
+	});
+
+	it('adoptProjectTabs migrates project tabs into a started session and merges duplicates', async () => {
+		const { read } = diskRead({
+			[`${PROJECT}/src/a.rs`]: ['a'],
+			[`${PROJECT}/src/b.rs`]: ['b'],
+		});
+		const reader = new ReaderStore(read);
+		const preA = reader.open({ sessionId: null, projectId: 'p1', path: 'src/a.rs' });
+		const preB = reader.open({ sessionId: null, projectId: 'p1', path: 'src/b.rs' });
+		await settle();
+		reader.activate(preA.id);
+
+		reader.adoptProjectTabs('p1', 's1');
+		expect(reader.tabsFor({ projectId: 'p1' })).toEqual([]);
+		expect(reader.activeFor({ projectId: 'p1' })).toBeNull();
+		expect(reader.tabs('s1')).toEqual([preA, preB]);
+		expect(reader.active('s1')).toBe(preA);
+		expect(preA.sessionId).toBe('s1');
+		expect(preB.sessionId).toBe('s1');
+
+		// Merging into a session that already has src/a.rs drops the duplicate project tab.
+		const preA2 = reader.open({ sessionId: null, projectId: 'p1', path: 'src/a.rs' });
+		await settle();
+		expect(reader.tabsFor({ projectId: 'p1' })).toEqual([preA2]);
+		reader.adoptProjectTabs('p1', 's1');
+		expect(reader.tabsFor({ projectId: 'p1' })).toEqual([]);
+		expect(reader.tabs('s1')).toEqual([preA, preB]);
+		expect(reader.active('s1')).toBe(preA);
+	});
+
+	it('tracks highlightRange and focusSeq on line/endLine opens and forces source mode', async () => {
+		const { read } = diskRead({ [`${PROJECT}/doc.md`]: numbered(50) });
+		const reader = new ReaderStore(read);
+		const tab = reader.open({ ...target, path: 'doc.md' });
+		await settle();
+		expect(tab.highlightRange).toBeNull();
+		expect(tab.focusSeq).toBe(0);
+
+		reader.setMode(tab.id, 'preview');
+		expect(tab.mode).toBe('preview');
+
+		reader.open({ ...target, path: 'doc.md', line: 12 });
+		await settle();
+		expect(tab.highlightRange).toEqual({ start: 12, end: 12 });
+		expect(tab.focusSeq).toBe(1);
+		expect(tab.mode).toBe('source');
+
+		reader.open({ ...target, path: 'doc.md', line: 20, endLine: 25 });
+		await settle();
+		expect(tab.highlightRange).toEqual({ start: 20, end: 25 });
+		expect(tab.focusSeq).toBe(2);
+
+		reader.open({ ...target, path: 'doc.md' });
+		expect(tab.highlightRange).toBeNull();
+		expect(tab.focusSeq).toBe(2);
+	});
+
+	it('opens an absolute path without projectId or sessionId in the global scope', async () => {
+		const { read, requests } = diskRead({ [`${PROJECT}/src/a.rs`]: ['global'] });
+		const reader = new ReaderStore(read);
+		const tab = reader.open({ path: `${PROJECT}/src/a.rs` });
+		await settle();
+		expect(tab.sessionId).toBeNull();
+		expect(tab.projectId).toBeNull();
+		expect(reader.tabsFor({})).toEqual([tab]);
+		expect(reader.activeFor({ sessionId: null, projectId: null })).toBe(tab);
+		expect(requests[0]).toMatchObject({ projectId: null, sessionId: null, path: `${PROJECT}/src/a.rs` });
+	});
+});

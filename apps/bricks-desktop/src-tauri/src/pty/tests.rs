@@ -200,3 +200,20 @@ fn consumer_refused_mid_flood_still_reaps_the_shell() {
         }
     }
 }
+
+#[test]
+fn count_tracks_open_and_killed_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = PtyManager::default();
+    assert_eq!(manager.count(), 0);
+
+    let (first, _rx1) = open(&manager, dir.path(), "p1");
+    assert_eq!(manager.count(), 1);
+    let (_second, _rx2) = open(&manager, dir.path(), "p1");
+    assert_eq!(manager.count(), 2);
+
+    manager.kill(&first.id);
+    assert_eq!(manager.count(), 1);
+    manager.kill_all();
+    assert_eq!(manager.count(), 0);
+}

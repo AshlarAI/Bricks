@@ -339,7 +339,7 @@ async fn open_full(
     });
     let mut bricks = BricksConfig::default();
     bricks.agent.model = Some("test/a".into());
-    bricks.agents.admission_timeout_ms = 20_000;
+    bricks.agents.admission_timeout_secs = 20;
     tweak(&mut bricks);
     let mut cfg = EngineConfig::new(
         dir.path(),
@@ -389,7 +389,7 @@ async fn restart(env: Env) -> Env {
     drop(ctl);
     let mut bricks = BricksConfig::default();
     bricks.agent.model = Some("test/a".into());
-    bricks.agents.admission_timeout_ms = 20_000;
+    bricks.agents.admission_timeout_secs = 20;
     let mut cfg = EngineConfig::new(
         dir.path(),
         catalog.clone(),
@@ -2656,7 +2656,7 @@ async fn an_expired_admission_releases_its_reservation() {
         true,
         |b| {
             b.agents.max_concurrent = 1;
-            b.agents.admission_timeout_ms = 300;
+            b.agents.admission_timeout_secs = 1;
         },
     )
     .await;
@@ -2845,7 +2845,7 @@ async fn managent_wait_supports_any_and_all_modes() {
             Reply::tool(
                 "w_any",
                 "Managent",
-                json!({ "action": "wait", "mode": "any", "agent_ids": ["$ID0", "$ID1"], "timeout_ms": 5000 }),
+                json!({ "action": "wait", "mode": "any", "agent_ids": ["$ID0", "$ID1"], "timeout_secs": 5 }),
             ),
             Reply::text("got any"),
         ],
@@ -2872,7 +2872,7 @@ async fn managent_wait_supports_any_and_all_modes() {
         Reply::tool(
             "w_all",
             "Managent",
-            json!({ "action": "wait", "mode": "all", "agent_ids": [slow_id.clone(), fast_id.clone()], "timeout_ms": 10000 }),
+            json!({ "action": "wait", "mode": "all", "agent_ids": [slow_id.clone(), fast_id.clone()], "timeout_secs": 10 }),
         ),
         Reply::text("all done"),
     ]);

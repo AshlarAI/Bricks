@@ -267,6 +267,7 @@ pub(crate) async fn save_preferences(state: &AppState, prefs: Preferences) -> Ip
         .map_err(join_error)??;
     state.browser.apply_preferences(&browser_prefs);
     crate::i18n::set_language(language);
+    crate::services::shutdown_guard::sync();
     Ok(())
 }
 

@@ -198,9 +198,52 @@ async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
     shell::close_session(&fn_session).await;
 }
 
-#[test]
-fn powershell_is_never_concurrent_safe() {
+#[tokio::test]
+async fn powershell_classifies_readonly_forbidden_execute_and_concurrency() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = make_ctx(dir.path(), format!("ps-wiring-{}", uuid::Uuid::new_v4()));
     let tool = PowerShellTool;
-    assert!(!tool.is_concurrent_safe(&json!({ "command": "Get-ChildItem" })));
+
+    for cmd in [
+        "Get-ChildItem",
+        "Get-Content Cargo.toml | Select-String 'bricks'",
+        "git status",
+    ] {
+        let input = json!({ "command": cmd });
+        assert_eq!(tool.permission_level_for(&input), PermissionLevel::ReadOnly);
+        assert_eq!(
+            tool.permission_level_for_ctx(&input, &ctx),
+            PermissionLevel::ReadOnly
+        );
+        assert!(tool.is_concurrent_safe(&input));
+        assert!(tool.is_concurrent_safe_ctx(&input, &ctx));
+    }
+
+    for cmd in ["Set-Location src", "New-Item foo.txt", "echo hi > out.txt"] {
+        let input = json!({ "command": cmd });
+        assert_eq!(tool.permission_level_for(&input), PermissionLevel::Execute);
+        assert!(!tool.is_concurrent_safe(&input));
+        assert!(!tool.is_concurrent_safe_ctx(&input, &ctx));
+    }
+
+    for cmd in [
+        "Remove-Item -Recurse -Force /",
+        "Format-Volume -DriveLetter C",
+        "Clear-Disk -Number 0",
+        "sudo ls",
+    ] {
+        let input = json!({ "command": cmd });
+        assert_eq!(
+            tool.permission_level_for(&input),
+            PermissionLevel::Forbidden
+        );
+        assert!(!tool.is_concurrent_safe(&input));
+        assert!(!tool.is_concurrent_safe_ctx(&input, &ctx));
+    }
+
+    assert_eq!(
+        tool.permission_level_for(&json!({})),
+        PermissionLevel::Execute
+    );
     assert!(!tool.is_concurrent_safe(&json!({})));
 }

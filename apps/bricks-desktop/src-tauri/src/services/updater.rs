@@ -63,6 +63,10 @@ impl UpdaterService {
         self.inner.lock().status.clone()
     }
 
+    pub fn is_installing(&self) -> bool {
+        self.inner.lock().installing
+    }
+
     fn set_status(&self, app: &AppHandle, status: UpdateStatus) {
         self.inner.lock().status = status.clone();
         publish_status(app, status);
@@ -452,6 +456,8 @@ pub async fn install_and_restart(app: &AppHandle, service: &UpdaterService) -> I
             return Err(error(IpcErrorCode::Internal, err.to_string()));
         }
         guard.installing = true;
+        drop(guard);
+        crate::services::shutdown_guard::sync_with(app);
         (update, downloaded.bytes, info)
     };
 
@@ -470,12 +476,14 @@ pub async fn install_and_restart(app: &AppHandle, service: &UpdaterService) -> I
         Ok(res) => res,
         Err(e) => {
             service.inner.lock().installing = false;
+            crate::services::shutdown_guard::sync_with(app);
             return Err(error(IpcErrorCode::Internal, e.to_string()));
         }
     };
 
     match install_res {
         Ok(()) => {
+            crate::services::shutdown_guard::approve_exit(app);
             app.restart();
         }
         Err(err) => {
@@ -487,6 +495,7 @@ pub async fn install_and_restart(app: &AppHandle, service: &UpdaterService) -> I
             };
             guard.status = err_status.clone();
             drop(guard);
+            crate::services::shutdown_guard::sync_with(app);
             publish_status(app, err_status);
             Err(error(IpcErrorCode::Internal, err.to_string()))
         }

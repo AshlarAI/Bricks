@@ -282,6 +282,12 @@ messages! {
     CONVERSATIONS: "conversations", "conversations";
     CONVERSATION: "conversation", "conversation";
     NO_ANSWER: "no answer", "pas de réponse";
+    UNTITLED_CONVERSATION: "Untitled conversation", "Conversation sans titre";
+    SHUTDOWN_BLOCK_UPDATE: "Installing an update", "Installation d’une mise à jour";
+    SHUTDOWN_BLOCK_RUN_ONE: "1 conversation running", "1 conversation en cours";
+    SHUTDOWN_BLOCK_RUNS_MANY: "{count} conversations running", "{count} conversations en cours";
+    SHUTDOWN_BLOCK_TERM_ONE: "1 active terminal", "1 terminal actif";
+    SHUTDOWN_BLOCK_TERMS_MANY: "{count} active terminals", "{count} terminaux actifs";
 }
 
 #[cfg(test)]

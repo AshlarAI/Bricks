@@ -88,11 +88,12 @@ export function RunEndCard({ item, conversation }: RunEndCardProps) {
   async function reveal(file: RunFileSummary) {
     setRevealError(null)
     try {
-      await readerFileReveal(
-        conversation.sessionId,
-        file.agentIds[0] ?? null,
-        file.absolute ?? file.path,
-      )
+      await readerFileReveal({
+        sessionId: conversation.sessionId,
+        projectId: conversation.projectId,
+        agentId: file.agentIds[0] ?? null,
+        path: file.absolute ?? file.path,
+      })
     } catch (e) {
       setRevealError(e instanceof Error ? e.message : String(e))
     }

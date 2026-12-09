@@ -3,10 +3,11 @@
 // virtualized for large files), a Markdown preview, and the recorded edit
 // operations of that file (each patch on its own, never merged).
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
-import { ArrowLeftIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
+import { ArrowLeftIcon, CircleAlertIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
 import { numberFormat, t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
+import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
 import FileIcon from '$lib/features/file-icons/FileIcon'
@@ -19,7 +20,7 @@ import { readerFileReveal } from '$lib/ipc/reader'
 import DiffStat from '$lib/layout/DiffStat'
 import { useApp } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
-import { reader, useReader, type ReaderTab } from '$lib/state/reader'
+import { reader, scopeKeyFor, useReader, type ReaderTab } from '$lib/state/reader'
 import {
   canHighlightText,
   isHighlightable,
@@ -64,27 +65,43 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   const codeVersion = useCodeLanguagesVersion()
   const readerStore = useReader()
   const appCurrent = useApp((s) => s.current)
-  const currentProjectId = useApp((s) => s.currentProjectId)
+  const currentProject = useApp((s) => s.currentProject)
+  const projectId = currentProject && !currentProject.chats ? currentProject.id : null
   const resolved = conversationProp !== undefined ? conversationProp : appCurrent
   const conversation = useConversation(resolved)
 
   const sessionId = conversation?.sessionId ?? null
-  const tabs = sessionId ? readerStore.tabs(sessionId) : []
-  const active = sessionId ? readerStore.active(sessionId) : null
+  const scopeKey = scopeKeyFor({ sessionId, projectId })
+  const tabs = readerStore.tabsFor({ sessionId, projectId })
+  const active = readerStore.activeFor({ sessionId, projectId })
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [fileQuery, setFileQuery] = useState('')
   const [fileEntries, setFileEntries] = useState<ProjectFileEntry[]>([])
+  const [revealError, setRevealError] = useState<string | null>(null)
   const showFilePicker = tabs.length === 0 || pickerOpen
+  const openRequests = readerStore.openRequests
+  const lastOpenRequestsRef = useRef(openRequests)
 
   useEffect(() => {
-    if (!showFilePicker || !currentProjectId) {
+    if (openRequests !== lastOpenRequestsRef.current) {
+      lastOpenRequestsRef.current = openRequests
+      setPickerOpen(false)
+    }
+  }, [openRequests])
+
+  useEffect(() => {
+    setPickerOpen(false)
+  }, [scopeKey])
+
+  useEffect(() => {
+    if (!showFilePicker || !projectId) {
       setFileEntries([])
       return
     }
     let cancelled = false
     const timer = window.setTimeout(() => {
-      void projectFiles(currentProjectId, fileQuery.trim(), 40, false)
+      void projectFiles(projectId, fileQuery.trim(), 40, false)
         .then((entries) => {
           if (!cancelled) setFileEntries(entries.filter((e) => !e.is_dir))
         })
@@ -96,13 +113,27 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [showFilePicker, currentProjectId, fileQuery])
+  }, [showFilePicker, projectId, fileQuery])
 
   function openPickedFile(path: string) {
-    if (!sessionId || !currentProjectId) return
+    if (!projectId) return
     setPickerOpen(false)
     setFileQuery('')
-    void reader.open({ sessionId, projectId: currentProjectId, path })
+    reader.open({ sessionId, projectId, path })
+  }
+
+  async function revealActive(tab: ReaderTab) {
+    setRevealError(null)
+    try {
+      await readerFileReveal({
+        sessionId,
+        projectId: tab.projectId ?? projectId,
+        agentId: tab.agentId || null,
+        path: tab.fullPath,
+      })
+    } catch (e) {
+      setRevealError(e instanceof Error ? e.message : String(e))
+    }
   }
 
   const activeWindow = active?.window ?? null
@@ -185,25 +216,45 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
 
   const activeId = active?.id
   const activeLoading = activeWindow?.loading ?? false
+  const activeFocusSeq = active?.focusSeq ?? 0
+  const showSourceRegion = Boolean(
+    active &&
+      active.mode === 'source' &&
+      activeWindow &&
+      !activeWindow.loading &&
+      !activeWindow.error,
+  )
+
+  useEffect(() => {
+    setRevealError(null)
+  }, [activeId])
+
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (!el || !active) return
+    if (showSourceRegion && activeWindow && active.highlightRange && active.focusSeq > active.scrolledFocusSeq) {
+      const targetStart = active.highlightRange.start
+      if (virtualizeSource) {
+        const targetIndex = Math.max(0, targetStart - activeWindow.start)
+        const centerOffset = Math.max(0, (el.clientHeight || 300) / 2 - SOURCE_LINE_HEIGHT / 2)
+        el.scrollTop = Math.max(0, targetIndex * SOURCE_LINE_HEIGHT - centerOffset)
+        sourceWindow.onScroll()
+      } else {
+        el.querySelector<HTMLElement>('[data-first-marked]')?.scrollIntoView?.({ block: 'center' })
+      }
+      reader.markFocused(active.id, active.focusSeq)
+      reader.rememberScroll(active.id, el.scrollTop)
+      return
+    }
     el.scrollTop = active.scrollTop
     sourceWindow.onScroll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, activeId, activeLoading, activeMode])
+  }, [active, activeId, activeLoading, activeMode, activeFocusSeq, showSourceRegion, virtualizeSource])
 
   function handleScroll(e: UIEvent<HTMLDivElement>) {
     sourceWindow.onScroll()
     if (active) reader.rememberScroll(active.id, e.currentTarget.scrollTop)
   }
-
-  const showSourceRegion =
-    active &&
-    active.mode === 'source' &&
-    activeWindow &&
-    !activeWindow.loading &&
-    !activeWindow.error
 
   return (
     <section aria-label={t('common.reader')} className="flex h-full min-h-0 flex-col bg-background">
@@ -247,7 +298,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                 autoFocus
               />
             </div>
-            {!currentProjectId || !sessionId ? (
+            {!projectId ? (
               <p className="px-1 text-ui text-muted-foreground">{t('reader.noOpenFile')}</p>
             ) : fileEntries.length === 0 ? (
               <p className="px-1 text-ui text-muted-foreground">
@@ -255,7 +306,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
               </p>
             ) : null}
           </div>
-          {currentProjectId && sessionId && fileEntries.length > 0 && (
+          {projectId && fileEntries.length > 0 && (
             <ScrollArea className="min-h-0 flex-1 px-2 pb-3">
               <ul className="flex flex-col gap-0.5">
                 {fileEntries.map((entry) => (
@@ -325,7 +376,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                 ))}
               </div>
             </ScrollArea>
-            {currentProjectId && sessionId && (
+            {projectId && (
               <Button
                 variant="ghost"
                 size="icon-xs"
@@ -361,19 +412,24 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                 <span className="ml-auto min-w-0 truncate font-mono text-caption text-muted-foreground" title={active.fullPath}>
                   {active.fullPath}
                 </span>
-                {sessionId && (
-                  <FileManagerButton
-                    compact
-                    className="shrink-0"
-                    targetName={active.title}
-                    onClick={() =>
-                      void readerFileReveal(sessionId, active.agentId ?? null, active.fullPath).catch(() => {})
-                    }
-                  />
-                )}
+                <FileManagerButton
+                  compact
+                  className="shrink-0"
+                  targetName={active.title}
+                  onClick={() => void revealActive(active)}
+                />
               </div>
 
-              {showSourceRegion ? (
+              {revealError && (
+                <Marker tone="error" role="alert" className="mx-2 mb-1">
+                  <MarkerIcon>
+                    <CircleAlertIcon aria-hidden="true" />
+                  </MarkerIcon>
+                  <MarkerContent>{revealError}</MarkerContent>
+                </Marker>
+              )}
+
+              {showSourceRegion && activeWindow ? (
                 <div
                   ref={attachScroller}
                   onScroll={handleScroll}
@@ -397,10 +453,19 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                     ) : null}
                     {visibleHighlighted.map((html, i) => {
                       const lineIndex = sourceWindow.startIndex + i
+                      const n = activeWindow.start + lineIndex
+                      const marked =
+                        active.highlightRange !== null &&
+                        n >= active.highlightRange.start &&
+                        n <= active.highlightRange.end
                       return (
-                        <div key={lineIndex} className="grid grid-cols-[3.5rem_minmax(0,1fr)]">
+                        <div
+                          key={lineIndex}
+                          className={cn('grid grid-cols-[3.5rem_minmax(0,1fr)]', marked && 'bg-info-soft')}
+                          data-first-marked={marked && n === active.highlightRange?.start ? '' : undefined}
+                        >
                           <span className="px-2 text-right text-muted-foreground tabular-nums select-none">
-                            {activeWindow.start + lineIndex}
+                            {n}
                           </span>
                           <span className="pr-3 whitespace-pre" dangerouslySetInnerHTML={{ __html: html || ' ' }} />
                         </div>

@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
 pub(crate) const DRIVER: &str = include_str!("driver.ps1");
 
@@ -37,6 +38,8 @@ pub enum PwshStatus {
     },
     /// Timed out; the session was destroyed.
     TimedOut,
+    /// Cancelled by the caller; the running command/session was terminated.
+    Cancelled,
     /// The process ended during the request (`exit`, crash, lost channel).
     SessionEnded { code: Option<i32> },
 }
@@ -176,8 +179,29 @@ impl PwshSession {
         command: &str,
         timeout: Duration,
         progress: Option<Progress>,
+        cancel: Option<CancellationToken>,
     ) -> std::io::Result<PwshOutcome> {
+        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Ok(PwshOutcome {
+                status: PwshStatus::Cancelled,
+                stdout: Captured::default(),
+                stderr: Captured::default(),
+                duration: Duration::ZERO,
+                cwd: None,
+                notes: Vec::new(),
+            });
+        }
         let mut guard = self.live.lock().await;
+        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Ok(PwshOutcome {
+                status: PwshStatus::Cancelled,
+                stdout: Captured::default(),
+                stderr: Captured::default(),
+                duration: Duration::ZERO,
+                cwd: None,
+                notes: Vec::new(),
+            });
+        }
         let Some(live) = guard.as_mut() else {
             return Err(std::io::Error::other("the PowerShell session has ended"));
         };
@@ -257,6 +281,22 @@ impl PwshSession {
                     );
                     break (PwshStatus::TimedOut, None);
                 }
+                _ = async {
+                    match &cancel {
+                        Some(token) => token.cancelled().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.dead.store(true, Ordering::SeqCst);
+                    procs::terminate_tree_now(self.pid);
+                    let _ = tokio::time::timeout(Duration::from_secs(2), live.child.wait()).await;
+                    notes.push(
+                        "the PowerShell session was destroyed to cancel the command; the next \
+                         command starts a new session"
+                            .to_string(),
+                    );
+                    break (PwshStatus::Cancelled, None);
+                }
                 _ = ticker.tick() => {
                     if let Some(p) = &progress {
                         p(format!(
@@ -298,4 +338,206 @@ impl PwshSession {
         procs::terminate_tree_now(self.pid);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn encode_utf16le_base64(script: &str) -> String {
+    use base64::Engine;
+    let utf16: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(utf16)
+}
+
+async fn read_stream<R: AsyncRead + Unpin>(mut reader: R, mut cap: StreamCapture) -> Captured {
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => cap.push(&buf[..n]),
+        }
+    }
+    cap.finish()
+}
+
+struct KillTreeOnDrop(Option<u32>);
+
+impl Drop for KillTreeOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            procs::terminate_tree_now(pid);
+        }
+    }
+}
+
+/// Run a read-only PowerShell command in an independent `pwsh` / `powershell`
+/// process in `cwd`, without acquiring the persistent `PwshSession::live` lock.
+pub async fn run_stateless_readonly(
+    cwd: &Path,
+    config: &ShellConfig,
+    command: &str,
+    timeout: Duration,
+    cancel: Option<CancellationToken>,
+) -> std::io::Result<PwshOutcome> {
+    let exe = find_pwsh(config).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "PowerShell was not found (pwsh, or powershell on Windows)",
+        )
+    })?;
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return Ok(PwshOutcome {
+            status: PwshStatus::Cancelled,
+            stdout: Captured::default(),
+            stderr: Captured::default(),
+            duration: Duration::ZERO,
+            cwd: None,
+            notes: Vec::new(),
+        });
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let meta_path = tmp.path().join("meta.json");
+    let cmd_b64 = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(command.as_bytes())
+    };
+    let wrapper = format!(
+        "$ErrorActionPreference = 'Continue'\n\
+         $global:LASTEXITCODE = $null\n\
+         $Error.Clear()\n\
+         $__bricksCaught = $false\n\
+         $__bricksOk = $true\n\
+         try {{\n\
+             $__bricksCode = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{cmd_b64}'))\n\
+             $__bricksBlock = [ScriptBlock]::Create($__bricksCode)\n\
+             & $__bricksBlock\n\
+             $__bricksOk = $?\n\
+         }} catch {{\n\
+             $__bricksCaught = $true\n\
+             $__bricksOk = $false\n\
+             [Console]::Error.WriteLine(($_ | Out-String))\n\
+         }}\n\
+         $__bricksErrs = @($Error | Where-Object {{ $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }}).Count\n\
+         if ($__bricksCaught -and $__bricksErrs -eq 0) {{ $__bricksErrs = 1 }}\n\
+         $__bricksMeta = @{{ ok = $__bricksOk; cmdlet_errors = $__bricksErrs; native_exit = $global:LASTEXITCODE; cwd = (Get-Location).Path }} | ConvertTo-Json -Compress\n\
+         [System.IO.File]::WriteAllText($env:BRICKS_PS_META, $__bricksMeta, [System.Text.UTF8Encoding]::new($false))\n"
+    );
+    let encoded = encode_utf16le_base64(&wrapper);
+
+    let mut cmd = tokio::process::Command::new(&exe);
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        &encoded,
+    ])
+    .current_dir(cwd)
+    .env("BRICKS_PS_META", &meta_path)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(procs::DETACHED);
+
+    let started = Instant::now();
+    let mut child = cmd.spawn()?;
+    let pid = child.id().unwrap_or(0);
+    let mut kill_guard = KillTreeOnDrop(Some(pid));
+
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let out_cap = StreamCapture::new(config.capture.clone(), tmp.path().join("raw.stdout"));
+    let err_cap = StreamCapture::new(config.capture.clone(), tmp.path().join("raw.stderr"));
+    let out_task = tokio::spawn(read_stream(stdout_pipe, out_cap));
+    let err_task = tokio::spawn(read_stream(stderr_pipe, err_cap));
+
+    enum WaitEnd {
+        Exited(std::io::Result<std::process::ExitStatus>),
+        TimedOut,
+        Cancelled,
+    }
+
+    let ended = tokio::select! {
+        res = child.wait() => WaitEnd::Exited(res),
+        _ = tokio::time::sleep(timeout) => WaitEnd::TimedOut,
+        _ = async {
+            match &cancel {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        } => WaitEnd::Cancelled,
+    };
+
+    let (status, out_cwd) = match ended {
+        WaitEnd::Exited(res) => {
+            kill_guard.0 = None;
+            let code = res.ok().and_then(|s| s.code());
+            if let Ok(meta_str) = std::fs::read_to_string(&meta_path)
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&meta_str)
+            {
+                let ok = v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+                let cmdlet_errors = v.get("cmdlet_errors").and_then(|n| n.as_u64()).unwrap_or(0);
+                let native_exit = v
+                    .get("native_exit")
+                    .and_then(|n| n.as_i64())
+                    .map(|n| n as i32);
+                let out_cwd = v.get("cwd").and_then(|c| c.as_str()).map(PathBuf::from);
+                (
+                    PwshStatus::Completed {
+                        ok,
+                        cmdlet_errors,
+                        native_exit,
+                    },
+                    out_cwd,
+                )
+            } else {
+                (PwshStatus::SessionEnded { code }, None)
+            }
+        }
+        WaitEnd::TimedOut => {
+            kill_guard.0 = None;
+            procs::terminate_tree_now(pid);
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            (PwshStatus::TimedOut, None)
+        }
+        WaitEnd::Cancelled => {
+            kill_guard.0 = None;
+            procs::terminate_tree_now(pid);
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            (PwshStatus::Cancelled, None)
+        }
+    };
+
+    let drain = config.drain.max(Duration::from_millis(200));
+    let stdout = tokio::time::timeout(drain, out_task)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+    let stderr = tokio::time::timeout(drain, err_task)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+
+    Ok(PwshOutcome {
+        status,
+        stdout,
+        stderr,
+        duration: started.elapsed(),
+        cwd: out_cwd,
+        notes: Vec::new(),
+    })
 }

@@ -55,8 +55,8 @@ pub(super) async fn run_turn_attempt<'a>(
                     Err(BricksError::StreamInterrupted {
                         kind: StreamErrorKind::IdleTimeout,
                         message: format!(
-                            "provider did not respond within {} ms",
-                            agent.response_timeout.as_millis()
+                            "provider did not respond within {} secs",
+                            agent.response_timeout.as_secs()
                         ),
                     })
                 }

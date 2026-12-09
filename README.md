@@ -93,7 +93,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 - **Memory.** Optional long-term notes (280 characters each), global or per project, kept as plain Markdown files you can read, edit and delete.
 - **Skills.** Install Agent Skills in Bricks' own store. Project skills run only once you trust them.
 - **Web.** Search with DuckDuckGo, Brave, Tavily or Exa, with retries, caching and time and domain filters, and read pages as clean Markdown.
-- **Computer Use.** Optional desktop and screen control through Cua Driver (`0.72.0`), bundled on macOS ARM64 and Windows x64, turned on in Settings.
+- **Computer Use.** Optional desktop and screen control through Cua Driver (`0.73.7`), bundled on macOS ARM64 and Windows x64, turned on in Settings.
 
 ### 🌗 Made to feel like home
 

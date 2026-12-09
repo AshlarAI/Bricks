@@ -191,7 +191,7 @@ async fn a_timeout_renders_partial_output_without_a_code() {
         tool_call(
             "t1",
             "Bash",
-            json!({ "command": "echo partial; echo err-part >&2; sleep 30", "timeout": 600 }),
+            json!({ "command": "echo partial; echo err-part >&2; sleep 30", "timeout_secs": 0.6 }),
         ),
         tool_call("t2", "Bash", json!({ "command": "echo alive" })),
         text("ok"),
@@ -239,7 +239,7 @@ async fn background_jobs_through_the_agent() {
                     "command": server,
                     "background": true,
                     "ready_pattern": "port \\d+",
-                    "timeout": 15000
+                    "timeout_secs": 15
                 }),
             ),
             1 => tool_call("b2", "Bash", json!({ "action": "output", "job_id": id })),

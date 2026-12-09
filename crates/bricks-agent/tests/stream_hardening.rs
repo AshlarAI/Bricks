@@ -202,7 +202,7 @@ async fn test_1_stalled_stream_after_three_deltas_hits_idle_timeout_at_240s_and_
     assert!(err_msg.contains("idle"), "{err_msg}");
     assert_eq!(retries.len(), 5, "5 mid-stream recovery attempts");
     assert!(
-        retries[0].2.contains("240000"),
+        retries[0].2.contains("240 secs"),
         "idle timeout at 240s: {:?}",
         retries[0]
     );
@@ -291,7 +291,7 @@ async fn test_2_headers_never_received_times_out_at_90s_and_retries_max_retries(
     }
 
     let err = error.expect("must fail after MAX_RETRIES");
-    assert!(err.contains("90000"), "{err}");
+    assert!(err.contains("90 secs"), "{err}");
     assert_eq!(
         stream_retries, 0,
         "response timeout uses MAX_RETRIES, not StreamRetry"

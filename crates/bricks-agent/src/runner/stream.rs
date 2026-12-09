@@ -53,8 +53,9 @@ pub(super) async fn receive<'a>(
         futures::stream::FuturesUnordered::new();
     let mut early_done: Vec<FinishedCall> = Vec::new();
     let mut early_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Stop early-starting further calls once a non-concurrent-safe or deferred
-    // (`Skill`) call arrives in the stream so wave ordering is preserved.
+    // Stop early-starting further calls once a non-concurrent-safe call arrives
+    // in the stream so wave ordering is preserved; `Skill` (deferred) and
+    // concurrency-cap skips do not block subsequent concurrent-safe tools.
     let mut early_blocked = false;
 
     let idle_sleep = tokio::time::sleep(agent.stream_idle_timeout);
@@ -77,8 +78,8 @@ pub(super) async fn receive<'a>(
                 received = Received::Failed(BricksError::StreamInterrupted {
                     kind: StreamErrorKind::IdleTimeout,
                     message: format!(
-                        "stream idle for {} ms with no events",
-                        agent.stream_idle_timeout.as_millis()
+                        "stream idle for {} secs with no events",
+                        agent.stream_idle_timeout.as_secs()
                     ),
                 });
                 break;
@@ -119,15 +120,16 @@ pub(super) async fn receive<'a>(
                         if let Some((id, name, input)) =
                             closed.and_then(|index| accumulator.tool_use(index))
                         {
-                            let concurrent_safe = name != "Skill"
-                                && !early_blocked
-                                && early.len() < super::MAX_CONCURRENT_TOOL_CALLS
-                                && agent
-                                    .tool_by_name(&name)
-                                    .is_none_or(|t| t.is_concurrent_safe_ctx(&input, tool_ctx));
-                            if !concurrent_safe {
+                            let is_safe = agent
+                                .tool_by_name(&name)
+                                .is_none_or(|t| t.is_concurrent_safe_ctx(&input, tool_ctx));
+                            if !is_safe {
                                 early_blocked = true;
-                            } else if early_ids.insert(id.clone()) {
+                            } else if !early_blocked
+                                && name != "Skill"
+                                && early.len() < super::MAX_CONCURRENT_TOOL_CALLS
+                                && early_ids.insert(id.clone())
+                            {
                                 let start = AgentEvent::ToolStart {
                                     name: name.clone(),
                                     id: id.clone(),

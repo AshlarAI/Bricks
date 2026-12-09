@@ -21,6 +21,7 @@ pub mod providers;
 pub mod providers_json;
 pub mod run_labels;
 pub mod run_records;
+pub mod shutdown_guard;
 pub mod skills;
 pub mod updater;
 pub mod usage_ledger;

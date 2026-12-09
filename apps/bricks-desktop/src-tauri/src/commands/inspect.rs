@@ -7,12 +7,11 @@
 //! header or environment value leaves this module: the provider registry is
 //! read for the path of its file only.
 use crate::contract::*;
+use crate::engine::AppState;
 use crate::engine::live::{OpenSession, session_item};
-use crate::engine::{self, AppState};
 use crate::i18n::{msg, tr};
-use crate::pty;
 use crate::services::conversations::{item_from_summary, path_text};
-use crate::services::{error, io_error, join_error, not_found};
+use crate::services::{error, io_error, join_error, not_found, shutdown_guard};
 use bricks_agent::control::{Controller, Snapshot, list_sessions};
 use bricks_agent::permission::PermissionEffect;
 use bricks_agent::{Agent, BricksConfig};
@@ -170,18 +169,18 @@ pub async fn session_locate(
 /// request) does nothing more than the first.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// Native, safe quit: cancels runs, saves sessions, stops PTYs, exits.
-/// Runs the same shutdown as the application's exit request, off the UI
-/// thread, then exits. Safe to call twice.
+/// Native, safe quit: approves exit, cancels runs, saves sessions, stops
+/// PTYs, and exits. Runs the same shutdown as the application's exit request,
+/// off the UI thread, then exits. Safe to call twice.
 #[tauri::command]
 pub async fn app_quit(app: tauri::AppHandle) -> IpcResult<()> {
     if !claim_quit(&QUITTING) {
         return Ok(());
     }
+    shutdown_guard::approve_exit(&app);
     let handle = app.clone();
     let shutdown = tokio::task::spawn_blocking(move || {
-        engine::shutdown(&handle);
-        pty::shutdown(&handle);
+        shutdown_guard::run_shutdown_once(&handle);
     })
     .await;
     if let Err(e) = &shutdown {
@@ -189,6 +188,18 @@ pub async fn app_quit(app: tauri::AppHandle) -> IpcResult<()> {
     }
     app.exit(0);
     shutdown.map_err(join_error)
+}
+
+/// Requests a quit from `/quit` or UI actions: quits immediately when idle,
+/// or emits `DesktopEvent::QuitRequested` when active work is running.
+#[tauri::command]
+pub async fn app_request_quit(app: tauri::AppHandle) -> IpcResult<()> {
+    let active = shutdown_guard::active_work(&app);
+    if active.is_empty() {
+        return app_quit(app).await;
+    }
+    shutdown_guard::publish_quit_requested(&app, &active);
+    Ok(())
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

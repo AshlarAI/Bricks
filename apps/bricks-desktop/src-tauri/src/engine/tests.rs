@@ -1935,3 +1935,43 @@ async fn default_compression_level_respects_project_config_and_falls_back_to_min
     .expect("open with project override");
     assert_eq!(c_project.agent().compression_level(), CompressionLevel::Off);
 }
+
+#[tokio::test]
+async fn busy_session_titles_and_cancel_all_runs_track_and_cancel_active_sessions() {
+    let fx = tempfile::tempdir().unwrap();
+    let home = fx.path().join("home");
+    let wd = fx.path().join("project");
+    std::fs::create_dir_all(&wd).unwrap();
+    let (state, project) = state_with_project(&home, &wd);
+
+    assert!(state.busy_session_titles().is_empty());
+
+    let idle_entry = open_scripted(&state, &project, &wd, Script::new(vec![])).await;
+    let busy_entry = open_scripted(&state, &project, &wd, Script::new(vec![Reply::hang()])).await;
+    busy_entry
+        .controller
+        .set_title("Deploy migration")
+        .expect("set title");
+
+    let cmd = serde_json::to_value(Command::Submit {
+        prompt: Prompt::text("run"),
+    })
+    .unwrap();
+    state
+        .send_command(&busy_entry.session_id, cmd, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        state.busy_session_titles(),
+        vec!["Deploy migration".to_string()]
+    );
+    assert!(!idle_entry.is_busy());
+    assert!(busy_entry.is_busy());
+
+    state.cancel_all_runs();
+    busy_entry.controller.wait_idle().await;
+    assert!(state.busy_session_titles().is_empty());
+
+    state.shutdown(Duration::from_secs(2)).await;
+}

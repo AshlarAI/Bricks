@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn timeout_keys_default_override_and_fallback_per_key_without_losing_model_or_reasoning() {
-        use crate::control::settings::{RESPONSE_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS};
+        use crate::control::settings::{RESPONSE_TIMEOUT_SECS, STREAM_IDLE_TIMEOUT_SECS};
 
         // Defaults when omitted
         let defaults = BricksConfig::from_texts(Some("{}"), &[]);
@@ -789,10 +789,10 @@ mod tests {
             defaults.diagnostics
         );
         assert_eq!(
-            defaults.agent.stream_idle_timeout_ms,
-            STREAM_IDLE_TIMEOUT_MS
+            defaults.agent.stream_idle_timeout_secs,
+            STREAM_IDLE_TIMEOUT_SECS
         );
-        assert_eq!(defaults.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+        assert_eq!(defaults.agent.response_timeout_secs, RESPONSE_TIMEOUT_SECS);
 
         // Valid overrides
         let overrides = BricksConfig::from_texts(
@@ -801,8 +801,8 @@ mod tests {
                     "agent": {
                         "model": "p/m",
                         "reasoning": "high",
-                        "stream_idle_timeout_ms": 120000,
-                        "response_timeout_ms": 45000
+                        "stream_idle_timeout_secs": 120,
+                        "response_timeout_secs": 45
                     }
                 }"#,
             ),
@@ -815,8 +815,24 @@ mod tests {
         );
         assert_eq!(overrides.agent.model.as_deref(), Some("p/m"));
         assert_eq!(overrides.agent.reasoning.as_deref(), Some("high"));
-        assert_eq!(overrides.agent.stream_idle_timeout_ms, 120_000);
-        assert_eq!(overrides.agent.response_timeout_ms, 45_000);
+        assert_eq!(overrides.agent.stream_idle_timeout_secs, 120);
+        assert_eq!(overrides.agent.response_timeout_secs, 45);
+
+        // Legacy *_ms keys still convert cleanly to seconds.
+        let legacy = BricksConfig::from_texts(
+            Some(
+                r#"{
+                    "agent": {
+                        "stream_idle_timeout_ms": 120000,
+                        "response_timeout_ms": 45000
+                    }
+                }"#,
+            ),
+            &[],
+        );
+        assert!(legacy.diagnostics.is_empty(), "{:?}", legacy.diagnostics);
+        assert_eq!(legacy.agent.stream_idle_timeout_secs, 120);
+        assert_eq!(legacy.agent.response_timeout_secs, 45);
 
         // Out-of-bounds values fall back per key with diagnostics while keeping model/reasoning
         // and the other valid timeout key intact.
@@ -826,8 +842,8 @@ mod tests {
                     "agent": {
                         "model": "p/m",
                         "reasoning": "medium",
-                        "stream_idle_timeout_ms": 500,
-                        "response_timeout_ms": 2000000
+                        "stream_idle_timeout_secs": 0,
+                        "response_timeout_secs": 10000
                     }
                 }"#,
             ),
@@ -836,15 +852,18 @@ mod tests {
         assert_eq!(out_of_bounds.agent.model.as_deref(), Some("p/m"));
         assert_eq!(out_of_bounds.agent.reasoning.as_deref(), Some("medium"));
         assert_eq!(
-            out_of_bounds.agent.stream_idle_timeout_ms,
-            STREAM_IDLE_TIMEOUT_MS
+            out_of_bounds.agent.stream_idle_timeout_secs,
+            STREAM_IDLE_TIMEOUT_SECS
         );
-        assert_eq!(out_of_bounds.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+        assert_eq!(
+            out_of_bounds.agent.response_timeout_secs,
+            RESPONSE_TIMEOUT_SECS
+        );
         assert!(
             out_of_bounds
                 .diagnostics
                 .iter()
-                .any(|d| d.contains("stream_idle_timeout_ms")),
+                .any(|d| d.contains("stream_idle_timeout_secs")),
             "{:?}",
             out_of_bounds.diagnostics
         );
@@ -852,7 +871,7 @@ mod tests {
             out_of_bounds
                 .diagnostics
                 .iter()
-                .any(|d| d.contains("response_timeout_ms")),
+                .any(|d| d.contains("response_timeout_secs")),
             "{:?}",
             out_of_bounds.diagnostics
         );
@@ -864,8 +883,8 @@ mod tests {
                     "agent": {
                         "model": "p/m",
                         "reasoning": "low",
-                        "stream_idle_timeout_ms": 15000,
-                        "response_timeout_ms": -10
+                        "stream_idle_timeout_secs": 15,
+                        "response_timeout_secs": -10
                     }
                 }"#,
             ),
@@ -873,8 +892,8 @@ mod tests {
         );
         assert_eq!(mixed.agent.model.as_deref(), Some("p/m"));
         assert_eq!(mixed.agent.reasoning.as_deref(), Some("low"));
-        assert_eq!(mixed.agent.stream_idle_timeout_ms, 15_000);
-        assert_eq!(mixed.agent.response_timeout_ms, RESPONSE_TIMEOUT_MS);
+        assert_eq!(mixed.agent.stream_idle_timeout_secs, 15);
+        assert_eq!(mixed.agent.response_timeout_secs, RESPONSE_TIMEOUT_SECS);
         assert_eq!(mixed.diagnostics.len(), 1, "{:?}", mixed.diagnostics);
     }
 }

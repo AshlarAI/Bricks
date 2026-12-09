@@ -175,4 +175,14 @@ describe('operations of a file', () => {
 		items.push(editItem('e2', [{ path: 'src/a.rs', absolute: `${PROJECT}/src/a.rs`, patch: DIFF_B }]));
 		expect(tab.operations.map((op) => op.patch)).toEqual([DIFF_A, DIFF_B]);
 	});
+
+	it('a project-scoped tab gains session edit operations once adopted into a session', async () => {
+		const { reader, items } = setup({ [`${PROJECT}/src/a.rs`]: ['b'] });
+		items.push(editItem('e1', [{ path: 'src/a.rs', absolute: `${PROJECT}/src/a.rs`, patch: DIFF_A }]));
+		const tab = reader.open({ sessionId: null, projectId: 'p1', path: 'src/a.rs' });
+		await settle();
+		expect(tab.operations).toEqual([]);
+		reader.adoptProjectTabs('p1', SESSION);
+		expect(tab.operations.map((op) => op.toolCallId)).toEqual(['tc-e1']);
+	});
 });

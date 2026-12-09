@@ -320,6 +320,12 @@ pub enum DesktopEvent {
     BrowserStateChanged {
         state: BrowserState,
     },
+    /// A quit or window close was requested while active work is running.
+    QuitRequested {
+        runs: Vec<String>,
+        active_terminals: u32,
+        updating: bool,
+    },
 }
 
 // ─── Application Updater ─────────────────────────────────────────────────────
@@ -983,13 +989,15 @@ pub struct ProjectFileEntry {
     pub is_dir: bool,
 }
 
-/// A read-only window of a project text file (`project_file_read`): at most
-/// 400 lines, `start` being the 1-based number of the first one.
+/// A read-only window of a file (`reader_file_read`), returned whole up to the
+/// read limit, with `start` being the 1-based number of the first line.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFileWindow {
-    /// Relative to the project, as asked.
+    /// Display path: relative to the project/workspace when inside it, or canonical absolute.
     pub path: String,
+    /// Canonical absolute path of the file, every link followed.
+    pub absolute: String,
     /// First line returned (1-based); 1 when the window is empty.
     pub start: u32,
     pub lines: Vec<String>,

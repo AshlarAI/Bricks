@@ -6,8 +6,8 @@
 //! aliases persist between calls because a command that ends normally
 //! publishes its changes; variables that are not exported do not persist.
 //! Commands run side by side. Stdin is empty unless `input` is given.
-//! Foreground commands run until completion or `timeout`. `background: true`
-//! starts a job at once and needs the session's job registry
+//! Foreground commands run until completion, `timeout_secs`, or cancellation.
+//! `background: true` starts a job at once and needs the session's job registry
 //! ([`BashTool::with_jobs`]); without one ([`BashTool::default`]), foreground
 //! commands still run and `background: true` is refused before anything starts.
 //!
@@ -90,8 +90,8 @@ impl Action {
 struct RawInput {
     action: Option<Action>,
     command: Option<String>,
-    /// Milliseconds (`run`: foreground deadline or readiness wait; `wait`: max wait).
-    timeout: Option<u64>,
+    /// Seconds (`run`: foreground deadline or readiness wait; `wait`: max wait).
+    timeout_secs: Option<f64>,
     background: Option<bool>,
     /// Text given to the command's stdin (default: empty stdin).
     input: Option<String>,
@@ -107,7 +107,7 @@ struct RawInput {
 
 struct RunInput {
     command: String,
-    timeout: Option<u64>,
+    timeout_secs: Option<f64>,
     background: bool,
     #[cfg_attr(not(unix), allow(dead_code))]
     input: Option<String>,
@@ -160,16 +160,8 @@ fn require_job_id(action: Action, job_id: Option<String>) -> std::result::Result
     }
 }
 
-fn check_timeout(timeout: Option<u64>) -> std::result::Result<(), String> {
-    if let Some(t) = timeout
-        && !(1..=crate::jobs::MAX_JOB_WAIT_MS).contains(&t)
-    {
-        return Err(format!(
-            "`timeout` must be between 1 and {} (got {t}).",
-            crate::jobs::MAX_JOB_WAIT_MS
-        ));
-    }
-    Ok(())
+fn check_timeout(timeout_secs: Option<f64>) -> std::result::Result<(), String> {
+    crate::jobs::validate_timeout_secs(timeout_secs)
 }
 
 impl RawInput {
@@ -196,10 +188,10 @@ impl RawInput {
                 let Some(command) = self.command else {
                     return Err("`run` requires `command`.".into());
                 };
-                check_timeout(self.timeout)?;
+                check_timeout(self.timeout_secs)?;
                 Ok(Input::Run(RunInput {
                     command,
-                    timeout: self.timeout,
+                    timeout_secs: self.timeout_secs,
                     background: self.background.unwrap_or(false),
                     input: self.input,
                     ready_pattern: self.ready_pattern,
@@ -210,7 +202,7 @@ impl RawInput {
                     action,
                     &[
                         ("command", self.command.is_some()),
-                        ("timeout", self.timeout.is_some()),
+                        ("timeout_secs", self.timeout_secs.is_some()),
                         ("background", self.background.is_some()),
                         ("input", self.input.is_some()),
                         ("ready_pattern", self.ready_pattern.is_some()),
@@ -228,7 +220,7 @@ impl RawInput {
                     action,
                     &[
                         ("command", self.command.is_some()),
-                        ("timeout", self.timeout.is_some()),
+                        ("timeout_secs", self.timeout_secs.is_some()),
                         ("background", self.background.is_some()),
                         ("input", self.input.is_some()),
                         ("ready_pattern", self.ready_pattern.is_some()),
@@ -246,7 +238,7 @@ impl RawInput {
                     action,
                     &[
                         ("command", self.command.is_some()),
-                        ("timeout", self.timeout.is_some()),
+                        ("timeout_secs", self.timeout_secs.is_some()),
                         ("background", self.background.is_some()),
                         ("input", self.input.is_some()),
                         ("ready_pattern", self.ready_pattern.is_some()),
@@ -290,11 +282,11 @@ impl RawInput {
                         ("tail", self.tail.is_some()),
                     ],
                 )?;
-                check_timeout(self.timeout)?;
+                check_timeout(self.timeout_secs)?;
                 let job_id = require_job_id(action, self.job_id)?;
                 Ok(Input::Job(crate::jobs::JobRequest::Wait {
                     job_id,
-                    timeout: self.timeout,
+                    timeout_secs: self.timeout_secs,
                 }))
             }
             Action::Stop => {
@@ -302,7 +294,7 @@ impl RawInput {
                     action,
                     &[
                         ("command", self.command.is_some()),
-                        ("timeout", self.timeout.is_some()),
+                        ("timeout_secs", self.timeout_secs.is_some()),
                         ("background", self.background.is_some()),
                         ("input", self.input.is_some()),
                         ("ready_pattern", self.ready_pattern.is_some()),
@@ -400,17 +392,19 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bash command or manage background jobs in this session. \
+        "Execute a Unix bash command or manage background jobs in this session (use `PowerShell` \
+         on Windows). \
          `run` (default, requires `command`): run a command in its own process with persistent \
          working directory, exported variables, PATH, functions and aliases, optional `input` on \
-         stdin, `timeout` (ms, default 120000, max 600000), or `background: true` (optionally \
-         with `ready_pattern` and `timeout` in ms, default 10000) to return a `job_id`. \
+         stdin, `timeout_secs` in seconds (default 300, max 3600; supports run cancellation), or \
+         `background: true` (optionally with `ready_pattern` and `timeout_secs`, default 10) to \
+         return a `job_id`. \
          `list`: list your background jobs. \
          `status`: show one job (`job_id`) and its raw log paths (running is not ready, and ready \
          is not proof that a service works). \
          `output`: read `stdout` or `stderr` lines of `job_id` from `offset` (0-based, up to \
          `limit` 1..=2000, default 200) or the last `limit` lines with `tail`. \
-         `wait`: wait for `job_id` to end up to `timeout` (ms, default 60000, max 600000; a timeout \
+         `wait`: wait for `job_id` to end up to `timeout_secs` (default 60, max 3600; a timeout \
          stops nothing); use wait instead of sleep polling. \
          `stop`: terminate `job_id` (TERM then KILL, idempotent)."
     }
@@ -458,11 +452,11 @@ impl Tool for BashTool {
                     "description": "Action to perform (default: run)"
                 },
                 "command": { "type": "string", "description": "For run: the bash command to execute (required for run)" },
-                "timeout": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": crate::jobs::MAX_JOB_WAIT_MS,
-                    "description": "Timeout in milliseconds (run: default 120000, max 600000; run with background and ready_pattern: default 10000; wait: default 60000, max 600000)"
+                "timeout_secs": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
+                    "description": "Timeout in seconds (run: default 300, max 3600; run with background and ready_pattern: default 10; wait: default 60, max 3600)"
                 },
                 "background": { "type": "boolean", "description": "For run: start as a background job and return its job_id" },
                 "input": { "type": "string", "description": "For run: text to give the command on stdin (default: empty stdin)" },
@@ -555,8 +549,8 @@ impl Tool for BashTool {
         };
         let config = shell_config(ctx);
         let timeout = input
-            .timeout
-            .map(Duration::from_millis)
+            .timeout_secs
+            .map(Duration::from_secs_f64)
             .unwrap_or(config.default_timeout)
             .min(config.max_timeout);
 
@@ -572,7 +566,7 @@ impl Tool for BashTool {
                      them.",
                 );
             }
-            return run_in_sandbox(&sandbox, &input.command, timeout).await;
+            return run_in_sandbox(&sandbox, ctx, &input.command, timeout).await;
         }
 
         #[cfg(unix)]
@@ -622,7 +616,7 @@ impl Tool for BashTool {
     }
 }
 
-/// A foreground command: runs until completion or `timeout`.
+/// A foreground command: runs until completion, `timeout`, or run cancellation.
 #[cfg(unix)]
 async fn run_foreground(
     input: &RunInput,
@@ -630,6 +624,13 @@ async fn run_foreground(
     config: &ShellConfig,
     timeout: Duration,
 ) -> ToolResult {
+    let cancel = ctx
+        .extensions
+        .get::<crate::RunCancel>()
+        .map(|c| c.0.clone());
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return cancelled_result(Duration::ZERO);
+    }
     let sessions = shell::session(&ctx.session_id, config);
     let started = std::time::Instant::now();
     let mut cmd = match sessions
@@ -655,6 +656,15 @@ async fn run_foreground(
     loop {
         tokio::select! {
             _ = task.wait_end() => break,
+            _ = async {
+                match &cancel {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                task.stop(config.term_grace).await;
+                break;
+            }
             _ = ticker.tick() => {
                 let st = task.status();
                 let bytes = st.stdout_bytes + st.stderr_bytes;
@@ -685,6 +695,19 @@ async fn run_foreground(
 
     let outcome = cmd.finish().await;
     finished_result(timeout, outcome)
+}
+
+fn cancelled_result(duration: Duration) -> ToolResult {
+    let mut report = ToolReport::new(
+        ToolStatus::Cancelled,
+        ToolBody::Streams {
+            stdout: String::new(),
+            stderr: String::new(),
+        },
+    );
+    report.termination = Some("cancelled".into());
+    report.duration = Some(duration);
+    ToolResult::from_report(report)
 }
 
 /// The result of a command that ended.
@@ -779,6 +802,13 @@ async fn start_background(
         Ok(p) => p,
         Err(e) => return ToolResult::error(format!("Invalid `ready_pattern`: {e}")),
     };
+    let cancel = ctx
+        .extensions
+        .get::<crate::RunCancel>()
+        .map(|c| c.0.clone());
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return cancelled_result(Duration::ZERO);
+    }
     // The session's jobs: a place reserved before anything starts, limits
     // applied to the task's logs.
     let mut config = config.clone();
@@ -811,15 +841,27 @@ async fn start_background(
     let mut unreported = StopIfUnreported(Some(Arc::clone(&task)));
     let wait = if input.ready_pattern.is_some() {
         input
-            .timeout
-            .map(Duration::from_millis)
-            .unwrap_or_else(|| Duration::from_secs(10))
+            .timeout_secs
+            .map(Duration::from_secs_f64)
+            .unwrap_or_else(|| Duration::from_secs(crate::jobs::DEFAULT_READY_SECS))
             .min(config.max_timeout)
     } else {
         Duration::ZERO
     };
     if !wait.is_zero() {
-        task.wait_ready(wait).await;
+        tokio::select! {
+            _ = task.wait_ready(wait) => {}
+            _ = async {
+                match &cancel {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                task.stop(config.term_grace).await;
+                unreported.0 = None;
+                return cancelled_result(started.elapsed());
+            }
+        }
     } else {
         // Give a command that fails at once the chance to say so.
         task.wait_finished(Duration::from_millis(150)).await;
@@ -921,13 +963,33 @@ fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult 
 #[cfg(feature = "vms")]
 async fn run_in_sandbox(
     sandbox: &std::sync::Arc<dyn bricks_vms::Sandbox>,
+    ctx: &ToolContext,
     command: &str,
     timeout: Duration,
 ) -> ToolResult {
     // A sandbox runs each command on its own: no persistent state.
+    let cancel = ctx
+        .extensions
+        .get::<crate::RunCancel>()
+        .map(|c| c.0.clone());
+    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        return cancelled_result(Duration::ZERO);
+    }
     let started = std::time::Instant::now();
     let req = bricks_vms::RunRequest::new(command.to_string()).timeout(timeout);
-    match sandbox.commands().run(req).await {
+    let commands = sandbox.commands();
+    let res = tokio::select! {
+        r = commands.run(req) => r,
+        _ = async {
+            match &cancel {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending::<()>().await,
+            }
+        } => {
+            return cancelled_result(started.elapsed());
+        }
+    };
+    match res {
         Ok(out) => {
             let status = if out.timed_out {
                 ToolStatus::TimedOut
@@ -1100,7 +1162,7 @@ mod tests {
 
         let timed = BashTool::default()
             .execute(
-                serde_json::json!({ "command": "sleep 30", "timeout": 300 }),
+                serde_json::json!({ "command": "sleep 30", "timeout_secs": 0.3 }),
                 &c,
             )
             .await;
@@ -1124,7 +1186,7 @@ mod tests {
                     "command": "sleep 30",
                     "background": true,
                     "ready_pattern": "never",
-                    "timeout": 200
+                    "timeout_secs": 0.2
                 }),
                 &c,
             )
@@ -1175,12 +1237,50 @@ mod tests {
             "{}",
             r.content
         );
-        for legacy in ["yield_time_ms", "ready_timeout"] {
+        for legacy in ["yield_time_ms", "ready_timeout", "timeout", "timeout_ms"] {
             let r = bash
                 .execute(serde_json::json!({ "command": "true", legacy: 100 }), &c)
                 .await;
             assert!(r.is_error, "{legacy}: {}", r.content);
             assert!(r.content.contains(legacy), "{legacy}: {}", r.content);
         }
+    }
+
+    #[test]
+    fn description_and_schema_document_timeout_secs() {
+        let tool = BashTool::default();
+        let desc = tool.description();
+        assert!(desc.contains("timeout_secs"), "{desc}");
+        assert!(desc.contains("300"), "{desc}");
+        assert!(desc.contains("3600"), "{desc}");
+
+        let schema = tool.input_schema();
+        assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
+        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 3600);
+        assert!(schema["properties"].get("timeout").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_cancel_stops_foreground_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let token = tokio_util::sync::CancellationToken::new();
+        c.extensions.insert(crate::RunCancel(token.clone()));
+
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            token.cancel();
+        });
+
+        let started = std::time::Instant::now();
+        let r = BashTool::default()
+            .execute(serde_json::json!({ "command": "sleep 30" }), &c)
+            .await;
+        cancel_task.await.unwrap();
+        let rep = r.report.expect("report");
+        assert_eq!(rep.status, ToolStatus::Cancelled, "{}", r.content);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        crate::shell::close_session(&c.session_id).await;
     }
 }

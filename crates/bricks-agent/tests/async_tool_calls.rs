@@ -243,3 +243,171 @@ async fn off_a_cut_answer_runs_nothing() {
     assert!(!o.shared.ran_flag.load(Ordering::SeqCst));
     assert!(o.results.iter().all(|r| r.2 && r.1.contains("was not run")));
 }
+
+/// Reaching `MAX_CONCURRENT_TOOL_CALLS` (8) in flight during streaming skips
+/// early-starting the 9th call without permanently setting `early_blocked`:
+/// once earlier calls finish, a later concurrent-safe call still starts early.
+#[tokio::test]
+async fn hitting_concurrency_cap_during_stream_does_not_permanently_block_early_start() {
+    struct CapShared {
+        gate: tokio::sync::Semaphore,
+        entered_8: Notify,
+        entered_count: AtomicUsize,
+        tenth_ran: Notify,
+        tenth_ran_flag: AtomicBool,
+        tenth_ran_before_end: AtomicBool,
+        requests: AtomicUsize,
+    }
+
+    struct CapProvider(Arc<CapShared>);
+
+    #[async_trait]
+    impl Provider for CapProvider {
+        fn name(&self) -> &str {
+            "cap-holding"
+        }
+        fn context_window(&self, _: &str) -> u64 {
+            200_000
+        }
+        fn async_tool_calls(&self) -> bool {
+            true
+        }
+        async fn complete(&self, _: CompletionRequest) -> Result<CompletionStream> {
+            let first = self.0.requests.fetch_add(1, Ordering::SeqCst) == 0;
+            let shared = Arc::clone(&self.0);
+            let (tx, rx) = mpsc::channel(32);
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(StreamEvent::MessageStart {
+                        id: "m".into(),
+                        model: "cap-holding".into(),
+                        usage: None,
+                    })
+                    .await;
+                if first {
+                    for i in 0..8 {
+                        tool_block(&tx, i, &format!("c{i}"), (i + 1) as u64).await;
+                    }
+                    // Wait until all 8 calls are actually in-flight in `early`.
+                    if shared.entered_count.load(Ordering::SeqCst) < 8 {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            shared.entered_8.notified(),
+                        )
+                        .await;
+                    }
+                    // 9th call arrives while `early.len() == 8`: skipped, not blocked forever.
+                    tool_block(&tx, 8, "c8", 9).await;
+                    // Let the first 8 finish so `early` drains below 8.
+                    shared.gate.add_permits(8);
+                    // Wait briefly for `early` to drain, then send 10th call.
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    tool_block(&tx, 9, "c9", 10).await;
+                    if !shared.tenth_ran_flag.load(Ordering::SeqCst) {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            shared.tenth_ran.notified(),
+                        )
+                        .await;
+                    }
+                    shared.tenth_ran_before_end.store(
+                        shared.tenth_ran_flag.load(Ordering::SeqCst),
+                        Ordering::SeqCst,
+                    );
+                } else {
+                    let _ = tx
+                        .send(StreamEvent::ContentBlockStart {
+                            index: 0,
+                            block_type: "text".into(),
+                            id: None,
+                            name: None,
+                        })
+                        .await;
+                    let _ = tx
+                        .send(StreamEvent::TextDelta {
+                            index: 0,
+                            text: "done".into(),
+                        })
+                        .await;
+                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                }
+                let _ = tx
+                    .send(StreamEvent::MessageDelta {
+                        stop_reason: Some(if first {
+                            StopReason::ToolUse
+                        } else {
+                            StopReason::EndTurn
+                        }),
+                        usage: Some(Usage {
+                            input_tokens: 10,
+                            output_tokens: 5,
+                            ..Default::default()
+                        }),
+                    })
+                    .await;
+                let _ = tx.send(StreamEvent::MessageStop).await;
+            });
+            Ok(CompletionStream::new(rx))
+        }
+    }
+
+    struct CapProbe(Arc<CapShared>);
+
+    #[async_trait]
+    impl Tool for CapProbe {
+        fn name(&self) -> &str {
+            "Probe"
+        }
+        fn description(&self) -> &str {
+            "blocks first 8 calls, marks 10th"
+        }
+        fn permission_level(&self) -> PermissionLevel {
+            PermissionLevel::ReadOnly
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"n": {"type": "integer"}}})
+        }
+        async fn execute(&self, input: Value, _: &ToolContext) -> ToolResult {
+            let n = input["n"].as_u64().unwrap_or(0);
+            if (1..=8).contains(&n) {
+                if self.0.entered_count.fetch_add(1, Ordering::SeqCst) + 1 == 8 {
+                    self.0.entered_8.notify_one();
+                }
+                let _permit = self.0.gate.acquire().await.unwrap();
+            } else if n == 10 {
+                self.0.tenth_ran_flag.store(true, Ordering::SeqCst);
+                self.0.tenth_ran.notify_one();
+            }
+            ToolResult::success(format!("probe {n}"))
+        }
+    }
+
+    let shared = Arc::new(CapShared {
+        gate: tokio::sync::Semaphore::new(0),
+        entered_8: Notify::new(),
+        entered_count: AtomicUsize::new(0),
+        tenth_ran: Notify::new(),
+        tenth_ran_flag: AtomicBool::new(false),
+        tenth_ran_before_end: AtomicBool::new(false),
+        requests: AtomicUsize::new(0),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Arc::new(
+        Agent::builder()
+            .provider(CapProvider(Arc::clone(&shared)))
+            .tool(CapProbe(Arc::clone(&shared)))
+            .working_dir(dir.path())
+            .permission_policy(AllowAll)
+            .build()
+            .unwrap(),
+    );
+    let out = tokio::time::timeout(Duration::from_secs(10), agent.run("go"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        shared.tenth_ran_before_end.load(Ordering::SeqCst),
+        "10th call must still early-start after the 8-call cap clears"
+    );
+    assert_eq!(out.tool_calls.len(), 10);
+}

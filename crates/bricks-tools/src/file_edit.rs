@@ -149,6 +149,14 @@ impl Tool for FileEditTool {
         if let Err(stale) = ensure_still_approved(ctx, &absolute, &call.file_path, Some(&bytes)) {
             return stale;
         }
+        if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
+            ctx,
+            &absolute,
+            &call.file_path,
+            Some(&bytes),
+        ) {
+            return stale;
+        }
         let before = match String::from_utf8(bytes.clone()) {
             Ok(text) => text,
             Err(e) => return ToolResult::error(format!("Failed to read {}: {e}", call.file_path)),
@@ -1310,5 +1318,58 @@ mod tests {
             .await;
         assert!(r3.content.contains("1 | uno"), "{}", r3.content);
         assert!(!r3.content.starts_with("[file_unchanged]"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_agent_edit_rejects_stale_read_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("shared.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
+
+        let state_a = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx_a = test_ctx(tmp.path());
+        ctx_a.extensions.insert(Arc::clone(&state_a));
+
+        let state_b = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx_b = test_ctx(tmp.path());
+        ctx_b.extensions.insert(Arc::clone(&state_b));
+
+        // Both agents read the same initial file state.
+        let read_a = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "shared.txt" }), &ctx_a)
+            .await;
+        assert!(!read_a.is_error, "{}", read_a.content);
+        let read_b = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "shared.txt" }), &ctx_b)
+            .await;
+        assert!(!read_b.is_error, "{}", read_b.content);
+
+        // Agent A edits cleanly.
+        let edit_a = FileEditTool
+            .execute(one(&path, "alpha", "ALPHA"), &ctx_a)
+            .await;
+        assert!(!edit_a.is_error, "{}", edit_a.content);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ALPHA\nbeta\ngamma\n"
+        );
+
+        // Agent B still holds the stale read and tries to edit another line: must fail.
+        let edit_b = FileEditTool
+            .execute(one(&path, "gamma", "GAMMA"), &ctx_b)
+            .await;
+        assert!(edit_b.is_error, "expected stale-read conflict error");
+        assert!(
+            edit_b
+                .content
+                .contains("has changed on disk since you last read it"),
+            "{}",
+            edit_b.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ALPHA\nbeta\ngamma\n",
+            "stale edit must not overwrite agent A's changes"
+        );
     }
 }

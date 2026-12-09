@@ -10,11 +10,12 @@ import type { IpcErrorCode } from './bindings/IpcErrorCode'
 import type { ProjectFileWindow } from './bindings/ProjectFileWindow'
 import { IpcError } from './client'
 
-/** A window read by the reader: the `project_file_read` window and the file's canonical absolute path. */
-export type ReaderFileWindow = ProjectFileWindow & { absolute: string }
+/** A window read by the reader (`reader_file_read`), including the file's canonical absolute path. */
+export type ReaderFileWindow = ProjectFileWindow
 
 export interface ReaderFileRequest {
-  sessionId: string
+  projectId: string | null
+  sessionId: string | null
   /** The agent whose workspace holds the file; `null` for the project folder of the session. */
   agentId: string | null
   /** Relative to that workspace (no `..`), or absolute inside it. */
@@ -22,6 +23,13 @@ export interface ReaderFileRequest {
   /** 1-based, checked against the file; the window is always the whole file. */
   line: number | null
   endLine: number | null
+}
+
+export interface ReaderRevealRequest {
+  projectId?: string | null
+  sessionId?: string | null
+  agentId?: string | null
+  path: string
 }
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
@@ -36,9 +44,10 @@ async function call<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   }
 }
 
-/** Reads a window of a file of the open session `request.sessionId` (see `ReaderFileRequest`). */
+/** Reads a window of a file for the reader (see `ReaderFileRequest`). */
 export const readerFileRead = (request: ReaderFileRequest) =>
   call<ReaderFileWindow>('reader_file_read', {
+    projectId: request.projectId,
     sessionId: request.sessionId,
     agentId: request.agentId,
     path: request.path,
@@ -47,8 +56,13 @@ export const readerFileRead = (request: ReaderFileRequest) =>
   })
 
 /**
- * Reveals in the Finder a file of the reader of the open session, resolved like
+ * Reveals in the Finder a file of the reader, resolved like
  * `readerFileRead`; a deleted file reveals its nearest existing folder.
  */
-export const readerFileReveal = (sessionId: string, agentId: string | null, path: string) =>
-  call<void>('reader_file_reveal', { sessionId, agentId, path })
+export const readerFileReveal = (request: ReaderRevealRequest) =>
+  call<void>('reader_file_reveal', {
+    projectId: request.projectId ?? null,
+    sessionId: request.sessionId ?? null,
+    agentId: request.agentId ?? null,
+    path: request.path,
+  })

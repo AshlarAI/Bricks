@@ -13,6 +13,7 @@ pub mod pty;
 pub mod services;
 
 use tauri::Manager;
+use tauri_runtime_cef::AppCefExt;
 
 tauri_runtime_cef::cef_win_dll_entry_point!(run);
 
@@ -38,6 +39,13 @@ pub fn run() {
         .setup(|app| {
             bricks_tools::shell::init_snapshot::warm_login_shell_env();
             services::notifications::init(app.handle().clone());
+            services::shutdown_guard::init(app.handle().clone());
+            {
+                let forced_handle = app.handle().clone();
+                app.on_forced_shutdown(move || {
+                    services::shutdown_guard::handle_forced_shutdown(&forced_handle);
+                });
+            }
             engine::setup(app)?;
             pty::setup(app)?;
             app.manage(services::keep_awake::KeepAwake::default());
@@ -168,16 +176,14 @@ pub fn run() {
             commands::inspect::session_config,
             commands::inspect::session_locate,
             commands::inspect::app_quit,
+            commands::inspect::app_request_quit,
             // File index for @ mentions
             commands::files::project_files,
-            // Read-only file windows of message references, SVG save dialog (Sprint 14.5)
-            commands::project_file::project_file_read,
+            // SVG / PNG / text save dialogs
             commands::project_file::save_svg_file,
             commands::project_file::save_text_file,
             commands::project_file::save_png_file,
-            // Reveal in the Finder a file a sub-agent changed (Sprint 14.6)
-            commands::agent_file::reveal_agent_file,
-            // Reader of the conversation: windows of the files it names (Sprint 14.6.2)
+            // Unified file reader and Finder reveal (project, session, agent, or absolute path)
             commands::reader_file::reader_file_read,
             commands::reader_file::reader_file_reveal,
             // Provider/model editing
@@ -225,13 +231,32 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bricks")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(state) = app.try_state::<engine::AppState>() {
-                    state.browser.close_all();
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" && !services::shutdown_guard::is_exit_approved() => {
+                let active = services::shutdown_guard::active_work(app);
+                if !active.is_empty() {
+                    api.prevent_close();
+                    services::shutdown_guard::focus_main_window(app);
+                    services::shutdown_guard::publish_quit_requested(app, &active);
                 }
-                engine::shutdown(app);
-                pty::shutdown(app);
             }
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if !services::shutdown_guard::is_exit_approved() {
+                    let active = services::shutdown_guard::active_work(app);
+                    if !active.is_empty() {
+                        api.prevent_exit();
+                        services::shutdown_guard::focus_main_window(app);
+                        services::shutdown_guard::publish_quit_requested(app, &active);
+                        return;
+                    }
+                    services::shutdown_guard::approve_exit(app);
+                }
+                services::shutdown_guard::run_shutdown_once(app);
+            }
+            _ => {}
         });
 }

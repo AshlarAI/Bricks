@@ -124,7 +124,12 @@ impl Tool for RecvVmMessageTool {
             "type": "object",
             "properties": {
                 "topic": { "type": "string", "description": "Topic to receive from" },
-                "timeout_ms": { "type": "integer", "description": "How long to wait (default 5000, max 60000)" }
+                "timeout_secs": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
+                    "description": "How long to wait in seconds (default 5, max 3600)"
+                }
             },
             "required": ["topic"]
         })
@@ -134,12 +139,18 @@ impl Tool for RecvVmMessageTool {
         #[serde(deny_unknown_fields)]
         struct Input {
             topic: String,
-            timeout_ms: Option<u64>,
+            timeout_secs: Option<f64>,
         }
-        let Input { topic, timeout_ms } = match crate::tool_feedback::parse_input(self, &input) {
+        let Input {
+            topic,
+            timeout_secs,
+        } = match crate::tool_feedback::parse_input(self, &input) {
             Ok(i) => i,
             Err(e) => return e,
         };
+        if let Err(e) = crate::jobs::validate_timeout_secs(timeout_secs) {
+            return crate::tool_feedback::invalid_input(self, &input, e);
+        }
         let mailbox = match require_mailbox(ctx) {
             Ok(m) => m,
             Err(r) => return r,
@@ -162,7 +173,9 @@ impl Tool for RecvVmMessageTool {
                 .or_insert_with(|| Arc::new(AsyncMutex::new(mailbox.subscribe(topic.clone()))))
                 .clone()
         };
-        let dur = std::time::Duration::from_millis(timeout_ms.unwrap_or(5_000).min(60_000));
+        let dur = std::time::Duration::from_secs_f64(timeout_secs.unwrap_or(5.0)).min(
+            std::time::Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS),
+        );
         let fut = async {
             let mut guard = sub.lock().await;
             guard.recv().await
@@ -343,4 +356,39 @@ pub fn all_vm_tools() -> Vec<Box<dyn Tool>> {
         Box::new(SharedStateSetTool),
         Box::new(SandboxSnapshotTool),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ctx() -> ToolContext {
+        ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "vm-tools-test".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn recv_vm_message_uses_timeout_secs_and_validates_bounds() {
+        let tool = RecvVmMessageTool;
+        let schema = tool.input_schema();
+        assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
+        assert!(schema["properties"].get("timeout_ms").is_none());
+
+        let ctx = test_ctx();
+        for bad in [
+            serde_json::json!({ "topic": "t", "timeout_secs": 0 }),
+            serde_json::json!({ "topic": "t", "timeout_secs": -1.5 }),
+            serde_json::json!({ "topic": "t", "timeout_secs": 3600.5 }),
+            serde_json::json!({ "topic": "t", "timeout_ms": 1000 }),
+        ] {
+            let res = tool.execute(bad.clone(), &ctx).await;
+            assert!(res.is_error, "{bad}: should fail");
+        }
+    }
 }

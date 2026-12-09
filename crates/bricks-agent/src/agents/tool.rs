@@ -56,7 +56,7 @@ fn item_schema() -> Value {
         "isolation": {
             "type": "string",
             "enum": ["shared", "worktree"],
-            "description": "Workspace isolation: `shared` (default, falling back to the profile's isolation when omitted; one writer at a time) or `worktree` (isolated git worktree producing a ChangeSet; requires a git repository)."
+            "description": "Workspace isolation: `shared` (default, falling back to the profile's isolation when omitted) or `worktree` (isolated git worktree producing a ChangeSet; requires a git repository)."
         }
     })
 }
@@ -283,13 +283,14 @@ struct ControlInput {
     #[serde(default)]
     verify_cmd: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    timeout_secs: Option<f64>,
     /// `resume`: what the ended sub-agent should do now.
     #[serde(default)]
     prompt: Option<String>,
 }
 
-const MAX_WAIT_MS: u64 = 600_000;
+const DEFAULT_WAIT_SECS: f64 = 60.0;
+const MAX_WAIT_SECS: f64 = 3600.0;
 
 /// Viewer: `None` for the session's agent (sees the session), else the
 /// sub-agent (sees its descendants).
@@ -486,7 +487,7 @@ impl Tool for ManagentTool {
     fn description(&self) -> &str {
         "Manage and monitor your sub-agents: `list` & `status` (agent_id; shows description, \
          profile, state, elapsed_ms, last_action, ChangeSet), `result` (agent_id), `wait` \
-         (mode: \"any\" default | \"all\"; agent_id or agent_ids; timeout_ms), `resume` \
+         (mode: \"any\" default | \"all\"; agent_id or agent_ids; timeout_secs), `resume` \
          (agent_id, prompt), `cancel` (agent_id); and their ChangeSets (never auto-applied): \
          `inspect_changes`, `check_changes`, `rebase_changes` (optional `verify_cmd`), \
          `apply_changes`, `discard_changes` (by `changeset_id` or `agent_id`)."
@@ -564,11 +565,11 @@ impl Tool for ManagentTool {
                     "type": "string",
                     "description": "rebase_changes: optional shell command (`sh -c`) run inside the temporary rebased worktree before accepting the rebased ChangeSet."
                 },
-                "timeout_ms": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_WAIT_MS,
-                    "description": "wait: how long at most (default 60000 ms); a timeout stops nothing."
+                "timeout_secs": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": MAX_WAIT_SECS,
+                    "description": "wait: how long at most in seconds (default 60, max 3600); a timeout stops nothing."
                 }
             },
             "required": ["action"]
@@ -681,7 +682,14 @@ impl Tool for ManagentTool {
                         }
                     }
                 }
-                let t = Duration::from_millis(i.timeout_ms.unwrap_or(60_000).clamp(1, MAX_WAIT_MS));
+                let secs = match i.timeout_secs {
+                    Some(s) if !s.is_finite() || s <= 0.0 => {
+                        return ToolResult::error("`timeout_secs` must be a positive number");
+                    }
+                    Some(s) => s.min(MAX_WAIT_SECS),
+                    None => DEFAULT_WAIT_SECS,
+                };
+                let t = Duration::from_secs_f64(secs);
                 let cancel = crate::subagent::run_token(&ctx.extensions).unwrap_or_default();
                 let me = who
                     .clone()

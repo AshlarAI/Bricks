@@ -165,6 +165,7 @@ pub fn is_binary(bytes: &[u8]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApprovedState {
     files: Vec<(PathBuf, Option<String>)>,
+    reapproved: bool,
 }
 
 impl ApprovedState {
@@ -175,7 +176,20 @@ impl ApprovedState {
                 .iter()
                 .map(|f| (f.absolute.clone(), f.before_sha256.clone()))
                 .collect(),
+            reapproved: false,
         }
+    }
+
+    /// Marks this approval as a user re-approval of a recomputed preview
+    /// (after a stale-approval retry), which supersedes a prior `ReadFileState`.
+    pub fn into_reapproved(mut self) -> Self {
+        self.reapproved = true;
+        self
+    }
+
+    /// Whether this approval followed a stale-approval recomputation.
+    pub fn is_reapproved(&self) -> bool {
+        self.reapproved
     }
 
     /// The state approved for `absolute`, if the approval covers it.

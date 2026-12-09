@@ -68,10 +68,13 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
   const rightView = useApp((s) => s.rightView)
   const openSideViews = useApp((s) => s.openSideViews)
   const currentProjectId = useApp((s) => s.currentProjectId)
+  const readerProjectId = useApp((s) => (s.currentProject && !s.currentProject.chats ? s.currentProject.id : null))
   const currentSessionId = useApp((s) => s.currentSessionId)
   const browserState = useBrowser((s) => s.state)
   const activeBrowserTab = useBrowser((s) => s.activeTab)
-  const readerPath = useReader((s) => (currentSessionId ? (s.active(currentSessionId)?.title ?? null) : null))
+  const readerPath = useReader(
+    (s) => s.activeFor({ sessionId: currentSessionId, projectId: readerProjectId })?.title ?? null,
+  )
   const terminalStore = useTerminals()
   const terminalList = currentProjectId ? terminalStore.list(currentProjectId) : []
   const activeTerminalId = currentProjectId ? terminalStore.activeId(currentProjectId) : null

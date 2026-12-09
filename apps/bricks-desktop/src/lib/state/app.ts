@@ -92,6 +92,13 @@ export interface FolderRequest {
   retry: (() => Promise<unknown>) | null
 }
 
+/** Active work blocking an immediate quit, shown by the root quit confirmation dialog. */
+export interface QuitPrompt {
+  runs: string[]
+  activeTerminals: number
+  updating: boolean
+}
+
 interface OpenOptions {
   /** The project draft a new conversation takes over (copied before it is shown). */
   draftFrom?: Draft
@@ -131,6 +138,8 @@ class AppStore extends ObservableStore {
 
   /** Set while the folder of a project must be found again before an action goes on. */
   folderRequest: FolderRequest | null = null
+  /** Pending quit confirmation when runs or open terminals are active. */
+  quitPrompt: QuitPrompt | null = null
 
   /** Last user-facing error of an action (shown as a toast by the UI). */
   lastError: { message: string; at: number } | null = null
@@ -349,6 +358,9 @@ class AppStore extends ObservableStore {
   private setCurrentSessionId(next: string | null) {
     if (this.currentSessionId === next) return
     this.currentSessionId = next
+    if (next && this.currentProjectId) {
+      reader.adoptProjectTabs(this.currentProjectId, next)
+    }
     this.activeSideQuestionId = null
     this.activeSubagentId = null
     this.openSideViews = this.openSideViews.filter((v) => v !== 'side-question' && v !== 'subagent')
@@ -642,6 +654,13 @@ class AppStore extends ObservableStore {
   cancelFolderRequest() {
     if (this.folderRequest === null) return
     this.folderRequest = null
+    this.emit()
+  }
+
+  /** Dismisses the quit confirmation prompt without quitting. */
+  clearQuitPrompt() {
+    if (this.quitPrompt === null) return
+    this.quitPrompt = null
     this.emit()
   }
 
@@ -1087,10 +1106,24 @@ class AppStore extends ObservableStore {
         break
       case 'update_state_changed':
         this.updateStatus = e.state
+        if (this.quitPrompt?.updating && e.state.phase === 'error') {
+          this.quitPrompt =
+            this.quitPrompt.runs.length === 0 && this.quitPrompt.activeTerminals === 0
+              ? null
+              : { ...this.quitPrompt, updating: false }
+        }
         this.emit()
         break
       case 'browser_state_changed':
         browser.applyState(e.state)
+        break
+      case 'quit_requested':
+        this.quitPrompt = {
+          runs: e.runs,
+          activeTerminals: e.active_terminals,
+          updating: e.updating,
+        }
+        this.emit()
         break
     }
   }

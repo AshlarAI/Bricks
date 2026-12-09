@@ -148,9 +148,8 @@ export function SidePanelHome() {
   const sideQuestions = store.sideQuestionsForCurrent()
 
   function openProjectFile(path: string) {
-    if (conv) {
-      reader.open({ sessionId: conv.sessionId, projectId, path })
-    }
+    if (!projectId) return
+    reader.open({ sessionId: conv?.sessionId ?? null, projectId, path })
     app.setRightView('reader')
     setQuery('')
     setMatches([])

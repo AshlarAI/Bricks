@@ -20,7 +20,6 @@ import SessionsView from '$lib/features/session-info/SessionsView'
 import ToolsView from '$lib/features/session-info/ToolsView'
 import McpView from '$lib/features/session-info/McpView'
 import ConfigView from '$lib/features/session-info/ConfigView'
-import FileView from '$lib/features/inspect/FileView'
 
 type ViewProps = { args: InspectorState['args'] }
 
@@ -40,7 +39,6 @@ const VIEWS: Record<InspectorView, { title: string; component: ComponentType<Vie
   tools: { get title() { return t('common.tools') }, component: ToolsView },
   mcp: { get title() { return t('common.mcpServers') }, component: McpView },
   config: { get title() { return t('common.configuration') }, component: ConfigView },
-  file: { get title() { return t('commands.projectFile') }, component: FileView },
 }
 
 export function InspectorHost() {

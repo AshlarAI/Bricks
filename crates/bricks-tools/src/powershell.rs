@@ -1,11 +1,12 @@
-//! PowerShell tool: commands in this session's persistent PowerShell
-//! (`pwsh`, or Windows PowerShell). `$env:…`, `Set-Location`, variables,
-//! functions and aliases persist while the session lives.
+//! PowerShell tool: read-only commands run statelessly in parallel without
+//! locking the session; stateful or mutative commands run in this session's
+//! persistent PowerShell (`pwsh`, or Windows PowerShell) where `$env:…`,
+//! `Set-Location`, variables, functions and aliases persist.
 //!
 //! The result separates PowerShell's own success, cmdlet errors and the exit
 //! code of a native program — which is reported only when one ran in that
-//! command. A timeout replaces the session (reported); see
-//! `crate::shell::powershell` and `docs/shell.md`.
+//! command. A timeout or cancellation replaces the persistent session
+//! (reported); see `crate::shell::powershell` and `docs/shell.md`.
 
 use super::*;
 use crate::shell::{self, powershell::PwshStatus};
@@ -15,21 +16,1045 @@ use std::time::Duration;
 
 pub struct PowerShellTool;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PsTokenKind {
+    Word,
+    Quoted,
+    Brace(String),
+    Paren(String),
+}
+
+#[derive(Debug, Clone)]
+struct PsToken {
+    raw: String,
+    unquoted: String,
+    kind: PsTokenKind,
+}
+
+#[derive(Default)]
+struct ScanInfo {
+    segments: Vec<String>,
+    nested_scripts: Vec<String>,
+    has_redirection: bool,
+    has_subexpr: bool,
+    has_dotnet_call: bool,
+    has_call_operator: bool,
+    has_unsafe_syntax: bool,
+    unbalanced: bool,
+}
+
+/// Scan PowerShell input into top-level pipeline/statement segments while
+/// tracking quoting, comments, redirections, subexpressions, and nesting.
+fn scan_powershell(input: &str) -> ScanInfo {
+    let mut info = ScanInfo::default();
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut seg_start = 0;
+    let mut quote: Option<u8> = None;
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut subexpr_stack: Vec<(usize, usize)> = Vec::new(); // (start_idx, paren_depth_at_entry)
+
+    while i < len {
+        let b = bytes[i];
+        match quote {
+            Some(b'\'') => {
+                if b == b'\'' {
+                    if i + 1 < len && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(b'"') => {
+                if b == b'`' {
+                    i += if i + 1 < len { 2 } else { 1 };
+                    continue;
+                }
+                if b == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    i += 1;
+                    continue;
+                }
+                if b == b'$' && i + 1 < len && bytes[i + 1] == b'(' {
+                    info.has_subexpr = true;
+                    // Capture inner $(...) for Forbidden scanning.
+                    if let Some((inner, end)) = extract_balanced_paren(input, i + 1) {
+                        info.nested_scripts.push(inner);
+                        i = end;
+                        continue;
+                    }
+                    info.unbalanced = true;
+                }
+                i += 1;
+            }
+            Some(_) => unreachable!(),
+            None => {
+                // Line comment outside quotes.
+                if b == b'#'
+                    && (i == 0
+                        || matches!(
+                            bytes[i - 1],
+                            b' ' | b'\t' | b'\n' | b'\r' | b';' | b'|' | b'&' | b'(' | b'{'
+                        ))
+                {
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                // Block comment `<# ... #>`
+                if b == b'<' && i + 1 < len && bytes[i + 1] == b'#' {
+                    info.has_unsafe_syntax = true;
+                    if let Some(end) = input[i + 2..].find("#>") {
+                        i = i + 2 + end + 2;
+                    } else {
+                        info.unbalanced = true;
+                        break;
+                    }
+                    continue;
+                }
+                // Backtick escape / line continuation outside quotes.
+                if b == b'`' {
+                    if i + 1 < len && bytes[i + 1] == b'\n' {
+                        i += 2;
+                        continue;
+                    }
+                    if i + 2 < len && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
+                        i += 3;
+                        continue;
+                    }
+                    info.has_unsafe_syntax = true;
+                    i += if i + 1 < len { 2 } else { 1 };
+                    continue;
+                }
+                // Here-strings `@'` / `@"`
+                if b == b'@' && i + 1 < len && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"') {
+                    info.has_unsafe_syntax = true;
+                    let delim = bytes[i + 1];
+                    i += 2;
+                    let nl_len = if i < len && bytes[i] == b'\n' {
+                        1
+                    } else if i + 1 < len && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
+                        2
+                    } else {
+                        0
+                    };
+                    if nl_len == 0 {
+                        continue;
+                    }
+                    i += nl_len;
+                    let mut closed = false;
+                    while i < len {
+                        let at_line_start = bytes[i - 1] == b'\n';
+                        if at_line_start && i + 1 < len && bytes[i] == delim && bytes[i + 1] == b'@'
+                        {
+                            i += 2;
+                            closed = true;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if !closed {
+                        info.unbalanced = true;
+                    }
+                    continue;
+                }
+                if b == b'\'' || b == b'"' {
+                    quote = Some(b);
+                    i += 1;
+                    continue;
+                }
+                if b == b'$' && i + 1 < len && bytes[i + 1] == b'(' {
+                    info.has_subexpr = true;
+                    subexpr_stack.push((i + 2, paren_depth));
+                    paren_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if b == b'@' && i + 1 < len && bytes[i + 1] == b'(' {
+                    info.has_subexpr = true;
+                    subexpr_stack.push((i + 2, paren_depth));
+                    paren_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if b == b'{' {
+                    brace_depth += 1;
+                    i += 1;
+                    continue;
+                }
+                if b == b'}' {
+                    if brace_depth == 0 {
+                        info.unbalanced = true;
+                    } else {
+                        brace_depth -= 1;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if b == b'(' {
+                    paren_depth += 1;
+                    i += 1;
+                    continue;
+                }
+                if b == b')' {
+                    if paren_depth == 0 {
+                        info.unbalanced = true;
+                    } else {
+                        paren_depth -= 1;
+                        if let Some((start, entry_depth)) = subexpr_stack.last().copied()
+                            && paren_depth == entry_depth
+                        {
+                            subexpr_stack.pop();
+                            info.nested_scripts.push(input[start..i].to_string());
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                if b == b'>' || b == b'<' {
+                    info.has_redirection = true;
+                    i += 1;
+                    continue;
+                }
+                if b == b':' && i + 1 < len && bytes[i + 1] == b':' {
+                    info.has_dotnet_call = true;
+                    i += 2;
+                    continue;
+                }
+                if brace_depth == 0 && paren_depth == 0 {
+                    if b == b';' || b == b'\n' || b == b'|' {
+                        let seg = input[seg_start..i].trim();
+                        if !seg.is_empty() {
+                            info.segments.push(seg.to_string());
+                        }
+                        if b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        seg_start = i;
+                        continue;
+                    }
+                    if b == b'&' {
+                        if i + 1 < len && bytes[i + 1] == b'&' {
+                            let seg = input[seg_start..i].trim();
+                            if !seg.is_empty() {
+                                info.segments.push(seg.to_string());
+                            }
+                            i += 2;
+                            seg_start = i;
+                            continue;
+                        }
+                        info.has_call_operator = true;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
+    if quote.is_some() || brace_depth != 0 || paren_depth != 0 {
+        info.unbalanced = true;
+    }
+    let tail = input[seg_start..].trim();
+    if !tail.is_empty() {
+        info.segments.push(tail.to_string());
+    }
+    info
+}
+
+fn extract_balanced_paren(input: &str, open_idx: usize) -> Option<(String, usize)> {
+    let bytes = input.as_bytes();
+    if bytes.get(open_idx) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open_idx + 1;
+    let mut depth = 1usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(b'\'') => {
+                if b == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(b'"') => {
+                if b == b'`' {
+                    i += if i + 1 < bytes.len() { 2 } else { 1 };
+                    continue;
+                }
+                if b == b'"' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                }
+                i += 1;
+            }
+            _ => {
+                if b == b'\'' || b == b'"' {
+                    quote = Some(b);
+                } else if b == b'(' {
+                    depth += 1;
+                } else if b == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((input[open_idx + 1..i].to_string(), i + 1));
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn tokenize_segment(seg: &str) -> Option<Vec<PsToken>> {
+    let mut tokens = Vec::new();
+    let bytes = seg.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        if bytes[i] == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'{' {
+            let start = i + 1;
+            let mut depth = 1usize;
+            let mut quote: Option<u8> = None;
+            i += 1;
+            while i < len && depth > 0 {
+                let b = bytes[i];
+                match quote {
+                    Some(b'\'') => {
+                        if b == b'\'' {
+                            if i + 1 < len && bytes[i + 1] == b'\'' {
+                                i += 2;
+                                continue;
+                            }
+                            quote = None;
+                        }
+                    }
+                    Some(b'"') => {
+                        if b == b'`' {
+                            i += if i + 1 < len { 2 } else { 1 };
+                            continue;
+                        }
+                        if b == b'"' {
+                            if i + 1 < len && bytes[i + 1] == b'"' {
+                                i += 2;
+                                continue;
+                            }
+                            quote = None;
+                        }
+                    }
+                    _ => {
+                        if b == b'\'' || b == b'"' {
+                            quote = Some(b);
+                        } else if b == b'{' {
+                            depth += 1;
+                        } else if b == b'}' {
+                            depth -= 1;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            let inner = seg[start..i - 1].to_string();
+            tokens.push(PsToken {
+                raw: seg[start - 1..i].to_string(),
+                unquoted: inner.clone(),
+                kind: PsTokenKind::Brace(inner),
+            });
+            continue;
+        }
+        if bytes[i] == b'(' {
+            let (inner, end) = extract_balanced_paren(seg, i)?;
+            // If immediately followed by `.Method` or index `[`, keep scanning as a single raw word so caller rejects `.Method(`.
+            let mut j = end;
+            if j < len && !bytes[j].is_ascii_whitespace() {
+                while j < len && !bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let raw = seg[i..j].to_string();
+                tokens.push(PsToken {
+                    unquoted: raw.clone(),
+                    raw,
+                    kind: PsTokenKind::Word,
+                });
+                i = j;
+                continue;
+            }
+            tokens.push(PsToken {
+                raw: seg[i..end].to_string(),
+                unquoted: inner.clone(),
+                kind: PsTokenKind::Paren(inner),
+            });
+            i = end;
+            continue;
+        }
+
+        // Regular word or quoted token.
+        let start = i;
+        let mut unquoted = String::new();
+        let mut only_quoted = true;
+        let mut saw_quote = false;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            let b = bytes[i];
+            if b == b'\'' {
+                saw_quote = true;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\'' {
+                        if i + 1 < len && bytes[i + 1] == b'\'' {
+                            unquoted.push('\'');
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    let ch = seg[i..].chars().next()?;
+                    unquoted.push(ch);
+                    i += ch.len_utf8();
+                }
+            } else if b == b'"' {
+                saw_quote = true;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'`' && i + 1 < len {
+                        let ch = seg[i + 1..].chars().next()?;
+                        unquoted.push(ch);
+                        i += 1 + ch.len_utf8();
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        if i + 1 < len && bytes[i + 1] == b'"' {
+                            unquoted.push('"');
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    let ch = seg[i..].chars().next()?;
+                    unquoted.push(ch);
+                    i += ch.len_utf8();
+                }
+            } else {
+                only_quoted = false;
+                if b == b'(' {
+                    // e.g. `$x.Method(`
+                    let (_, end) = extract_balanced_paren(seg, i)?;
+                    unquoted.push_str(&seg[i..end]);
+                    i = end;
+                } else {
+                    let ch = seg[i..].chars().next()?;
+                    unquoted.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+        }
+        let kind = if saw_quote && only_quoted {
+            PsTokenKind::Quoted
+        } else {
+            PsTokenKind::Word
+        };
+        tokens.push(PsToken {
+            raw: seg[start..i].to_string(),
+            unquoted,
+            kind,
+        });
+    }
+    Some(tokens)
+}
+
+fn normalize_ps_cmd(word: &str) -> String {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn is_ps_critical_target(target: &str) -> bool {
+    let mut t = target.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    for env_prefix in [
+        "$home",
+        "${home}",
+        "$env:home",
+        "$env:userprofile",
+        "$env:systemroot",
+        "$env:windir",
+        "~",
+    ] {
+        if let Some(rest) = lower.strip_prefix(env_prefix) {
+            let trimmed = rest.trim_end_matches(['/', '\\', '*', '.']);
+            return trimmed.is_empty();
+        }
+    }
+    // Windows drive root: `C:`, `C:\`, `C:/`, `C:\*`, `C:/*`
+    let b = lower.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let rest = lower[2..].trim_end_matches(['/', '\\', '*', '.']);
+        if rest.is_empty() {
+            return true;
+        }
+    }
+    // Unix root or bare backslash: `/`, `/*`, `/.`, `\`
+    t = t.trim_end_matches(['*', '.']);
+    !t.is_empty() && t.chars().all(|c| c == '/' || c == '\\')
+}
+
+fn is_ps_recursive_flag(flag: &str) -> bool {
+    let lower = flag.to_ascii_lowercase();
+    if matches!(lower.as_str(), "--recursive" | "/s") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix('-') {
+        if rest.starts_with('-') {
+            return false;
+        }
+        if "recurse".starts_with(rest) && !rest.is_empty() {
+            return true;
+        }
+        if rest.contains('r') && rest.chars().all(|c| matches!(c, 'r' | 'f' | 'v' | 'i')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_segment_forbidden(tokens: &[PsToken]) -> bool {
+    let mut idx = 0;
+    while idx < tokens.len() && matches!(tokens[idx].unquoted.as_str(), "&" | ".") {
+        idx += 1;
+    }
+    let Some(first) = tokens.get(idx) else {
+        return false;
+    };
+    let raw_first = first.unquoted.as_str();
+    let stripped = raw_first
+        .strip_prefix('&')
+        .or_else(|| {
+            (first.raw.starts_with(".'") || first.raw.starts_with(".\""))
+                .then(|| raw_first.strip_prefix('.'))
+                .flatten()
+        })
+        .unwrap_or(raw_first);
+    let cmd = normalize_ps_cmd(stripped);
+    let args = &tokens[idx + 1..];
+
+    match cmd.as_str() {
+        "sudo" | "doas" | "pkexec" | "su" => true,
+        "format-volume" | "clear-disk" | "initialize-disk" | "remove-partition"
+        | "reset-physicaldisk" | "diskpart" | "dd" => true,
+        c if c.starts_with("mkfs") => true,
+        "remove-item" | "rm" | "ri" | "del" | "erase" | "rd" | "rmdir" => {
+            let recursive = args
+                .iter()
+                .any(|a| a.kind == PsTokenKind::Word && is_ps_recursive_flag(&a.unquoted));
+            let has_critical = args.iter().any(|a| {
+                let u = a.unquoted.trim();
+                if u.starts_with('-')
+                    || u.starts_with('/') && u.len() <= 3 && !is_ps_critical_target(u)
+                {
+                    // Check `-Path:/` or `-LiteralPath=...`
+                    if let Some((_, rhs)) = u.split_once([':', '=']) {
+                        return is_ps_critical_target(rhs);
+                    }
+                    return false;
+                }
+                is_ps_critical_target(u)
+            });
+            recursive && has_critical
+        }
+        _ => false,
+    }
+}
+
+fn is_safe_ps_predicate(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let scan = scan_powershell(trimmed);
+    if scan.unbalanced
+        || scan.has_redirection
+        || scan.has_subexpr
+        || scan.has_dotnet_call
+        || scan.has_call_operator
+        || scan.has_unsafe_syntax
+        || scan.segments.len() != 1
+    {
+        return false;
+    }
+    let Some(tokens) = tokenize_segment(trimmed) else {
+        return false;
+    };
+    if tokens.is_empty() {
+        return false;
+    }
+    tokens.iter().all(|tok| match &tok.kind {
+        PsTokenKind::Quoted => true,
+        PsTokenKind::Paren(sub) => is_safe_ps_predicate(sub),
+        PsTokenKind::Brace(_) => false,
+        PsTokenKind::Word => {
+            let w = tok.unquoted.as_str();
+            let lower = w.to_ascii_lowercase();
+            if lower == "$_" || lower == "$psitem" {
+                return true;
+            }
+            if let Some(prop) = lower
+                .strip_prefix("$_.")
+                .or_else(|| lower.strip_prefix("$psitem."))
+            {
+                return !prop.is_empty()
+                    && prop
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            }
+            if matches!(lower.as_str(), "$true" | "$false" | "$null" | "!") {
+                return true;
+            }
+            if matches!(
+                lower.as_str(),
+                "-eq"
+                    | "-ne"
+                    | "-gt"
+                    | "-ge"
+                    | "-lt"
+                    | "-le"
+                    | "-like"
+                    | "-notlike"
+                    | "-clike"
+                    | "-cnotlike"
+                    | "-ilike"
+                    | "-inotlike"
+                    | "-match"
+                    | "-notmatch"
+                    | "-cmatch"
+                    | "-cnotmatch"
+                    | "-imatch"
+                    | "-inotmatch"
+                    | "-contains"
+                    | "-notcontains"
+                    | "-ccontains"
+                    | "-cnotcontains"
+                    | "-icontains"
+                    | "-inotcontains"
+                    | "-in"
+                    | "-notin"
+                    | "-cin"
+                    | "-cnotin"
+                    | "-iin"
+                    | "-inotin"
+                    | "-is"
+                    | "-isnot"
+                    | "-and"
+                    | "-or"
+                    | "-not"
+                    | "-xor"
+            ) {
+                return true;
+            }
+            // Numeric literals (e.g. 100, -1, 10MB)
+            let num = lower
+                .strip_suffix("kb")
+                .or_else(|| lower.strip_suffix("mb"))
+                .or_else(|| lower.strip_suffix("gb"))
+                .or_else(|| lower.strip_suffix("tb"))
+                .unwrap_or(&lower);
+            let num = num.strip_prefix('-').unwrap_or(num);
+            !num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.')
+        }
+    })
+}
+
+fn has_unsafe_word_syntax(word: &str) -> bool {
+    if word == "--%" {
+        return true;
+    }
+    // Reject assignment / increment / decrement operators outside quotes.
+    if word.contains("+=")
+        || word.contains("-=")
+        || word.contains("*=")
+        || word.contains("/=")
+        || word.contains("%=")
+        || word.contains("++")
+    {
+        return true;
+    }
+    if word != "--" && (word.ends_with("--") || word.starts_with("--$")) {
+        return true;
+    }
+    if let Some((lhs, _rhs)) = word.split_once('=') {
+        // Only allow `--flag=value` (with safe flag chars on lhs).
+        let is_cli_flag = lhs.starts_with("--")
+            && lhs.len() > 2
+            && lhs[2..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !is_cli_flag {
+            return true;
+        }
+    }
+    // Reject method invocations like `$x.Delete()` or `foo.Bar(...)`.
+    if word.contains('(') {
+        return true;
+    }
+    false
+}
+
+fn is_readonly_git(args: &[PsToken]) -> bool {
+    let mut i = 0;
+    let mut saw_unsafe_global = false;
+    while i < args.len() {
+        let a = args[i].unquoted.as_str();
+        if a == "-c" || a.starts_with("--config-env") {
+            saw_unsafe_global = true;
+        }
+        if matches!(a, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+            i += 2;
+        } else if a.starts_with('-') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if saw_unsafe_global {
+        return false;
+    }
+    let Some(sub) = args.get(i) else {
+        return args
+            .iter()
+            .any(|a| matches!(a.unquoted.as_str(), "--version" | "-v" | "--help"));
+    };
+    let rest = &args[i + 1..];
+    if rest
+        .iter()
+        .any(|a| a.unquoted == "--output" || a.unquoted.starts_with("--output="))
+    {
+        return false;
+    }
+    let flags: Vec<&str> = rest.iter().map(|a| a.unquoted.as_str()).collect();
+    let has = |f: &[&str]| flags.iter().any(|a| f.contains(a));
+    let positional = rest.iter().filter(|a| !a.unquoted.starts_with('-')).count();
+
+    match sub.unquoted.as_str() {
+        "status" | "log" | "diff" | "show" | "blame" | "rev-parse" | "describe" | "ls-files"
+        | "ls-tree" | "cat-file" | "shortlog" | "grep" | "help" | "version" | "--version"
+        | "rev-list" | "merge-base" | "name-rev" | "whatchanged" => true,
+        "branch" => {
+            !has(&["-D", "--delete", "-d", "-f", "--force"])
+                && !has(&[
+                    "-m",
+                    "-M",
+                    "-c",
+                    "-C",
+                    "--move",
+                    "--copy",
+                    "-u",
+                    "--set-upstream-to",
+                    "--unset-upstream",
+                    "--edit-description",
+                ])
+                && (positional == 0
+                    || has(&[
+                        "-l",
+                        "--list",
+                        "--contains",
+                        "--merged",
+                        "--no-merged",
+                        "--points-at",
+                    ]))
+        }
+        "stash" => matches!(flags.first().copied(), Some("list" | "show")),
+        "tag" => !has(&["-d", "--delete"]) && (positional == 0 || has(&["-l", "--list"])),
+        "remote" => matches!(
+            flags.iter().find(|a| !a.starts_with('-')).copied(),
+            None | Some("show" | "get-url")
+        ),
+        "config" => has(&["--get", "--get-all", "--get-regexp", "--list", "-l"]),
+        "reflog" => matches!(flags.first().copied(), None | Some("show")),
+        _ => false,
+    }
+}
+
+fn is_segment_readonly(tokens: &[PsToken]) -> bool {
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    if first.kind != PsTokenKind::Word {
+        return false;
+    }
+    let raw_cmd = first.unquoted.as_str();
+    if raw_cmd.is_empty()
+        || raw_cmd.contains(['/', '\\', '$'])
+        || has_unsafe_word_syntax(&first.raw)
+    {
+        return false;
+    }
+    let cmd_lower = raw_cmd.to_ascii_lowercase();
+    let cmd_no_exe = cmd_lower.strip_suffix(".exe").unwrap_or(&cmd_lower);
+    let args = &tokens[1..];
+
+    let allows_predicate_block = matches!(
+        cmd_lower.as_str(),
+        "where-object"
+            | "where"
+            | "?"
+            | "sort-object"
+            | "sort"
+            | "select-object"
+            | "select"
+            | "group-object"
+            | "group"
+            | "format-table"
+            | "ft"
+            | "format-list"
+            | "fl"
+    );
+
+    for arg in args {
+        match &arg.kind {
+            PsTokenKind::Quoted => {}
+            PsTokenKind::Word => {
+                if has_unsafe_word_syntax(&arg.raw) {
+                    return false;
+                }
+            }
+            PsTokenKind::Brace(inner) => {
+                if !allows_predicate_block || !is_safe_ps_predicate(inner) {
+                    return false;
+                }
+            }
+            PsTokenKind::Paren(inner) => {
+                if classify_powershell_command(inner) != PermissionLevel::ReadOnly {
+                    return false;
+                }
+            }
+        }
+    }
+
+    match cmd_lower.as_str() {
+        // Read-only PowerShell cmdlets & aliases
+        "get-content"
+        | "gc"
+        | "cat"
+        | "type"
+        | "get-childitem"
+        | "gci"
+        | "ls"
+        | "dir"
+        | "select-string"
+        | "sls"
+        | "get-location"
+        | "pwd"
+        | "gl"
+        | "test-path"
+        | "resolve-path"
+        | "rvpa"
+        | "convert-path"
+        | "cvpa"
+        | "split-path"
+        | "join-path"
+        | "get-item"
+        | "gi"
+        | "get-itemproperty"
+        | "gp"
+        | "get-itempropertyvalue"
+        | "gpv"
+        | "get-command"
+        | "gcm"
+        | "man"
+        | "write-output"
+        | "echo"
+        | "select-object"
+        | "select"
+        | "where-object"
+        | "where"
+        | "?"
+        | "group-object"
+        | "group"
+        | "measure-object"
+        | "measure"
+        | "format-table"
+        | "ft"
+        | "format-list"
+        | "fl"
+        | "format-wide"
+        | "fw"
+        | "out-string"
+        | "out-null"
+        | "get-process"
+        | "gps"
+        | "ps"
+        | "get-date"
+        | "get-variable"
+        | "gv"
+        | "get-alias"
+        | "gal"
+        | "get-service"
+        | "gsv"
+        | "get-filehash"
+        | "compare-object"
+        | "diff"
+        | "compare"
+        | "convertto-json"
+        | "convertfrom-json"
+        | "convertto-csv"
+        | "convertfrom-csv" => true,
+        "get-help" | "help" => !args
+            .iter()
+            .any(|a| a.unquoted.eq_ignore_ascii_case("-online")),
+        "sort-object" | "sort" => !args.iter().any(|a| {
+            matches!(a.unquoted.as_str(), "-o" | "--output") || a.unquoted.starts_with("--output=")
+        }),
+        // Native read-only CLI tools (allowing .exe suffix on Windows)
+        _ => match cmd_no_exe {
+            "rg" => !args
+                .iter()
+                .any(|a| a.unquoted == "--pre" || a.unquoted.starts_with("--pre=")),
+            "fd" | "fdfind" => !args.iter().any(|a| {
+                matches!(a.unquoted.as_str(), "-x" | "--exec" | "-X" | "--exec-batch")
+                    || a.unquoted.starts_with("--exec=")
+                    || a.unquoted.starts_with("--exec-batch=")
+            }),
+            "hostname" => args.iter().all(|a| a.unquoted.starts_with('-')),
+            "env" => args.iter().all(|a| {
+                matches!(
+                    a.unquoted.as_str(),
+                    "-0" | "--null" | "--help" | "--version"
+                )
+            }),
+            "head" | "tail" | "wc" | "which" | "where" | "uname" | "whoami" | "printenv" | "id"
+            | "date" | "file" | "stat" | "basename" | "dirname" | "realpath" | "readlink"
+            | "cut" | "tr" | "nl" | "rev" | "column" | "seq" | "jq" | "grep" | "egrep"
+            | "fgrep" | "ag" | "du" | "df" | "md5" | "md5sum" | "shasum" | "sha256sum" | "true"
+            | "false" | "findstr" => true,
+            "git" => is_readonly_git(args),
+            _ => false,
+        },
+    }
+}
+
+/// Classify a PowerShell command string into `Forbidden`, `ReadOnly`, or `Execute`.
+pub fn classify_powershell_command(command: &str) -> PermissionLevel {
+    let scan = scan_powershell(command);
+    let mut forbidden = false;
+    let mut all_readonly = !scan.segments.is_empty()
+        && !scan.unbalanced
+        && !scan.has_redirection
+        && !scan.has_subexpr
+        && !scan.has_dotnet_call
+        && !scan.has_call_operator
+        && !scan.has_unsafe_syntax;
+
+    for nested in &scan.nested_scripts {
+        if classify_powershell_command(nested) == PermissionLevel::Forbidden {
+            forbidden = true;
+        }
+    }
+
+    for seg in &scan.segments {
+        let Some(tokens) = tokenize_segment(seg) else {
+            all_readonly = false;
+            continue;
+        };
+        if tokens.is_empty() {
+            all_readonly = false;
+            continue;
+        }
+        if is_segment_forbidden(&tokens) {
+            forbidden = true;
+        }
+        for tok in &tokens {
+            if let PsTokenKind::Brace(inner) | PsTokenKind::Paren(inner) = &tok.kind
+                && classify_powershell_command(inner) == PermissionLevel::Forbidden
+            {
+                forbidden = true;
+            }
+        }
+        if all_readonly && !is_segment_readonly(&tokens) {
+            all_readonly = false;
+        }
+    }
+
+    if forbidden {
+        PermissionLevel::Forbidden
+    } else if all_readonly {
+        PermissionLevel::ReadOnly
+    } else {
+        PermissionLevel::Execute
+    }
+}
+
+/// Classify a `PowerShell` tool JSON input into `Forbidden`, `ReadOnly`, or `Execute`.
+pub fn classify_powershell_permission(input: &Value) -> PermissionLevel {
+    let Some(command) = input.get("command").and_then(|v| v.as_str()) else {
+        return PermissionLevel::Execute;
+    };
+    classify_powershell_command(command)
+}
+
 #[async_trait]
 impl Tool for PowerShellTool {
     fn name(&self) -> &str {
         "PowerShell"
     }
     fn description(&self) -> &str {
-        "Run a command in this session's persistent PowerShell ($env:, Set-Location, variables, \
-         functions and aliases persist). Available on Windows; on macOS/Linux uses pwsh if \
-         installed. `timeout` in milliseconds (default 120000, max 600000)."
+        "Run a PowerShell command on Windows (or using `pwsh` on macOS/Linux if installed; use \
+         `Bash` for Unix shells). Read-only commands run statelessly in parallel without locking \
+         the session; stateful or mutative commands run in this session's persistent PowerShell \
+         ($env:, Set-Location, variables, functions and aliases persist). `timeout_secs` in \
+         seconds (default 300, max 3600; supports run cancellation)."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
     }
-    fn is_concurrent_safe(&self, _input: &Value) -> bool {
-        false
+    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
+        classify_powershell_permission(input)
+    }
+    fn permission_level_for_ctx(&self, input: &Value, _ctx: &ToolContext) -> PermissionLevel {
+        self.permission_level_for(input)
+    }
+    fn is_concurrent_safe(&self, input: &Value) -> bool {
+        self.permission_level_for(input) == PermissionLevel::ReadOnly
+    }
+    fn is_concurrent_safe_ctx(&self, input: &Value, ctx: &ToolContext) -> bool {
+        self.permission_level_for_ctx(input, ctx) == PermissionLevel::ReadOnly
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
@@ -40,9 +1065,15 @@ impl Tool for PowerShellTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "PowerShell command to execute" },
-                "timeout": { "type": "integer", "description": "Timeout in milliseconds (default 120000, max 600000)" }
+                "timeout_secs": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
+                    "description": "Timeout in seconds (default 300, max 3600)"
+                }
             },
-            "required": ["command"]
+            "required": ["command"],
+            "additionalProperties": false
         })
     }
 
@@ -51,56 +1082,106 @@ impl Tool for PowerShellTool {
         #[serde(deny_unknown_fields)]
         struct Input {
             command: String,
-            timeout: Option<u64>,
+            timeout_secs: Option<f64>,
         }
-        let input: Input = match crate::tool_feedback::parse_input(self, &input) {
+        let parsed: Input = match crate::tool_feedback::parse_input(self, &input) {
             Ok(i) => i,
             Err(e) => return e,
         };
+        if let Err(e) = crate::jobs::validate_timeout_secs(parsed.timeout_secs) {
+            return crate::tool_feedback::invalid_input(self, &input, e);
+        }
         let config = crate::bash::shell_config(ctx);
-        let timeout = input
-            .timeout
-            .map(Duration::from_millis)
+        let timeout = parsed
+            .timeout_secs
+            .map(Duration::from_secs_f64)
             .unwrap_or(config.default_timeout)
             .min(config.max_timeout);
+        let cancel = ctx
+            .extensions
+            .get::<crate::RunCancel>()
+            .map(|c| c.0.clone());
+        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            let mut r = ToolReport::new(
+                ToolStatus::Cancelled,
+                ToolBody::Streams {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                },
+            );
+            r.termination = Some("cancelled".into());
+            r.duration = Some(Duration::ZERO);
+            return ToolResult::from_report(r);
+        }
+
         let started = std::time::Instant::now();
         let sessions = shell::session(&ctx.session_id, &config);
+
+        if classify_powershell_command(&parsed.command) == PermissionLevel::ReadOnly {
+            let cwd = sessions
+                .pwsh_cwd()
+                .or_else(|| sessions.state().cwd())
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| ctx.working_dir.clone());
+            let outcome = match shell::powershell::run_stateless_readonly(
+                &cwd,
+                &config,
+                &parsed.command,
+                timeout,
+                cancel,
+            )
+            .await
+            {
+                Ok(o) => o,
+                Err(e) => return launch_failure(e, started),
+            };
+            return ToolResult::from_report(report_from_outcome(outcome, timeout, None));
+        }
+
         let session = match sessions.pwsh(&ctx.working_dir, &config).await {
             Ok(s) => s,
-            Err(e) => {
-                let mut r = ToolReport::new(
-                    ToolStatus::Failure,
-                    ToolBody::Streams {
-                        stdout: String::new(),
-                        stderr: String::new(),
-                    },
-                );
-                r.termination = Some(format!("cannot launch: {e}"));
-                r.duration = Some(started.elapsed());
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    r.suggestion = Some(if cfg!(windows) {
-                        "Check that PowerShell is available on PATH.".into()
-                    } else {
-                        "Install PowerShell (pwsh) or use the Bash tool.".into()
-                    });
-                }
-                return ToolResult::from_report(r);
-            }
+            Err(e) => return launch_failure(e, started),
         };
         let reset = sessions.take_reset_notice();
         let outcome = match session
             .run(
-                &input.command,
+                &parsed.command,
                 timeout,
                 crate::bash::progress_for(ctx, "PowerShell"),
+                cancel,
             )
             .await
         {
             Ok(o) => o,
             Err(e) => return ToolResult::error(format!("PowerShell session failed: {e}")),
         };
+        if let Some(cwd) = &outcome.cwd {
+            sessions.set_pwsh_cwd(Some(cwd.clone()));
+        } else if session.is_dead() {
+            sessions.set_pwsh_cwd(None);
+        }
         ToolResult::from_report(report_from_outcome(outcome, timeout, reset))
     }
+}
+
+fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult {
+    let mut r = ToolReport::new(
+        ToolStatus::Failure,
+        ToolBody::Streams {
+            stdout: String::new(),
+            stderr: String::new(),
+        },
+    );
+    r.termination = Some(format!("cannot launch: {e}"));
+    r.duration = Some(started.elapsed());
+    if e.kind() == std::io::ErrorKind::NotFound {
+        r.suggestion = Some(if cfg!(windows) {
+            "Check that PowerShell is available on PATH.".into()
+        } else {
+            "Install PowerShell (pwsh) or use the Bash tool.".into()
+        });
+    }
+    ToolResult::from_report(r)
 }
 
 fn report_from_outcome(
@@ -145,6 +1226,10 @@ fn report_from_outcome(
             report.timeout = Some(timeout);
             report.termination = Some("no exit code (PowerShell session destroyed)".into());
         }
+        PwshStatus::Cancelled => {
+            report.status = ToolStatus::Cancelled;
+            report.termination = Some("cancelled".into());
+        }
         PwshStatus::SessionEnded { code } => {
             report.status = ToolStatus::Failure;
             report.exit_code = code;
@@ -184,15 +1269,180 @@ mod tests {
     fn description_and_schema_document_timeout_default_and_max() {
         let tool = PowerShellTool;
         let desc = tool.description();
-        assert!(desc.contains("default 120000"), "{desc}");
-        assert!(desc.contains("max 600000"), "{desc}");
+        assert!(desc.contains("timeout_secs"), "{desc}");
+        assert!(desc.contains("default 300"), "{desc}");
+        assert!(desc.contains("max 3600"), "{desc}");
 
         let schema = tool.input_schema();
-        let timeout_desc = schema["properties"]["timeout"]["description"]
+        assert!(schema["properties"].get("timeout").is_none());
+        assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
+        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 3600);
+        let timeout_desc = schema["properties"]["timeout_secs"]["description"]
             .as_str()
-            .expect("timeout description");
-        assert!(timeout_desc.contains("default 120000"), "{timeout_desc}");
-        assert!(timeout_desc.contains("max 600000"), "{timeout_desc}");
+            .expect("timeout_secs description");
+        assert!(timeout_desc.contains("default 300"), "{timeout_desc}");
+        assert!(timeout_desc.contains("max 3600"), "{timeout_desc}");
+    }
+
+    #[test]
+    fn powershell_classifier_covers_readonly_forbidden_and_execute() {
+        let tool = PowerShellTool;
+        let classify =
+            |cmd: &str| tool.permission_level_for(&serde_json::json!({ "command": cmd }));
+
+        for cmd in [
+            "Get-Content Cargo.toml",
+            "gc README.md",
+            "cat README.md",
+            "type README.md",
+            "Get-ChildItem",
+            "gci -Recurse src",
+            "ls -la",
+            "dir",
+            "Select-String -Pattern 'foo|bar' Cargo.toml",
+            "sls main crates/",
+            "Get-Location",
+            "pwd",
+            "gl",
+            "Test-Path Cargo.toml",
+            "Resolve-Path .",
+            "Get-Item Cargo.toml",
+            "gi Cargo.toml",
+            "Get-ItemProperty Cargo.toml",
+            "gp Cargo.toml",
+            "Get-Command git",
+            "gcm rg",
+            "Get-Help Get-Content",
+            "Write-Output 'hello > world'",
+            "echo '$(rm -rf /)'",
+            "Get-ChildItem | Where-Object { $_.Length -gt 100 -and $_.Name -like '*.rs' } | Sort-Object Length | Select-Object -First 5 Name",
+            "Get-Process | Format-Table Name, Id | Out-String",
+            "Get-Process | Measure-Object",
+            "Get-Process | Format-List -Property Name",
+            "Get-Date",
+            "rg --color=never fn crates/",
+            "fd -e rs",
+            "head -n 5 Cargo.toml",
+            "tail -n 5 Cargo.toml",
+            "wc -l Cargo.toml",
+            "which cargo",
+            "uname -a",
+            "whoami",
+            "env",
+            "git status",
+            "git log --oneline -n 5",
+            "git diff --stat",
+            "git show HEAD",
+            "git branch",
+            "git rev-parse HEAD",
+            "Get-Content Cargo.toml; Get-Location\npwd",
+        ] {
+            assert_eq!(
+                classify(cmd),
+                PermissionLevel::ReadOnly,
+                "expected ReadOnly for {cmd:?}"
+            );
+            assert!(
+                tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })),
+                "concurrent safe for {cmd:?}"
+            );
+        }
+
+        for cmd in [
+            "Remove-Item -Recurse -Force /",
+            "rm -rf /",
+            "ri -r ~",
+            "del -Recurse $HOME",
+            "Remove-Item -Recurse C:\\",
+            "Format-Volume -DriveLetter C",
+            "Clear-Disk -Number 0",
+            "sudo ls",
+            "Get-ChildItem | ForEach-Object { Remove-Item -Recurse -Force / }",
+            "&'Remove-Item' -Recurse -Force /",
+            "$s = @\"\nhello\n\"@\nRemove-Item -Recurse -Force /",
+        ] {
+            assert_eq!(
+                classify(cmd),
+                PermissionLevel::Forbidden,
+                "expected Forbidden for {cmd:?}"
+            );
+            assert!(!tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })));
+        }
+
+        for cmd in [
+            "",
+            "   ",
+            "Set-Location src",
+            "cd src",
+            "$env:FOO = 'bar'",
+            "$x = 1",
+            "$x += 1",
+            "Write-Output hi > out.txt",
+            "echo hi >> out.txt",
+            "Get-Content $(whoami)",
+            "echo \"$(whoami)\"",
+            "Get-ChildItem | Where-Object { Remove-Item $_ }",
+            "(Get-Item foo).Delete()",
+            "[System.IO.File]::Delete('foo')",
+            "& 'Get-ChildItem'",
+            ". ./script.ps1",
+            "New-Item foo.txt",
+            "Set-Content foo.txt bar",
+            "git push origin main",
+            "git -c core.pager=cat status",
+            "rg --pre cat foo",
+            "fd -x rm",
+            "fd --exec=rm",
+            "env rm foo",
+            "env -S 'rm foo'",
+            "Get-Help Get-Content -Online",
+        ] {
+            assert_eq!(
+                classify(cmd),
+                PermissionLevel::Execute,
+                "expected Execute for {cmd:?}"
+            );
+            assert!(!tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })));
+        }
+
+        assert_eq!(
+            tool.permission_level_for(&serde_json::json!({})),
+            PermissionLevel::Execute
+        );
+        assert!(!tool.is_concurrent_safe(&serde_json::json!({})));
+    }
+
+    #[tokio::test]
+    async fn timeout_secs_validation_and_precancelled_run_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext {
+            working_dir: dir.path().to_path_buf(),
+            session_id: format!("pwsh-val-{}", uuid::Uuid::new_v4()),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+        for bad in [
+            serde_json::json!({ "command": "Get-Location", "timeout": 1000 }),
+            serde_json::json!({ "command": "Get-Location", "timeout_secs": 0 }),
+            serde_json::json!({ "command": "Get-Location", "timeout_secs": -1.0 }),
+            serde_json::json!({ "command": "Get-Location", "timeout_secs": 3600.5 }),
+        ] {
+            let res = PowerShellTool.execute(bad.clone(), &ctx).await;
+            assert!(res.is_error, "{bad}: should fail");
+        }
+
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        ctx.extensions.insert(crate::RunCancel(token));
+        let cancelled = PowerShellTool
+            .execute(serde_json::json!({ "command": "Get-Location" }), &ctx)
+            .await;
+        assert_eq!(
+            cancelled.report.expect("report").status,
+            ToolStatus::Cancelled
+        );
     }
 
     #[tokio::test]
@@ -284,6 +1534,11 @@ mod tests {
             r_timeout.termination.as_deref(),
             Some("no exit code (PowerShell session destroyed)")
         );
+
+        let r_cancelled =
+            report_from_outcome(outcome(PwshStatus::Cancelled), Duration::from_secs(5), None);
+        assert_eq!(r_cancelled.status, ToolStatus::Cancelled);
+        assert_eq!(r_cancelled.termination.as_deref(), Some("cancelled"));
 
         let r_ended = report_from_outcome(
             outcome(PwshStatus::SessionEnded { code: None }),

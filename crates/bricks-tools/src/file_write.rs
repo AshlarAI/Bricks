@@ -86,6 +86,14 @@ impl Tool for FileWriteTool {
         {
             return stale;
         }
+        if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
+            ctx,
+            &absolute,
+            &input.file_path,
+            current.as_deref(),
+        ) {
+            return stale;
+        }
         // A write through a symbolic link lands in the file it points to, in
         // that file's directory.
         let target = match pfs::write_target(&absolute) {
@@ -236,5 +244,56 @@ mod tests {
             .await;
         assert!(r2.content.contains("1 | v2"), "{}", r2.content);
         assert!(!r2.content.starts_with("[file_unchanged]"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_agent_write_rejects_stale_read_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("shared.txt");
+        std::fs::write(&path, "initial\n").unwrap();
+
+        let state_a = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx_a = ctx_in(tmp.path());
+        ctx_a.extensions.insert(Arc::clone(&state_a));
+
+        let state_b = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx_b = ctx_in(tmp.path());
+        ctx_b.extensions.insert(Arc::clone(&state_b));
+
+        // Both agents read the file.
+        let ra = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "shared.txt" }), &ctx_a)
+            .await;
+        assert!(!ra.is_error, "{}", ra.content);
+        let rb = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "shared.txt" }), &ctx_b)
+            .await;
+        assert!(!rb.is_error, "{}", rb.content);
+
+        // Agent A writes cleanly.
+        let wa = FileWriteTool
+            .execute(
+                serde_json::json!({ "file_path": "shared.txt", "content": "agent-a\n" }),
+                &ctx_a,
+            )
+            .await;
+        assert!(!wa.is_error, "{}", wa.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent-a\n");
+
+        // Agent B attempts to overwrite using stale ReadFileState: must be rejected.
+        let wb = FileWriteTool
+            .execute(
+                serde_json::json!({ "file_path": "shared.txt", "content": "agent-b\n" }),
+                &ctx_b,
+            )
+            .await;
+        assert!(wb.is_error, "expected stale-read conflict error");
+        assert!(
+            wb.content
+                .contains("has changed on disk since you last read it"),
+            "{}",
+            wb.content
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent-a\n");
     }
 }

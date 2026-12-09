@@ -2,7 +2,7 @@
 // Verifies large-file and Markdown performance optimizations:
 // - Shiki byte and line-length safety guardrails
 // - Selective codeVersion cache invalidation in MarkdownDocument
-// - Line virtualization in CodeBlockContent, DiffView, FileView, and ReaderPanel
+// - Line virtualization in CodeBlockContent, DiffView, and ReaderPanel
 // - Deferred content-visibility class on large MarkdownView documents
 import type { ComponentType } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'

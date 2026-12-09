@@ -1,10 +1,13 @@
-//! `project_file_read` on temporary folders only: whole files from their first
-//! line, ranges, refusals (outside the project, symbolic links, binary, large,
-//! invalid ranges), the unknown project, and the checks of the SVG save command.
+//! File window reading on temporary folders only (`read_window`,
+//! `read_any_window`, `read_in_root`): whole files from their first line,
+//! ranges, refusals (outside the project, symbolic links, binary, large,
+//! invalid ranges), the unknown project, canonical `absolute` paths, and the
+//! checks of the SVG save command.
 
 use bricks_desktop_lib::commands::project_file::{
     READ_LIMIT, SVG_LIMIT, check_svg, language_of, read_any_window, read_window, svg_file_name,
 };
+use bricks_desktop_lib::commands::reader_file::read_in_root;
 use bricks_desktop_lib::contract::IpcErrorCode;
 use bricks_desktop_lib::engine::AppState;
 use std::path::Path;
@@ -47,6 +50,12 @@ fn a_small_file_is_returned_whole() {
     write(dir.path(), "notes.txt", b"a\nb\n");
     let window = read_window(dir.path(), "notes.txt", None, None).unwrap();
     assert_eq!(window.path, "notes.txt");
+    assert_eq!(
+        window.absolute,
+        std::fs::canonicalize(dir.path().join("notes.txt"))
+            .unwrap()
+            .to_string_lossy()
+    );
     assert_eq!(window.lines, ["a", "b"]);
     assert_eq!((window.start, window.total_lines), (1, 2));
     assert!(!window.truncated);
@@ -438,22 +447,28 @@ fn read_any_window_reads_external_absolute_paths_and_normalizes_in_project_paths
     )
     .expect("reads project file given as absolute path");
     assert_eq!(inside.path, "src/main.rs");
+    assert_eq!(
+        inside.absolute,
+        std::fs::canonicalize(&inside_abs)
+            .unwrap()
+            .to_string_lossy()
+    );
     assert_eq!(inside.lines, ["fn main() {}"]);
 
     let outside_abs = outside.path().join("other.ts");
-    let ext = read_any_window(
+    let ext = read_in_root(
         None,
         outside_abs.to_str().expect("utf8 path"),
         Some(2),
         None,
     )
     .expect("reads external file without a project");
-    assert_eq!(
-        ext.path,
-        std::fs::canonicalize(&outside_abs)
-            .unwrap()
-            .to_string_lossy()
-    );
+    let ext_canonical = std::fs::canonicalize(&outside_abs)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(ext.path, ext_canonical);
+    assert_eq!(ext.absolute, ext_canonical);
     assert_eq!(ext.lines, ["const a = 1", "const b = 2"]);
     assert_eq!(ext.language.as_deref(), Some("typescript"));
 
