@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 263 (2026/12/10)
+
+- Parallelize `.github/workflows/release.yml` across up to 20 concurrent workers by splitting formatting, frontend checks, frontend build, sharded Vitest unit tests (`4` shards), security checks, Clippy, doc tests, single-compile `cargo nextest archive` with `16` execution shards, and concurrent ClamAV (`macos-arm64`, `windows-x64`) and VirusTotal scans.
+
 ### Commit 262 (2026/12/10)
 
 - Breaking change: remove `Glob`, `Grep`, AgentLang `io.glob` / `io.grep`, and `tool_primitives::search::glob_walk` / `glob` (retaining `tool_primitives::search::grep_search` for UI `/search`), lowering `bricks::tools::filesystem()` to 6 tools (`coding()` 9, `all()` 10).

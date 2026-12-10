@@ -177,182 +177,108 @@ jobs:
             echo "skip_tests=${SKIP_TESTS}"
           } >> "$GITHUB_OUTPUT"
 
-  lint:
-    name: 2. Formatting & Clippy
-    needs: init
+  rust_fmt:
+    name: 2a. Rust formatting
+    needs: [init]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.init.outputs.commit_sha }}
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
       - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/bricks-desktop/package-lock.json
-
-      - name: Frontend checks & build (required for Tauri embed)
-        working-directory: apps/bricks-desktop
-        run: |
-          npm ci
-          npm run tokens:check
-          npm run check
-          npm run test:types
-          npm run build
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "lint"
+        run: rustup toolchain install --component rustfmt && rustc --version
 
       - name: Cargo fmt check
         run: cargo fmt --all -- --check
 
-      - name: Cargo clippy
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  test:
-    name: 3. Quality assurance (nextest)
+  frontend_checks:
+    name: 2b. Frontend tokens & type checks
     needs: [init]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    outputs:
-      tests_status: ${{ steps.outcome.outputs.tests_status }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/bricks-desktop
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.init.outputs.commit_sha }}
 
-      - name: Free disk space
-        if: needs.init.outputs.skip_tests != 'true'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        if: needs.init.outputs.skip_tests != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        if: needs.init.outputs.skip_tests != 'true'
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        if: needs.init.outputs.skip_tests != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        if: needs.init.outputs.skip_tests != 'true'
-        run: rustup toolchain install && rustc --version
-
       - uses: actions/setup-node@v5
-        if: needs.init.outputs.skip_tests != 'true'
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: apps/bricks-desktop/package-lock.json
 
-      - name: Desktop unit tests & frontend build
-        if: needs.init.outputs.skip_tests != 'true'
+      - run: npm ci
+      - run: npm run tokens:check
+      - run: npm run check
+      - run: npm run test:types
+
+  frontend_build:
+    name: 2c. Desktop frontend build
+    needs: [init]
+    if: needs.init.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
         working-directory: apps/bricks-desktop
-        run: |
-          npm ci
-          npm run test:unit
-          npm run build
-
-      - uses: Swatinem/rust-cache@v2
-        if: needs.init.outputs.skip_tests != 'true'
+    steps:
+      - uses: actions/checkout@v5
         with:
-          prefix-key: "test"
+          ref: ${{ needs.init.outputs.commit_sha }}
 
-      - uses: taiki-e/install-action@v2
-        if: needs.init.outputs.skip_tests != 'true'
+      - uses: actions/setup-node@v5
         with:
-          tool: cargo-nextest
+          node-version: 26
+          cache: npm
+          cache-dependency-path: apps/bricks-desktop/package-lock.json
 
-      - name: Rust tests (nextest)
-        if: needs.init.outputs.skip_tests != 'true'
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-        run: |
-          set -euo pipefail
-          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
-          if [[ -n "$CEF_LIB_DIR" ]]; then
-            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          fi
-          cargo nextest run --workspace --locked --profile ci
+      - run: npm ci
+      - run: npm run build
 
-      - name: Rust doc tests
-        if: needs.init.outputs.skip_tests != 'true'
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
-        run: |
-          set -euo pipefail
-          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
-          if [[ -n "$CEF_LIB_DIR" ]]; then
-            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          fi
-          cargo test --workspace --doc --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Record test outcome
-        id: outcome
-        run: |
-          if [[ "${{ needs.init.outputs.skip_tests }}" == "true" ]]; then
-            echo "tests_status=skipped" >> "$GITHUB_OUTPUT"
-          else
-            echo "tests_status=passed" >> "$GITHUB_OUTPUT"
-          fi
+  frontend_unit:
+    name: 3a. Desktop unit tests (shard ${{ matrix.shard }}/4)
+    needs: [init]
+    if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/bricks-desktop
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
 
-  security_audit:
-    name: 4. Security audit (secrets)
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: apps/bricks-desktop/package-lock.json
+
+      - run: npm ci
+      - name: Unit tests (Vitest shard ${{ matrix.shard }}/4)
+        run: npx vitest run --config tests/vitest.config.ts --shard=${{ matrix.shard }}/4
+
+  security_static:
+    name: 4a. Secrets & release scripts
     needs: [init]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
@@ -368,6 +294,17 @@ jobs:
       - name: Verify release helper scripts
         run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
 
+  security_gitleaks:
+    name: 4b. Gitleaks source scan
+    needs: [init]
+    if: needs.init.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
       - name: Install & run Gitleaks on source snapshot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -379,6 +316,276 @@ jobs:
           (cd "$TMP_GL" && sha256sum --ignore-missing -c *checksums.txt)
           tar -xzf "$TMP_GL"/*_linux_x64.tar.gz -C "$TMP_GL" gitleaks
           "$TMP_GL/gitleaks" dir . --no-banner
+
+  rust_clippy:
+    name: 2d. Cargo clippy
+    needs: [init, frontend_build]
+    if: needs.init.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Tauri system dependencies & mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
+
+      - name: Resolve CEF version
+        id: cef
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-linux-${{ steps.cef.outputs.version }}
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "lint"
+
+      - name: Cargo clippy
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust_doctest:
+    name: 3b. Rust doc tests
+    needs: [init, frontend_build]
+    if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Tauri system dependencies & mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
+
+      - name: Resolve CEF version
+        id: cef
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-linux-${{ steps.cef.outputs.version }}
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "doctest"
+
+      - name: Rust doc tests
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+        run: |
+          set -euo pipefail
+          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "$CEF_LIB_DIR" ]]; then
+            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          cargo test --workspace --doc --locked
+
+  nextest_build:
+    name: 3c. Compile Rust test archive
+    needs: [init, frontend_build]
+    if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Tauri system dependencies & mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
+
+      - name: Resolve CEF version
+        id: cef
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-linux-${{ steps.cef.outputs.version }}
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "test"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - name: Build nextest archive
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+        run: cargo nextest archive --workspace --locked --archive-file nextest-archive.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+
+  nextest_run:
+    name: 3d. Rust tests (shard ${{ matrix.shard }}/16)
+    needs: [init, nextest_build]
+    if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+          path: .
+
+      - name: Tauri runtime system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0t64 libayatana-appindicator3-1 libxdo3
+
+      - name: Resolve CEF version
+        id: cef
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER"
+          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-linux-${{ steps.cef.outputs.version }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - name: Run nextest shard ${{ matrix.shard }}/16
+        run: |
+          set -euo pipefail
+          CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "$CEF_LIB_DIR" ]]; then
+            export LD_LIBRARY_PATH="${CEF_LIB_DIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          cargo nextest run \
+            --archive-file nextest-archive.tar.zst \
+            --workspace-remap . \
+            --profile ci \
+            --no-tests=pass \
+            --partition count:${{ matrix.shard }}/16
+
+  tests_gate:
+    name: 3e. Test status gate
+    needs: [init, frontend_unit, rust_doctest, nextest_build, nextest_run]
+    if: always() && needs.init.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tests_status: ${{ steps.outcome.outputs.tests_status }}
+    steps:
+      - name: Verify test results
+        id: outcome
+        run: |
+          set -euo pipefail
+          if [[ "${{ needs.init.outputs.skip_tests }}" == "true" ]]; then
+            echo "tests_status=skipped" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for res in \
+            "${{ needs.frontend_unit.result }}" \
+            "${{ needs.rust_doctest.result }}" \
+            "${{ needs.nextest_build.result }}" \
+            "${{ needs.nextest_run.result }}"; do
+            if [[ "$res" != "success" ]]; then
+              echo "::error::Upstream test job did not succeed (result=${res})."
+              exit 1
+            fi
+          done
+          echo "tests_status=passed" >> "$GITHUB_OUTPUT"
 
   build:
     name: 5. Build (${{ matrix.platform }})
@@ -732,8 +939,58 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  scan_and_verify:
-    name: 6-7. ClamAV, VirusTotal & SHA-256 re-check
+  scan_clamav:
+    name: 6a. ClamAV scan (${{ matrix.platform }})
+    needs: [init, build]
+    if: needs.init.outputs.should_run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-arm64, windows-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-${{ matrix.platform }}
+          path: downloaded-builds
+
+      - name: Verify pre-scan SHA-256 integrity
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd downloaded-builds
+          sha256sum -c "sha256sums-build-${{ matrix.platform }}.txt"
+          cp "sha256sums-build-${{ matrix.platform }}.txt" ../
+          find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
+
+      - name: Cache ClamAV virus definitions
+        uses: actions/cache@v4
+        with:
+          path: /var/lib/clamav
+          key: clamav-db-${{ runner.os }}-${{ needs.init.outputs.calver }}
+          restore-keys: |
+            clamav-db-${{ runner.os }}-
+
+      - name: Install ClamAV and scan artifacts
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav
+          sudo systemctl stop clamav-freshclam || true
+          sudo mkdir -p /var/lib/clamav
+          sudo chown -R clamav:clamav /var/lib/clamav
+          sudo freshclam --log=/tmp/freshclam.log || echo "Warning: freshclam update failed; using cached/packaged database."
+          sudo chmod -R a+rX /var/lib/clamav
+          clamscan --database=/var/lib/clamav --recursive --infected --no-summary dist/
+
+      - name: Re-verify post-ClamAV SHA-256 integrity
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c "../sha256sums-build-${{ matrix.platform }}.txt")
+
+  scan_virustotal:
+    name: 6b. VirusTotal scan & SHA-256 re-check
     needs: [init, build]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
@@ -758,26 +1015,6 @@ jobs:
           cp sha256sums-build-*.txt ../
           find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
 
-      - name: Cache ClamAV virus definitions
-        uses: actions/cache@v4
-        with:
-          path: /var/lib/clamav
-          key: clamav-db-${{ runner.os }}-${{ needs.init.outputs.calver }}
-          restore-keys: |
-            clamav-db-${{ runner.os }}-
-
-      - name: Install ClamAV and scan artifacts
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clamav
-          sudo systemctl stop clamav-freshclam || true
-          sudo mkdir -p /var/lib/clamav
-          sudo chown -R clamav:clamav /var/lib/clamav
-          sudo freshclam --log=/tmp/freshclam.log || echo "Warning: freshclam update failed; using cached/packaged database."
-          sudo chmod -R a+rX /var/lib/clamav
-          clamscan --database=/var/lib/clamav --recursive --infected --no-summary dist/
-
       - name: Scan artifacts with VirusTotal API
         env:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
@@ -787,27 +1024,35 @@ jobs:
             --summary-out vt-summary.md \
             --max-malicious 5
 
-      - name: 7. Re-verify post-scan SHA-256 integrity
+      - name: Re-verify post-VirusTotal SHA-256 integrity
         run: |
           set -euo pipefail
-          mkdir -p release-final
           cat sha256sums-build-*.txt | LC_ALL=C sort -k2 > expected-sums.txt
           (cd dist && sha256sum -c ../expected-sums.txt)
-          (cd dist && sha256sum *) | LC_ALL=C sort -k2 > release-final/SHA256SUMS.txt
-          diff -u expected-sums.txt release-final/SHA256SUMS.txt
-          cp dist/* release-final/
-          cp vt-summary.md release-final/vt-summary.md
 
       - uses: actions/upload-artifact@v4
         with:
-          name: verified-release
-          path: release-final/*
+          name: vt-summary
+          path: vt-summary.md
           if-no-files-found: error
           retention-days: 3
 
   publish:
     name: 8. Attest & publish release
-    needs: [init, lint, test, security_audit, scan_and_verify]
+    needs:
+      [
+        init,
+        rust_fmt,
+        frontend_checks,
+        frontend_build,
+        security_static,
+        security_gitleaks,
+        rust_clippy,
+        tests_gate,
+        build,
+        scan_clamav,
+        scan_virustotal,
+      ]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -822,16 +1067,29 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: verified-release
-          path: release-payload
+          path: downloaded-builds
+          pattern: build-*
+          merge-multiple: true
 
-      - name: Separate metadata from release assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: vt-summary
+          path: .
+
+      - name: 7. Verify SHA-256 integrity & prepare assets
         run: |
           set -euo pipefail
           mkdir -p assets
-          mv release-payload/vt-summary.md vt-summary.md
-          mv release-payload/* assets/
-          (cd assets && sha256sum -c SHA256SUMS.txt)
+          cd downloaded-builds
+          sha256sum -c sha256sums-build-*.txt
+          cp sha256sums-build-*.txt ../
+          find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../assets/ \;
+          cd ..
+          cat sha256sums-build-*.txt | LC_ALL=C sort -k2 > expected-sums.txt
+          (cd assets && sha256sum -c ../expected-sums.txt)
+          (cd assets && sha256sum *) | LC_ALL=C sort -k2 > assets/SHA256SUMS.txt
+          diff -u expected-sums.txt assets/SHA256SUMS.txt
+          test -f vt-summary.md
 
       - name: Generate Tauri updater manifest (latest.json)
         if: needs.init.outputs.release_kind == 'release'
@@ -868,7 +1126,7 @@ jobs:
             --date-utc "${{ needs.init.outputs.date_utc }}" \
             --version "${{ needs.init.outputs.calver }}" \
             --commit-sha "${{ needs.init.outputs.commit_sha }}" \
-            --tests-status "${{ needs.test.outputs.tests_status }}" \
+            --tests-status "${{ needs.tests_gate.outputs.tests_status }}" \
             --vt-summary-file vt-summary.md \
             --repo "$GITHUB_REPOSITORY" \
             --extra-notes="$EXTRA_NOTES" \
