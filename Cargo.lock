@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "bricks"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-agent"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-agentlang"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "bricks-tools",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-agentrl"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -522,7 +522,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-compression"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "bricks-types",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-config"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "bricks-agent",
  "bricks-mcp",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-desktop"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-docs"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "calamine",
  "docx-rs",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-hooks"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "bricks-types",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-lsp"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "bricks-lsp",
  "dashmap",
@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-mcp"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "bricks-testkit",
  "bricks-types",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-memory"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "bricks-types",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-provider"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-skills"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "libc",
  "parking_lot",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-tbench"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "bricks-agent",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-testkit"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "futures",
  "tokio",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-tools"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-tools-derive"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-types"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-vms"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-web"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "bm25",
  "bricks-testkit",
@@ -880,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-workflows"
-version = "2026.12.6"
+version = "2026.12.10"
 dependencies = [
  "async-trait",
  "bricks-agent",

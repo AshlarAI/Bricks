@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 264 (2026/12/10)
+
+- Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.10` for the `2026.12.10` release.
+
 ### Commit 263 (2026/12/10)
 
 - Parallelize `.github/workflows/release.yml` across up to 20 concurrent workers by splitting formatting, frontend checks, frontend build, sharded Vitest unit tests (`4` shards), security checks, Clippy, doc tests, single-compile `cargo nextest archive` with `16` execution shards, and concurrent ClamAV (`macos-arm64`, `windows-x64`) and VirusTotal scans.
