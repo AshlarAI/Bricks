@@ -315,7 +315,7 @@ jobs:
             -p "*_linux_x64.tar.gz" -p "*checksums.txt"
           (cd "$TMP_GL" && sha256sum --ignore-missing -c *checksums.txt)
           tar -xzf "$TMP_GL"/*_linux_x64.tar.gz -C "$TMP_GL" gitleaks
-          "$TMP_GL/gitleaks" dir . --no-banner
+          "$TMP_GL/gitleaks" dir . --no-banner --redact -v
 
   rust_clippy:
     name: 2d. Cargo clippy
@@ -523,7 +523,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0t64 libayatana-appindicator3-1 libxdo3
+            libgtk-3-0t64 libgtk-4-1 libayatana-appindicator3-1 librsvg2-2 libxdo3
 
       - name: Resolve CEF version
         id: cef
@@ -1018,9 +1018,10 @@ jobs:
       - name: Scan artifacts with VirusTotal API
         env:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          python3 .github/scripts/virustotal_scan.py dist \
+          python3 -u .github/scripts/virustotal_scan.py dist \
             --summary-out vt-summary.md \
             --max-malicious 5
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import http.client
 import json
@@ -19,7 +20,28 @@ VT_API_BASE = "https://www.virustotal.com/api/v3"
 DIRECT_UPLOAD_LIMIT = 32 * 1024 * 1024
 MAX_ANALYSIS_WAIT_SECS = 20 * 60
 DEFAULT_REQUEST_GAP_SECS = 16.0
+DEFAULT_POLL_INTERVAL_SECS = 20.0
+MAX_REPORT_RETRIES = 6
 PRIORITY_ENGINES = ("Bitdefender", "Kaspersky")
+
+
+@dataclass
+class PendingAnalysis:
+    artifact: pathlib.Path
+    file_hash: str
+    analysis_id: str
+    uploaded_at: float
+    deadline: float
+    next_poll_at: float
+    analysis_completed: bool = False
+    report_attempts: int = 0
+
+
+def _configure_line_buffering() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(line_buffering=True)
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -128,7 +150,7 @@ def upload_multipart(
             conn.send(prefix)
             with file_path.open("rb") as handle:
                 while True:
-                    chunk = handle.read(1024 * 1024)
+                    chunk = handle.read(4 * 1024 * 1024)
                     if not chunk:
                         break
                     conn.send(chunk)
@@ -139,21 +161,42 @@ def upload_multipart(
                 print("[vt] HTTP 429 during upload; waiting 65s", file=sys.stderr)
                 time.sleep(65)
                 continue
+            if resp.status >= 500 and attempt < 3:
+                wait_secs = 10 * (attempt + 1)
+                print(
+                    f"[vt] Upload HTTP {resp.status} for {file_path.name}; retrying in {wait_secs}s",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_secs)
+                continue
             if resp.status >= 400:
                 raise RuntimeError(f"Upload failed ({resp.status}): {raw}")
             payload = json.loads(raw)
             return payload["data"]["id"]
+        except (OSError, http.client.HTTPException, TimeoutError) as err:
+            if attempt < 3:
+                wait_secs = 10 * (attempt + 1)
+                print(
+                    f"[vt] Upload network error for {file_path.name} ({err}); retrying in {wait_secs}s",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_secs)
+                continue
+            raise RuntimeError(f"Upload failed for {file_path.name}: {err}") from err
         finally:
             conn.close()
     raise RuntimeError(f"Upload exhausted retries for {file_path.name}")
 
 
-def upload_and_wait(
+def _upload_for_scan(
     file_path: pathlib.Path,
     api_key: str,
     limiter: RateLimiter,
-) -> None:
+) -> str:
+    """Resolve upload endpoint, upload an artifact, and return its analysis id."""
     size = file_path.stat().st_size
+    size_mib = size / (1024 * 1024)
+    print(f"[vt] Uploading {file_path.name} ({size_mib:.1f} MiB)...")
     if size <= DIRECT_UPLOAD_LIMIT:
         upload_url = f"{VT_API_BASE}/files"
     else:
@@ -162,17 +205,11 @@ def upload_and_wait(
         )
         upload_url = url_payload["data"]
 
+    started = time.monotonic()
     analysis_id = upload_multipart(upload_url, file_path, api_key, limiter)
-    deadline = time.monotonic() + MAX_ANALYSIS_WAIT_SECS
-    while time.monotonic() < deadline:
-        _, payload = vt_request(
-            "GET", f"{VT_API_BASE}/analyses/{analysis_id}", api_key, limiter
-        )
-        status = payload.get("data", {}).get("attributes", {}).get("status")
-        if status == "completed":
-            return
-        time.sleep(20)
-    raise TimeoutError(f"Timed out waiting for VirusTotal analysis of {file_path.name}")
+    elapsed = time.monotonic() - started
+    print(f"[vt] Uploaded {file_path.name} in {elapsed:.1f}s (analysis={analysis_id})")
+    return analysis_id
 
 
 def evaluate_file_report(payload: dict, max_malicious: int = 5) -> dict:
@@ -215,29 +252,12 @@ def _has_stats(report: dict) -> bool:
     return sum(int(stats.get(k, 0)) for k in ("malicious", "suspicious", "undetected", "harmless")) > 0
 
 
-def scan_artifact(
+def _build_verdict(
     file_path: pathlib.Path,
-    api_key: str,
-    limiter: RateLimiter,
+    file_hash: str,
+    report: dict,
     max_malicious: int,
 ) -> dict:
-    file_hash = sha256_file(file_path)
-    status, report = vt_request(
-        "GET", f"{VT_API_BASE}/files/{file_hash}", api_key, limiter
-    )
-    if status == 404 or not _has_stats(report):
-        print(f"[vt] Uploading {file_path.name} ({file_path.stat().st_size} bytes)...")
-        upload_and_wait(file_path, api_key, limiter)
-        for _ in range(4):
-            status, report = vt_request(
-                "GET", f"{VT_API_BASE}/files/{file_hash}", api_key, limiter
-            )
-            if status != 404 and _has_stats(report):
-                break
-            time.sleep(15)
-        if status == 404:
-            raise RuntimeError(f"File report unavailable after scan for {file_path.name}")
-
     verdict = evaluate_file_report(report, max_malicious=max_malicious)
     verdict["name"] = file_path.name
     verdict["sha256"] = file_hash
@@ -245,7 +265,115 @@ def scan_artifact(
     return verdict
 
 
+def scan_artifacts(
+    files: list[pathlib.Path],
+    api_key: str,
+    limiter: RateLimiter,
+    max_malicious: int,
+    analysis_wait_secs: float = MAX_ANALYSIS_WAIT_SECS,
+    poll_interval_secs: float = DEFAULT_POLL_INTERVAL_SECS,
+) -> list[dict]:
+    """Scan all artifacts using upfront hash lookups, batched uploads, and round-robin polling."""
+    verdicts_by_name: dict[str, dict] = {}
+    to_upload: list[tuple[pathlib.Path, str]] = []
+
+    total_files = len(files)
+    for idx, artifact in enumerate(files, start=1):
+        file_hash = sha256_file(artifact)
+        print(f"[vt] [{idx}/{total_files}] Checking existing report for {artifact.name} ({file_hash[:12]}...)")
+        status, report = vt_request(
+            "GET", f"{VT_API_BASE}/files/{file_hash}", api_key, limiter
+        )
+        if status != 404 and _has_stats(report):
+            verdict = _build_verdict(artifact, file_hash, report, max_malicious)
+            verdicts_by_name[artifact.name] = verdict
+            print(
+                f"[vt] [{idx}/{total_files}] Cache hit {artifact.name}: "
+                f"passed={verdict['passed']} ({verdict['malicious']}/{verdict['total']})"
+            )
+        else:
+            to_upload.append((artifact, file_hash))
+
+    pending: list[PendingAnalysis] = []
+    for artifact, file_hash in to_upload:
+        analysis_id = _upload_for_scan(artifact, api_key, limiter)
+        uploaded_at = time.monotonic()
+        pending.append(
+            PendingAnalysis(
+                artifact=artifact,
+                file_hash=file_hash,
+                analysis_id=analysis_id,
+                uploaded_at=uploaded_at,
+                deadline=uploaded_at + analysis_wait_secs,
+                next_poll_at=uploaded_at + poll_interval_secs,
+            )
+        )
+
+    while pending:
+        next_idx = min(range(len(pending)), key=lambda i: pending[i].next_poll_at)
+        item = pending.pop(next_idx)
+
+        now = time.monotonic()
+        target_time = min(item.next_poll_at, item.deadline)
+        if now < target_time:
+            time.sleep(target_time - now)
+
+        now = time.monotonic()
+        if now >= item.deadline:
+            raise TimeoutError(
+                f"Timed out waiting for VirusTotal analysis of {item.artifact.name}"
+            )
+
+        if not item.analysis_completed:
+            _, payload = vt_request(
+                "GET", f"{VT_API_BASE}/analyses/{item.analysis_id}", api_key, limiter
+            )
+            analysis_status = payload.get("data", {}).get("attributes", {}).get("status")
+            if analysis_status != "completed":
+                elapsed = int(time.monotonic() - item.uploaded_at)
+                print(
+                    f"[vt] {item.artifact.name}: status={analysis_status or 'unknown'} "
+                    f"({elapsed}s elapsed, {len(pending) + 1} pending)"
+                )
+                item.next_poll_at = time.monotonic() + poll_interval_secs
+                pending.append(item)
+                continue
+
+            item.analysis_completed = True
+            elapsed = int(time.monotonic() - item.uploaded_at)
+            print(f"[vt] Analysis completed for {item.artifact.name} in {elapsed}s; fetching report...")
+
+        status, report = vt_request(
+            "GET", f"{VT_API_BASE}/files/{item.file_hash}", api_key, limiter
+        )
+        if status != 404 and _has_stats(report):
+            verdicts_by_name[item.artifact.name] = _build_verdict(
+                item.artifact, item.file_hash, report, max_malicious
+            )
+        else:
+            item.report_attempts += 1
+            if item.report_attempts >= MAX_REPORT_RETRIES:
+                raise RuntimeError(
+                    f"File report unavailable after scan for {item.artifact.name}"
+                )
+            item.next_poll_at = time.monotonic() + poll_interval_secs
+            pending.append(item)
+
+    return [verdicts_by_name[artifact.name] for artifact in files]
+
+
+def scan_artifact(
+    file_path: pathlib.Path,
+    api_key: str,
+    limiter: RateLimiter,
+    max_malicious: int,
+) -> dict:
+    return scan_artifacts([file_path], api_key, limiter, max_malicious)[0]
+
+
 def main(argv: list[str]) -> int:
+    _configure_line_buffering()
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dir", type=pathlib.Path, help="Directory of release artifacts")
     parser.add_argument(
@@ -271,15 +399,9 @@ def main(argv: list[str]) -> int:
         return 2
 
     limiter = RateLimiter()
-    verdicts: list[dict] = []
+    verdicts = scan_artifacts(files, api_key, limiter, args.max_malicious)
     failed = False
-    for artifact in files:
-        verdict = scan_artifact(artifact, api_key, limiter, args.max_malicious)
-        verdicts.append(verdict)
-        line = (
-            f"  - `{verdict['name']}`: `{verdict['malicious']}/{verdict['total']}` "
-            f"([Report]({verdict['url']}))"
-        )
+    for verdict in verdicts:
         print(f"[vt] {verdict['name']}: passed={verdict['passed']} ({verdict['malicious']}/{verdict['total']})")
         if not verdict["passed"]:
             failed = True

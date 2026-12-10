@@ -133,24 +133,24 @@ fn collect_hits_from_value(
                     .unwrap_or("unknown");
                 *tool_error = Some(format!("web_search_tool_result_error ({code})"));
             }
-            if let Some(url) = map.get("url").and_then(Value::as_str) {
-                if kind.is_none() || matches!(kind, Some("web_search_result" | "url")) {
-                    let title = map
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(url)
-                        .to_string();
-                    let page_age = map
-                        .get("page_age")
-                        .or_else(|| map.get("pageAge"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from);
-                    push_hit(hits, seen, title, url.to_string(), page_age);
-                }
+            if let Some(url) = map.get("url").and_then(Value::as_str)
+                && (kind.is_none() || matches!(kind, Some("web_search_result" | "url")))
+            {
+                let title = map
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(url)
+                    .to_string();
+                let page_age = map
+                    .get("page_age")
+                    .or_else(|| map.get("pageAge"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                push_hit(hits, seen, title, url.to_string(), page_age);
             }
             if let Some(content) = map.get("content") {
                 collect_hits_from_value(content, hits, seen, tool_error);

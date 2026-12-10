@@ -297,5 +297,78 @@ class PrepareCuaDriverTests(unittest.TestCase):
                 prepare_cua_driver.ASSETS["windows-x64"] = original
 
 
+class VirusTotalBatchScanTests(unittest.TestCase):
+    def _clean_report(self) -> dict:
+        return VirusTotalPolicyTests()._report(0)
+
+    def test_uploads_all_missing_before_polling_and_preserves_order(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a_bin = root / "a.dmg"
+            b_bin = root / "b.zip"
+            c_bin = root / "c.exe"
+            a_bin.write_bytes(b"alpha")
+            b_bin.write_bytes(b"bravo")
+            c_bin.write_bytes(b"charlie")
+
+            hashes = {
+                a_bin.name: virustotal_scan.sha256_file(a_bin),
+                b_bin.name: virustotal_scan.sha256_file(b_bin),
+                c_bin.name: virustotal_scan.sha256_file(c_bin),
+            }
+            events: list[str] = []
+            ready_hashes = {hashes[b_bin.name]}
+            analysis_polls: dict[str, int] = {}
+
+            def fake_vt_request(method: str, url: str, _api_key: str, _limiter: object) -> tuple[int, dict]:
+                events.append(f"{method}:{url.rsplit('/', 2)[-2]}/{url.rsplit('/', 1)[-1]}")
+                if "/files/" in url:
+                    file_hash = url.rsplit("/", 1)[-1]
+                    if file_hash in ready_hashes:
+                        return 200, self._clean_report()
+                    return 404, {}
+                if "/analyses/" in url:
+                    analysis_id = url.rsplit("/", 1)[-1]
+                    analysis_polls[analysis_id] = analysis_polls.get(analysis_id, 0) + 1
+                    # c finishes on first poll; a takes two polls.
+                    if analysis_id == "ana-c.exe" or analysis_polls[analysis_id] >= 2:
+                        ready_hashes.add(hashes[analysis_id.removeprefix("ana-")])
+                        return 200, {"data": {"attributes": {"status": "completed"}}}
+                    return 200, {"data": {"attributes": {"status": "in-progress"}}}
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            def fake_upload(_url: str, path: pathlib.Path, _api_key: str, _limiter: object) -> str:
+                events.append(f"UPLOAD:{path.name}")
+                return f"ana-{path.name}"
+
+            with (
+                mock.patch.object(virustotal_scan, "vt_request", side_effect=fake_vt_request),
+                mock.patch.object(virustotal_scan, "upload_multipart", side_effect=fake_upload),
+                mock.patch.object(virustotal_scan.time, "sleep", return_value=None),
+            ):
+                verdicts = virustotal_scan.scan_artifacts(
+                    [a_bin, b_bin, c_bin],
+                    api_key="dummy",
+                    limiter=virustotal_scan.RateLimiter(0),
+                    max_malicious=5,
+                    poll_interval_secs=0.0,
+                )
+
+            self.assertEqual([v["name"] for v in verdicts], ["a.dmg", "b.zip", "c.exe"])
+            self.assertTrue(all(v["passed"] for v in verdicts))
+
+            upload_indices = [i for i, e in enumerate(events) if e.startswith("UPLOAD:")]
+            poll_indices = [i for i, e in enumerate(events) if e.startswith("GET:analyses/")]
+            self.assertEqual(len(upload_indices), 2)
+            self.assertLess(max(upload_indices), min(poll_indices))
+            # c finishes before a's second poll -> non-blocking round-robin.
+            self.assertLess(
+                events.index(f"GET:files/{hashes['c.exe']}", min(poll_indices)),
+                events.index(f"GET:files/{hashes['a.dmg']}", min(poll_indices)),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

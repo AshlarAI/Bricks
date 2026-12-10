@@ -192,7 +192,7 @@ describe('WebSearchSettings', () => {
 			provider: 'brave',
 			fallback: ['duckduckgo', 'ddg_lite'],
 			providers: INITIAL_VIEW.providers.map((p) =>
-				p.id === 'brave' ? { ...p, has_api_key: true, api_key: 'BSA-secret-123' } : p,
+				p.id === 'brave' ? { ...p, has_api_key: true, api_key: 'BSA-secret-123' } : p, // gitleaks:allow
 			),
 		};
 		ipc.invoke.mockResolvedValueOnce(updatedWithBrave);
@@ -213,7 +213,7 @@ describe('WebSearchSettings', () => {
 				provider: 'brave',
 				fallback: ['duckduckgo', 'ddg_lite'],
 				providers: [
-					{ id: 'brave', api_key: 'BSA-secret-123', api_key_env: null, endpoint: null, mode: null },
+					{ id: 'brave', api_key: 'BSA-secret-123', api_key_env: null, endpoint: null, mode: null }, // gitleaks:allow
 				],
 			},
 		});

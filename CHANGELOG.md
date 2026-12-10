@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 265 (2026/12/10)
+
+- Collapse nested `if` in `crates/bricks-agent/src/native_web_search.rs` to satisfy `clippy::collapsible_if`, allowlist synthetic Brave API key fixtures in `apps/bricks-desktop/tests/unit/web-search-settings.test.ts` for Gitleaks, enable `--redact -v` in CI Gitleaks scanning, and install `libgtk-4-1` and `librsvg2-2` in the sharded `nextest_run` CI job.
+- Refactor `.github/scripts/virustotal_scan.py` into a batched three-phase pipeline (upfront SHA-256 lookups, upfront artifact uploads, and non-blocking round-robin analysis polling with upload network retries and unbuffered real-time CI logs via `python3 -u`).
+
 ### Commit 264 (2026/12/10)
 
 - Bump workspace, desktop package, lockfiles, and Tauri configuration versions to `2026.12.10` for the `2026.12.10` release.
