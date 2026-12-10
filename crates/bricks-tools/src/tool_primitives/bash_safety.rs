@@ -510,8 +510,12 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
                 raise(analysis, BashRiskLevel::High, "fd runs a program");
             }
         }
-        "rg" => {
-            if has_flag(&["--pre"]) {
+        "rg" | "rg.exe" => {
+            if args
+                .iter()
+                .take_while(|a| a.text != "--")
+                .any(|a| a.text == "--pre" || a.text.starts_with("--pre="))
+            {
                 raise(analysis, BashRiskLevel::High, "rg --pre runs a program");
             }
         }
@@ -873,6 +877,158 @@ pub fn is_forbidden(source: &str) -> bool {
     analyze_command(source).risk >= BashRiskLevel::Forbidden
 }
 
+/// True when the trailing command whose exit status represents `source` is
+/// ripgrep (`rg`), so exit code `1` with empty stderr means "no matches found".
+pub fn is_trailing_ripgrep(source: &str) -> bool {
+    let Some(tree) = parse_bash(source) else {
+        return false;
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return false;
+    }
+    node_is_trailing_ripgrep(root, source.as_bytes())
+}
+
+fn last_statement_child<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    let mut cursor = node.walk();
+    let last_any = node
+        .children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .last()?;
+    if !last_any.is_named() && last_any.kind() == "&" {
+        return None;
+    }
+    let mut named_cursor = node.walk();
+    node.named_children(&mut named_cursor)
+        .filter(|c| c.kind() != "comment")
+        .last()
+}
+
+fn command_name_str(name: &Arg) -> Option<&str> {
+    if name.dynamic || name.text.is_empty() {
+        return None;
+    }
+    let full = name.text.trim_start_matches('\\');
+    let cmd = full.rsplit(['/', '\\']).next().unwrap_or(full);
+    Some(cmd)
+}
+
+fn is_rg_cmd_node(node: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return false;
+    };
+    let name = arg_of(&name_node, bytes);
+    let Some(cmd) = command_name_str(&name) else {
+        return false;
+    };
+    if matches!(cmd, "rg" | "rg.exe") {
+        return true;
+    }
+    if cmd == "command" {
+        let mut cursor = node.walk();
+        let args: Vec<Arg> = node
+            .children_by_field_name("argument", &mut cursor)
+            .map(|a| arg_of(&a, bytes))
+            .collect();
+        if args
+            .iter()
+            .take_while(|a| a.text != "--")
+            .any(|a| a.text == "-v" || a.text == "-V")
+        {
+            return false;
+        }
+        if let Some(first) = skip_options(&args, &[]).first() {
+            return command_name_str(first).is_some_and(|c| matches!(c, "rg" | "rg.exe"));
+        }
+    }
+    false
+}
+
+fn node_is_dir_change_chain(node: Node<'_>, bytes: &[u8]) -> bool {
+    match node.kind() {
+        "command" => node
+            .child_by_field_name("name")
+            .map(|n| arg_of(&n, bytes))
+            .and_then(|a| command_name_str(&a).map(|c| matches!(c, "cd" | "pushd" | "popd")))
+            .unwrap_or(false),
+        "list" => {
+            let op = list_operator(node, bytes);
+            if !matches!(op, Some("&&" | ";")) {
+                return false;
+            }
+            let (Some(left), Some(right)) = (list_left(node), list_right(node)) else {
+                return false;
+            };
+            node_is_dir_change_chain(left, bytes) && node_is_dir_change_chain(right, bytes)
+        }
+        _ => false,
+    }
+}
+
+fn list_left<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    node.child_by_field_name("left")
+        .or_else(|| node.named_child(0))
+}
+
+fn list_right<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    node.child_by_field_name("right")
+        .or_else(|| node.named_child(1))
+}
+
+fn list_operator<'a>(node: Node<'a>, bytes: &'a [u8]) -> Option<&'a str> {
+    if let Some(op) = node.child_by_field_name("operator") {
+        return op.utf8_text(bytes).ok();
+    }
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .filter(|c| !c.is_named())
+        .filter_map(|c| c.utf8_text(bytes).ok())
+        .find(|s| matches!(*s, "&&" | "||" | ";" | "&"))
+}
+
+fn node_is_trailing_ripgrep(node: Node<'_>, bytes: &[u8]) -> bool {
+    match node.kind() {
+        "program" | "compound_statement" | "subshell" | "do_group" => {
+            let Some(last) = last_statement_child(node) else {
+                return false;
+            };
+            node_is_trailing_ripgrep(last, bytes)
+        }
+        "redirected_statement" => node
+            .child_by_field_name("body")
+            .is_some_and(|body| node_is_trailing_ripgrep(body, bytes)),
+        "negated_command" => false,
+        "pipeline" => {
+            let mut cursor = node.walk();
+            if node.children(&mut cursor).any(|c| c.kind() == "!") {
+                return false;
+            }
+            let Some(last) = last_statement_child(node) else {
+                return false;
+            };
+            node_is_trailing_ripgrep(last, bytes)
+        }
+        "list" => {
+            let op = list_operator(node, bytes);
+            let (Some(left), Some(right)) = (list_left(node), list_right(node)) else {
+                return false;
+            };
+            match op {
+                Some(";" | "||") => node_is_trailing_ripgrep(right, bytes),
+                Some("&&") => {
+                    node_is_trailing_ripgrep(right, bytes)
+                        && (node_is_dir_change_chain(left, bytes)
+                            || node_is_trailing_ripgrep(left, bytes))
+                }
+                _ => false,
+            }
+        }
+        "command" => is_rg_cmd_node(node, bytes),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1111,5 +1267,56 @@ mod tests {
         // Read-only git stays safe.
         assert_eq!(risk("git log --oneline -5"), Safe);
         assert_eq!(risk("git -C sub status"), Safe);
+    }
+
+    #[test]
+    fn ripgrep_permissions_respect_pre_only_before_double_dash() {
+        for safe_cmd in [
+            "rg --files -g '*.rs'",
+            "rg -n -- 'pattern' \"dir with spaces\"",
+            "rg -n -- --pre src/",
+            "/opt/homebrew/bin/rg -n foo bar",
+        ] {
+            assert_eq!(risk(safe_cmd), Safe, "{safe_cmd}");
+        }
+        for dangerous_cmd in [
+            "rg --pre cat foo",
+            "rg --pre=cat foo",
+            "rg '--pre' foo",
+            "rg --pre-glob '*.txt' --pre cat foo",
+        ] {
+            assert_eq!(risk(dangerous_cmd), High, "{dangerous_cmd}");
+        }
+    }
+
+    #[test]
+    fn trailing_ripgrep_detection_handles_chains_and_pipelines() {
+        for yes in [
+            "rg foo",
+            "rg -n -- 'pattern' \"dir with spaces\"",
+            "/usr/local/bin/rg --files -g '*.rs'",
+            "FOO=1 rg bar",
+            "cd dir && rg foo",
+            "cd a && cd b && rg foo",
+            "cd dir; rg foo",
+            "(rg foo)",
+            "cat file | rg foo",
+            "rg foo || rg bar",
+            "rg foo # trailing comment",
+        ] {
+            assert!(is_trailing_ripgrep(yes), "expected true for {yes:?}");
+        }
+        for no in [
+            "grep foo bar",
+            "cargo test",
+            "rg foo && cargo test",
+            "rg foo | grep bar",
+            "! rg foo",
+            "false && rg foo",
+            "rg foo; echo $?",
+            "rg foo &",
+        ] {
+            assert!(!is_trailing_ripgrep(no), "expected false for {no:?}");
+        }
     }
 }

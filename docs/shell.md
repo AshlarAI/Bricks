@@ -39,7 +39,7 @@ Rules:
 |---|---|
 | `Bash` | The command's own current directory. It starts from the session's directory and is shown in each result as `cwd`. |
 | `PowerShell` | The PowerShell session's location (`Set-Location`). |
-| `Read`, `Edit`, `Write`, `ApplyPatch`, `Glob`, `Grep`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
+| `Read`, `Edit`, `Write`, `ApplyPatch`, `DocBuild`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
 
 ### Permissions
 

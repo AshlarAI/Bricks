@@ -11,9 +11,9 @@ import { Callout } from 'fumadocs-ui/components/callout';
 The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
-bricks::tools::all()                     // coding() + planning() (12 tools)
-bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (11 tools)
-bricks::tools::filesystem()              // 8 tools
+bricks::tools::all()                     // coding() + planning() (10 tools)
+bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (9 tools)
+bricks::tools::filesystem()              // 6 tools
 bricks::tools::shell()                   // Bash on Unix (no job registry), PowerShell on Windows
 bricks::tools::shell_with_jobs(registry) // Bash on Unix, PowerShell on Windows
 bricks::tools::web()                     // 2 tools: WebFetch, WebSearch
@@ -192,87 +192,6 @@ Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero
   }}
 />
 
-### Glob
-
-Find files matching a glob pattern, sorted by path.
-
-**Permission:** ReadOnly
-
-<TypeTable
-  type={{
-    pattern: {
-      type: 'string',
-      description: 'Glob pattern (e.g., "**/*.rs", "src/**/*.ts").',
-      required: true,
-    },
-    path: {
-      type: 'string',
-      description: 'Directory to search in.',
-      default: 'working directory',
-    },
-  }}
-/>
-
-### Grep
-
-Search file contents using regex or literal text. Uses ripgrep if available, falls back to built-in search.
-
-**Permission:** ReadOnly
-
-<TypeTable
-  type={{
-    pattern: {
-      type: 'string',
-      description: 'Regex pattern to search for (or exact text when `literal` is true).',
-      required: true,
-    },
-    path: {
-      type: 'string',
-      description: 'File or directory to search in.',
-      default: 'working directory',
-    },
-    glob: {
-      type: 'string',
-      description: 'Glob pattern to filter files (e.g., "*.rs").',
-    },
-    case_insensitive: {
-      type: 'boolean',
-      description: 'Case-insensitive matching.',
-      default: 'false',
-    },
-    hidden: {
-      type: 'boolean',
-      description: 'Include hidden files and directories.',
-      default: 'false',
-    },
-    literal: {
-      type: 'boolean',
-      description: 'Match `pattern` as exact text, without regex syntax.',
-      default: 'false',
-    },
-    no_ignore: {
-      type: 'boolean',
-      description: 'Also search files excluded by .gitignore or .ignore.',
-      default: 'false',
-    },
-    output_mode: {
-      type: '"content" | "files_with_matches" | "count"',
-      description: 'Output format: matching lines, matching file paths, or match counts per file.',
-      default: 'content',
-    },
-    context: {
-      type: 'integer',
-      description: 'Lines shown before and after each match (content mode only, max 10).',
-      default: '0',
-    },
-    limit: {
-      type: 'integer',
-      description: 'Maximum matching lines or files to return.',
-      default: '100',
-    },
-  }}
-/>
-
 ### CodeStats
 
 Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.2.0`, in process, no external program). The walk follows `.gitignore`, `.ignore`, `.kodestatsignore` and `.tokeignore`, nested, counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
@@ -359,7 +278,7 @@ A `.kodestatsignore` (or `.tokeignore`) file at the root of the tree, using `.gi
 
 ### Bash
 
-Execute a shell command or manage background jobs started with `background: true`. Each command runs in its own process, started from the session's state. When a `run` ends normally, its working directory, exported variables, functions and aliases persist for the next calls; commands of a session run side by side.
+Execute a shell command or manage background jobs started with `background: true`. Each command runs in its own process, started from the session's state. When a `run` ends normally, its working directory, exported variables, functions and aliases persist for the next calls; commands of a session run side by side. `Glob` and `Grep` are removed: Bricks Desktop bundles `ripgrep 16.0.0` (`rg`) for file and text search (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`).
 
 **Permission:** ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`; Execute for `stop` and other commands.
 
@@ -695,6 +614,6 @@ Search or paginate through the session's unreduced `raw_history` and pre-compact
 | Level | Tools |
 |-------|-------|
 | **None** (1) | TodoWrite |
-| **ReadOnly** (9) | Read, Glob, Grep, CodeStats, WebFetch, WebSearch, ReadSessionHistory, Skill (ReadOnly except `install`), Messagent |
+| **ReadOnly** (7) | Read, CodeStats, WebFetch, WebSearch, ReadSessionHistory, Skill (ReadOnly except `install`), Messagent |
 | **Write** (4) | Write, Edit, ApplyPatch, DocBuild |
 | **Execute** (2) | Bash (ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`), PowerShell (when available) |

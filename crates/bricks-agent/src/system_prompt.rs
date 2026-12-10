@@ -362,23 +362,44 @@ fn english_list(items: &[&str]) -> String {
 }
 
 /// Exploration, editing, and shell guidance naming only the announced tools
-/// among `Glob`, `Grep`, `Read`, `Edit`, `Write`, `DocBuild`, and `Bash`.
+/// among `Read`, `Edit`, `Write`, `DocBuild`, `Bash`, and `PowerShell`.
 fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
-    let explore: Vec<&str> = ["Glob", "Grep", "Read"]
+    let shells: Vec<&str> = ["Bash", "PowerShell"]
         .into_iter()
         .filter(|t| has(t))
         .collect();
-    let edit: Vec<&str> = ["Edit", "Write"].into_iter().filter(|t| has(t)).collect();
-    let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
-    let shell = has("Bash")
-        .then_some("Bash (including background work) when dedicated tools do not fit".to_string());
-
-    let explore_part = (!explore.is_empty()).then(|| {
+    let mut explore_items: Vec<String> = Vec::new();
+    if !shells.is_empty() {
+        explore_items.push(format!(
+            "ripgrep via {} (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents)",
+            english_list(&shells)
+        ));
+    }
+    if has("Read") {
+        explore_items.push("Read".to_string());
+    }
+    let explore_refs: Vec<&str> = explore_items.iter().map(String::as_str).collect();
+    let explore_part = (!explore_refs.is_empty()).then(|| {
         format!(
             "Explore with {}, batching independent lookups",
-            english_list(&explore)
+            english_list(&explore_refs)
         )
     });
+
+    let edit: Vec<&str> = ["Edit", "Write"].into_iter().filter(|t| has(t)).collect();
+    let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
+    let shell_use = match (has("Bash"), has("PowerShell")) {
+        (true, true) => Some(
+            "Bash (including background work) and PowerShell when dedicated tools do not fit"
+                .to_string(),
+        ),
+        (true, false) => {
+            Some("Bash (including background work) when dedicated tools do not fit".to_string())
+        }
+        (false, true) => Some("PowerShell when dedicated tools do not fit".to_string()),
+        (false, false) => None,
+    };
+
     let mut use_parts: Vec<String> = Vec::new();
     if !edit.is_empty() {
         use_parts.push(format!(
@@ -389,7 +410,7 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     if let Some(doc) = doc_build {
         use_parts.push(doc);
     }
-    if let Some(sh) = shell {
+    if let Some(sh) = shell_use {
         use_parts.push(sh);
     }
     let use_refs: Vec<&str> = use_parts.iter().map(String::as_str).collect();
@@ -662,6 +683,19 @@ fn render_request_context(ctx: &RequestContext) -> Vec<String> {
     }
     if let Some(dir) = &ctx.shell_directory {
         env.push(format!("Current shell directory: {}", escape_data(dir)));
+        if let Some(tools_dir) = &ctx.tools_directory
+            && tools_dir != dir
+        {
+            env.push(format!(
+                "Shell path note: `rg` in the shell resolves relative paths against the shell's \
+                 current directory ({}) rather than the file tools' directory ({}); pass an \
+                 explicit search directory (for example `rg -n -- '<pattern>' {}`) when searching \
+                 the project.",
+                escape_data(dir),
+                escape_data(tools_dir),
+                escape_data(tools_dir),
+            ));
+        }
     }
     if !env.is_empty() {
         parts.push(format!(
@@ -718,8 +752,6 @@ mod tests {
 
     /// Full tool set producing every bullet of `bricks_foundation.txt`.
     const FULL_TOOLS: &[&str] = &[
-        "Glob",
-        "Grep",
         "Read",
         "Edit",
         "Write",
@@ -761,8 +793,6 @@ mod tests {
         for browser in [false, true] {
             for web in [None, Some("WebFetch"), Some("WebSearch")] {
                 let mut names = vec![
-                    "Glob",
-                    "Grep",
                     "Read",
                     "Edit",
                     "Write",
@@ -815,9 +845,23 @@ mod tests {
         let alone = bricks_foundation(&tools(&["Bash"]));
         assert!(
             alone.contains(
-                "- Use Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
             ) && !alone.contains("Job"),
             "{alone}"
+        );
+        let pwsh_only = bricks_foundation(&tools(&["PowerShell"]));
+        assert!(
+            pwsh_only.contains(
+                "- Explore with ripgrep via PowerShell (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use PowerShell when dedicated tools do not fit."
+            ) && !pwsh_only.contains("Bash"),
+            "{pwsh_only}"
+        );
+        let both = bricks_foundation(&tools(&["Bash", "PowerShell", "Read"]));
+        assert!(
+            both.contains("ripgrep via Bash and PowerShell")
+                && both.contains("and Read, batching independent lookups")
+                && both.contains("Bash (including background work) and PowerShell when dedicated tools do not fit"),
+            "{both}"
         );
         let job_only = bricks_foundation(&tools(&["Job"]));
         assert!(
@@ -868,11 +912,9 @@ mod tests {
         }
         assert!(!f.contains("\n\n\n"), "no hole left");
 
-        let f = bricks_foundation(&tools(&["Grep", "Edit"]));
+        let f = bricks_foundation(&tools(&["Edit"]));
         assert!(
-            f.contains(
-                "- Explore with Grep, batching independent lookups; use Edit after reading the relevant context."
-            ),
+            f.contains("- Use Edit after reading the relevant context."),
             "{f}"
         );
 
@@ -885,7 +927,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Read", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with Read, batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents) and Read, batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
             ),
             "{f}"
         );
@@ -893,7 +935,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Edit", "Bash"]));
         assert!(
             f.contains(
-                "- Use Edit after reading the relevant context, and Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Edit after reading the relevant context, and Bash (including background work) when dedicated tools do not fit."
             ),
             "{f}"
         );
@@ -981,7 +1023,7 @@ mod tests {
     fn the_replaced_blocks_do_not_survive() {
         let all_tools = tools(&[
             "CodeStats",
-            "Grep",
+            "Edit",
             "Agent",
             "Managent",
             "Messagent",
@@ -1033,7 +1075,7 @@ mod tests {
     #[test]
     fn a_sub_agent_keeps_its_role_and_its_own_tools_decide() {
         for (names, delegates) in [
-            (vec!["Read", "Bash", "Grep"], false),
+            (vec!["Read", "Bash", "CodeStats"], false),
             (vec!["Read", "Agent", "Managent"], true),
         ] {
             let prompt = build_system_prompt(&SystemPromptOptions {
@@ -1063,7 +1105,7 @@ mod tests {
         let opts = SystemPromptOptions {
             custom_system_prompt: Some("CUSTOM-ONLY-MARK".to_string()),
             replace_system_prompt: true,
-            tools_available: tools(&["Grep", "Agent"]),
+            tools_available: tools(&["Read", "Agent"]),
             working_directory: Some("/w".into()),
             ..Default::default()
         };
@@ -1420,6 +1462,7 @@ mod tests {
             "File tools directory (relative paths): /w",
             "Bash shell: /bin/bash; the working directory",
             "Current shell directory: /w/sub",
+            "Shell path note: `rg` in the shell resolves relative paths against the shell's current directory (/w/sub) rather than the file tools' directory (/w); pass an explicit search directory (for example `rg -n -- '<pattern>' /w`)",
             "Bricks selection: local/fast",
             "API model name: vendor-model-2026",
             "Reasoning profile: high",
@@ -1513,5 +1556,24 @@ mod tests {
             .expect("Windows guidance missing");
         assert!(at > boundary);
         assert!(win_prompt.contains("$env:VAR") && win_prompt.contains("cmd.exe"));
+    }
+
+    #[test]
+    fn shell_path_note_only_appears_when_shell_directory_differs_from_tools_directory() {
+        let mut same_ctx = context();
+        same_ctx.shell_directory = same_ctx.tools_directory.clone();
+        let same_prompt = build_system_prompt(&SystemPromptOptions {
+            request: Some(same_ctx),
+            ..default_opts()
+        });
+        assert!(!same_prompt.contains("Shell path note:"));
+
+        let mut none_ctx = context();
+        none_ctx.shell_directory = None;
+        let none_prompt = build_system_prompt(&SystemPromptOptions {
+            request: Some(none_ctx),
+            ..default_opts()
+        });
+        assert!(!none_prompt.contains("Shell path note:"));
     }
 }

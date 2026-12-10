@@ -8,16 +8,16 @@ Each set is a function in `bricks::tools`:
 
 | Function | Contents |
 |---|---|
-| `all()` | `coding()` plus `planning()`: 12 tools |
-| `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()`: 11 tools |
-| `filesystem()` | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides`, images via `image_prep`, and videos), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF`), `Glob`, `Grep`, `CodeStats`: 8 tools |
+| `all()` | `coding()` plus `planning()`: 10 tools |
+| `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()`: 9 tools |
+| `filesystem()` | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides`, images via `image_prep`, and videos), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF`), `CodeStats`: 6 tools |
 | `shell()` | `Bash` (commands that finish in the call) and `PowerShell` (when available) |
 | `shell_with_jobs(registry)` | `Bash` (with background job actions) and `PowerShell` (when available) on one job registry |
 | `web()` | `WebFetch`, `WebSearch` |
 | `planning()` | `TodoWrite` |
 | `none()` | No tools |
 
-`DocBuild` uses `bricks-docs` in-process with zero external runtimes (supporting `XLSX`, `DOCX`, `PPTX` with OOXML `notesMaster` speaker notes, and `PDF` creation), has `PermissionLevel::Write`, and is denied in the read-only `explore` sub-agent profile. `Agent::builder().build()` also registers `ReadSessionHistory` (`PermissionLevel::ReadOnly`) automatically to search or paginate `raw_history` and pre-compaction `snapshots`.
+`DocBuild` uses `bricks-docs` in-process with zero external runtimes (supporting `XLSX`, `DOCX`, `PPTX` with OOXML `notesMaster` speaker notes, and `PDF` creation), has `PermissionLevel::Write`, and is denied in the read-only `explore` sub-agent profile. `Agent::builder().build()` also registers `ReadSessionHistory` (`PermissionLevel::ReadOnly`) automatically to search or paginate `raw_history` and pre-compaction `snapshots`. `Glob` and `Grep` are removed: use `Bash` with bundled `ripgrep 16.0.0` (`rg --files -g '<pattern>'` and `rg -n -- '<pattern>' <dir>`) for file discovery and content search.
 
 ### Unified `Bash` tool
 

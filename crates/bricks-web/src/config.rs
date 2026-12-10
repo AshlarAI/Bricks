@@ -766,7 +766,14 @@ mod tests {
         }"#;
         let loaded = WebConfig::from_config_json_with_env(json, env_none).unwrap();
         assert!(!loaded.config.search.native_web_search);
-        assert!(loaded.config.search.provider(ProviderKind::Tavily).api_key.is_some());
+        assert!(
+            loaded
+                .config
+                .search
+                .provider(ProviderKind::Tavily)
+                .api_key
+                .is_some()
+        );
         assert!(loaded.diagnostics.is_empty());
         let dump = format!("{:?}", loaded.config);
         assert!(!dump.contains("tvly-secret-test-key"), "{dump}");

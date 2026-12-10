@@ -20,7 +20,8 @@ RUN apk add --no-cache \
         coreutils \
         findutils \
         git \
-        curl
+        curl \
+        ripgrep
 
 WORKDIR /work
 

@@ -694,7 +694,7 @@ async fn run_foreground(
     }
 
     let outcome = cmd.finish().await;
-    finished_result(timeout, outcome)
+    finished_result(&input.command, timeout, outcome)
 }
 
 fn cancelled_result(duration: Duration) -> ToolResult {
@@ -710,20 +710,37 @@ fn cancelled_result(duration: Duration) -> ToolResult {
     ToolResult::from_report(report)
 }
 
+/// Note added when ripgrep exits with code 1 (no matches found).
+const RG_NO_MATCH_NOTE: &str = "ripgrep found no matches (exit code 1)";
+
+fn is_rg_no_match(command: &str, exit_code: i32, stderr: &str) -> bool {
+    exit_code == 1
+        && stderr.trim().is_empty()
+        && crate::tool_primitives::bash_safety::is_trailing_ripgrep(command)
+}
+
 /// The result of a command that ended.
 #[cfg(unix)]
-fn finished_result(timeout: Duration, outcome: crate::shell::bash::RunOutcome) -> ToolResult {
+fn finished_result(
+    command: &str,
+    timeout: Duration,
+    outcome: crate::shell::bash::RunOutcome,
+) -> ToolResult {
     use crate::shell::bash::RunStatus;
+    let mut rg_no_match = false;
     let (status, exit_code, termination) = match &outcome.status {
-        RunStatus::Exited { code } => (
-            if *code == 0 {
-                ToolStatus::Success
-            } else {
-                ToolStatus::Failure
-            },
-            Some(*code),
-            None,
-        ),
+        RunStatus::Exited { code } => {
+            rg_no_match = is_rg_no_match(command, *code, &outcome.stderr.text);
+            (
+                if *code == 0 || rg_no_match {
+                    ToolStatus::Success
+                } else {
+                    ToolStatus::Failure
+                },
+                Some(*code),
+                None,
+            )
+        }
         RunStatus::TimedOut => (
             ToolStatus::TimedOut,
             None,
@@ -759,6 +776,9 @@ fn finished_result(timeout: Duration, outcome: crate::shell::bash::RunOutcome) -
     report.termination = termination;
     report.duration = Some(outcome.duration);
     report.timeout = (status == ToolStatus::TimedOut).then_some(timeout);
+    if rg_no_match {
+        report.notes.push(RG_NO_MATCH_NOTE.to_string());
+    }
     report.notes.extend(outcome.notes.iter().cloned());
     for (name, cap) in [("stdout", &outcome.stdout), ("stderr", &outcome.stderr)] {
         if let Some(p) = &cap.raw_path {
@@ -991,9 +1011,10 @@ async fn run_in_sandbox(
     };
     match res {
         Ok(out) => {
+            let rg_no_match = !out.timed_out && is_rg_no_match(command, out.exit_code, &out.stderr);
             let status = if out.timed_out {
                 ToolStatus::TimedOut
-            } else if out.exit_code == 0 {
+            } else if out.exit_code == 0 || rg_no_match {
                 ToolStatus::Success
             } else {
                 ToolStatus::Failure
@@ -1008,6 +1029,9 @@ async fn run_in_sandbox(
             report.exit_code = (!out.timed_out).then_some(out.exit_code);
             report.timeout = out.timed_out.then_some(timeout);
             report.duration = Some(started.elapsed());
+            if rg_no_match {
+                report.notes.push(RG_NO_MATCH_NOTE.to_string());
+            }
             report.notes.push(format!(
                 "ran in sandbox {} (no state kept between commands)",
                 sandbox.id()
@@ -1282,5 +1306,196 @@ mod tests {
         assert_eq!(rep.status, ToolStatus::Cancelled, "{}", r.content);
         assert!(started.elapsed() < Duration::from_secs(5));
         crate::shell::close_session(&c.session_id).await;
+    }
+
+    #[cfg(unix)]
+    fn write_fake_bin(dir: &std::path::Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ripgrep_exit_1_is_success_while_exit_2_and_non_rg_exit_1_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        // Fake `rg` that mimics ripgrep's exit codes cleanly regardless of host install:
+        // - `err` arg -> writes to stderr and exits 2
+        // - `match` arg -> prints match and exits 0
+        // - otherwise -> empty stdout/stderr and exits 1 (no matches)
+        write_fake_bin(
+            bin.path(),
+            "rg",
+            "case \"$*\" in\n\
+             *--bad-flag*) echo 'rg: error' >&2; exit 2 ;;\n\
+             *HIT_TARGET*) echo 'file.txt:1:HIT_TARGET'; exit 0 ;;\n\
+             *) exit 1 ;;\n\
+             esac",
+        );
+
+        let sub = dir.path().join("dir with spaces");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "HIT_TARGET\n").unwrap();
+
+        let c = ctx(dir.path());
+        c.extensions.insert(ShellConfig {
+            prepend_path: vec![bin.path().to_path_buf()],
+            ..ShellConfig::default()
+        });
+        let bash = BashTool::default();
+
+        // 1. Single `rg` with exit 1 -> Success, exit_code: Some(1), clear note.
+        let no_match = bash
+            .execute(
+                serde_json::json!({ "command": "rg -n -- 'NOMATCH' \"dir with spaces\"" }),
+                &c,
+            )
+            .await;
+        assert!(!no_match.is_error, "{}", no_match.content);
+        let rep = no_match.report.as_ref().unwrap();
+        assert_eq!(rep.status, ToolStatus::Success);
+        assert_eq!(rep.exit_code, Some(1));
+        assert!(
+            rep.notes
+                .iter()
+                .any(|n| n.contains("ripgrep found no matches")),
+            "{:?}",
+            rep.notes
+        );
+
+        // 2. `cd dir && rg` with exit 1 -> Success.
+        let cd_rg = bash
+            .execute(
+                serde_json::json!({ "command": "cd \"dir with spaces\" && rg NOMATCH" }),
+                &c,
+            )
+            .await;
+        assert!(!cd_rg.is_error, "{}", cd_rg.content);
+        assert_eq!(cd_rg.report.as_ref().unwrap().exit_code, Some(1));
+
+        // 3. `rg` with exit 2 -> Failure.
+        let err2 = bash
+            .execute(serde_json::json!({ "command": "rg --bad-flag foo" }), &c)
+            .await;
+        assert!(err2.is_error, "{}", err2.content);
+        let rep2 = err2.report.as_ref().unwrap();
+        assert_eq!(rep2.status, ToolStatus::Failure);
+        assert_eq!(rep2.exit_code, Some(2));
+
+        // 4. Non-rg commands exiting 1 (`grep`, `false`, `rg ... && false`, `rg ... | grep ...`) -> Failure.
+        for cmd in [
+            "grep NOMATCH \"dir with spaces/a.txt\"",
+            "false",
+            "rg HIT_TARGET && false",
+            "rg HIT_TARGET | grep NOMATCH",
+            "cd /definitely-missing-dir-xyz && rg NOMATCH",
+        ] {
+            let r = bash
+                .execute(serde_json::json!({ "command": cmd }), &c)
+                .await;
+            assert!(r.is_error, "expected Failure for {cmd:?}: {}", r.content);
+            assert_eq!(
+                r.report.as_ref().unwrap().status,
+                ToolStatus::Failure,
+                "{cmd:?}"
+            );
+        }
+
+        crate::shell::close_session(&c.session_id).await;
+    }
+
+    #[cfg(all(unix, feature = "vms"))]
+    #[tokio::test]
+    async fn run_in_sandbox_scopes_workdir_avoids_host_prepend_path_and_handles_rg_exit_1() {
+        use bricks_vms::prelude::*;
+
+        let host_dir = tempfile::tempdir().unwrap();
+        std::fs::write(host_dir.path().join("host_only.txt"), "HOST_SECRET\n").unwrap();
+
+        let host_bin = tempfile::tempdir().unwrap();
+        write_fake_bin(host_bin.path(), "bricks-host-only-cmd", "echo host-leaked");
+
+        let vm_root = tempfile::tempdir().unwrap();
+        let rt = LocalProcessRuntime::with_root(vm_root.path()).unwrap();
+        let sb = rt
+            .create(SandboxOpts::image("local").with_workdir("/work"))
+            .await
+            .unwrap();
+        sb.filesystem()
+            .write("/work/sandbox_only.txt", b"SANDBOX_DATA\n")
+            .await
+            .unwrap();
+
+        let c = ctx(host_dir.path());
+        c.extensions.insert(Arc::clone(&sb) as Arc<dyn Sandbox>);
+        c.extensions.insert(ShellConfig {
+            prepend_path: vec![host_bin.path().to_path_buf()],
+            extra_path: vec![host_bin.path().to_path_buf()],
+            ..ShellConfig::default()
+        });
+        let bash = BashTool::default();
+
+        // Workdir isolation: sandbox sees `sandbox_only.txt`, not `host_only.txt`.
+        let ls = bash
+            .execute(serde_json::json!({ "command": "ls" }), &c)
+            .await;
+        assert!(!ls.is_error, "{}", ls.content);
+        assert!(ls.content.contains("sandbox_only.txt"), "{}", ls.content);
+        assert!(!ls.content.contains("host_only.txt"), "{}", ls.content);
+
+        // Host ShellConfig prepend_path/extra_path does not leak into sandbox RunRequest.
+        let leaked = bash
+            .execute(serde_json::json!({ "command": "bricks-host-only-cmd" }), &c)
+            .await;
+        assert!(leaked.is_error, "{}", leaked.content);
+        assert!(
+            !leaked.content.contains("host-leaked"),
+            "{}",
+            leaked.content
+        );
+
+        // `rg` exit code 1 in `run_in_sandbox` -> Success (via a sandbox-local bin).
+        let sb_bin = tempfile::tempdir().unwrap();
+        write_fake_bin(
+            sb_bin.path(),
+            "rg",
+            "case \"$*\" in\n*--bad*) echo err >&2; exit 2 ;;\n*) exit 1 ;;\nesac",
+        );
+        let sb_rg = rt
+            .create(SandboxOpts::image("local").with_workdir("/work").with_env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    sb_bin.path().display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ))
+            .await
+            .unwrap();
+        let c_rg = ctx(host_dir.path());
+        c_rg.extensions.insert(sb_rg as Arc<dyn Sandbox>);
+
+        let ok1 = bash
+            .execute(serde_json::json!({ "command": "rg NOMATCH" }), &c_rg)
+            .await;
+        assert!(!ok1.is_error, "{}", ok1.content);
+        let rep = ok1.report.as_ref().unwrap();
+        assert_eq!(rep.status, ToolStatus::Success);
+        assert_eq!(rep.exit_code, Some(1));
+        assert!(
+            rep.notes
+                .iter()
+                .any(|n| n.contains("ripgrep found no matches")),
+            "{:?}",
+            rep.notes
+        );
+
+        let fail2 = bash
+            .execute(serde_json::json!({ "command": "rg --bad" }), &c_rg)
+            .await;
+        assert!(fail2.is_error, "{}", fail2.content);
+        assert_eq!(fail2.report.as_ref().unwrap().exit_code, Some(2));
     }
 }

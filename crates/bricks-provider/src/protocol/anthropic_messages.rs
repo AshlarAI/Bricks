@@ -965,7 +965,8 @@ mod tests {
     fn native_web_search_request_and_sse_results() {
         let mut r = CompletionRequest::new("m");
         r.system = Some("You are an assistant for performing a web search tool use.".into());
-        r.messages.push(Message::user("Perform a web search for the query: rust"));
+        r.messages
+            .push(Message::user("Perform a web search for the query: rust"));
         r.options.set(
             crate::NATIVE_WEB_SEARCH_OPTION,
             crate::NativeWebSearchTool {
@@ -1010,6 +1011,9 @@ mod tests {
                 if protocol == "anthropic_web_search"
                     && item["content"][0]["url"] == "https://docs.rs/tokio"
         ));
-        assert_eq!(resp.message.get_all_text(), "Found [Tokio](https://docs.rs/tokio)");
+        assert_eq!(
+            resp.message.get_all_text(),
+            "Found [Tokio](https://docs.rs/tokio)"
+        );
     }
 }

@@ -125,12 +125,16 @@ async fn the_later_removed_tools_are_unknown_with_the_standard_error() {
         "ExitWorktree",
         "SyntheticOutput",
         "ToolSearch",
+        "Glob",
+        "Grep",
     ];
     let calls: Vec<(&str, &str, Value)> = vec![
         ("w1", "EnterWorktree", json!({})),
         ("w2", "ExitWorktree", json!({})),
         ("w3", "SyntheticOutput", json!({"value": 42})),
         ("w4", "ToolSearch", json!({"query": "worktree"})),
+        ("w5", "Glob", json!({"pattern": "*.rs"})),
+        ("w6", "Grep", json!({"pattern": "fn main"})),
     ];
     let script = Script::new(vec![Reply::tools(calls), Reply::text("Fini.")]);
     let dir = tempfile::tempdir().unwrap();
@@ -145,14 +149,14 @@ async fn the_later_removed_tools_are_unknown_with_the_standard_error() {
     assert_eq!(out.text().trim(), "Fini.");
 
     let results = tool_results(&agent);
-    assert_eq!(results.len(), 4, "{results:?}");
+    assert_eq!(results.len(), 6, "{results:?}");
     let total = bricks_tools::all().len();
-    let expected_total = 12;
+    let expected_total = 10;
     assert_eq!(
         total, expected_total,
         "the standard set exposes only the platform-native shell"
     );
-    for (id, name) in ["w1", "w2", "w3", "w4"].iter().zip(removed) {
+    for (id, name) in ["w1", "w2", "w3", "w4", "w5", "w6"].iter().zip(removed) {
         let (_, text, is_error) = result_of(&results, id);
         assert!(*is_error, "{name}: {text}");
         assert!(
@@ -188,7 +192,7 @@ async fn the_later_removed_tools_are_unknown_with_the_standard_error() {
 #[tokio::test]
 async fn an_unknown_tool_message_lists_the_tools_and_never_mentions_tool_search() {
     let script = Script::new(vec![
-        Reply::tool("g1", "Grepp", json!({"pattern": "x"})),
+        Reply::tool("g1", "Readd", json!({"file_path": "x"})),
         Reply::text("Fini."),
     ]);
     let dir = tempfile::tempdir().unwrap();
@@ -204,8 +208,8 @@ async fn an_unknown_tool_message_lists_the_tools_and_never_mentions_tool_search(
     let results = tool_results(&agent);
     let (_, text, is_error) = result_of(&results, "g1");
     assert!(*is_error, "{text}");
-    assert!(text.contains("Tool 'Grepp' not found."), "{text}");
-    assert!(text.contains("Did you mean: Grep?"), "{text}");
+    assert!(text.contains("Tool 'Readd' not found."), "{text}");
+    assert!(text.contains("Did you mean: Read?"), "{text}");
     assert!(
         text.contains(&format!("Available tools ({})", bricks_tools::all().len())),
         "{text}"

@@ -36,6 +36,11 @@ export function Tag({ type }) {
 
 ### Breaking changes and migration
 
+<Tag type="removed" /> **Removed `Glob`, `Grep`, `io.glob`, `io.grep`, and `glob_walk` (breaking change for SDK, AgentLang, and tool users).**
+- `GlobTool` (`Glob`), `GrepTool` (`Grep`), AgentLang builtins `io.glob` and `io.grep`, and `tool_primitives::search::glob_walk` / `glob` are removed. `bricks::tools::filesystem()` now has 6 tools, `coding()` has 9 tools, and `all()` has 10 tools.
+- `tool_primitives::search::grep_search` remains in place for UI `/search` in `bricks-agent`.
+- Replacement commands via `Bash`/`PowerShell`: Bricks Desktop bundles `ripgrep 16.0.0` (`BurntSushi/ripgrep 16.0.0`) on macOS ARM64 and Windows x64. Use `rg --files -g '<pattern>'` instead of `Glob`, and `rg -n -- '<pattern>' <dir>` instead of `Grep`. See migration section 25.
+
 <Tag type="changed" /> **Sub-agent tools and profiles (`Managent` and `Agent`).**
 - `AgentControl` is renamed to `Managent`, with enriched `list` and `status` output (`description`, `elapsed_ms`, `last_action`, ChangeSet state), `wait` with `mode: "any" | "all"` and `agent_ids`, and `rebase_changes` with optional `verify_cmd`.
 - `AgentProfiles` is removed as a built-in tool. Available profiles are now loaded dynamically and listed directly in the `Agent` tool description.

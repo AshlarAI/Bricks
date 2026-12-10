@@ -34,6 +34,8 @@ struct PsToken {
 #[derive(Default)]
 struct ScanInfo {
     segments: Vec<String>,
+    /// Separator before `segments[i]` (`None` for the first segment).
+    separators: Vec<Option<&'static str>>,
     nested_scripts: Vec<String>,
     has_redirection: bool,
     has_subexpr: bool,
@@ -51,6 +53,7 @@ fn scan_powershell(input: &str) -> ScanInfo {
     let len = bytes.len();
     let mut i = 0;
     let mut seg_start = 0;
+    let mut pending_sep: Option<&'static str> = None;
     let mut quote: Option<u8> = None;
     let mut brace_depth = 0usize;
     let mut paren_depth = 0usize;
@@ -235,12 +238,19 @@ fn scan_powershell(input: &str) -> ScanInfo {
                         let seg = input[seg_start..i].trim();
                         if !seg.is_empty() {
                             info.segments.push(seg.to_string());
+                            info.separators.push(pending_sep);
                         }
-                        if b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
+                        let sep = if b == b'|' && i + 1 < len && bytes[i + 1] == b'|' {
                             i += 2;
+                            "||"
+                        } else if b == b'|' {
+                            i += 1;
+                            "|"
                         } else {
                             i += 1;
-                        }
+                            ";"
+                        };
+                        pending_sep = Some(sep);
                         seg_start = i;
                         continue;
                     }
@@ -249,8 +259,10 @@ fn scan_powershell(input: &str) -> ScanInfo {
                             let seg = input[seg_start..i].trim();
                             if !seg.is_empty() {
                                 info.segments.push(seg.to_string());
+                                info.separators.push(pending_sep);
                             }
                             i += 2;
+                            pending_sep = Some("&&");
                             seg_start = i;
                             continue;
                         }
@@ -268,6 +280,7 @@ fn scan_powershell(input: &str) -> ScanInfo {
     let tail = input[seg_start..].trim();
     if !tail.is_empty() {
         info.segments.push(tail.to_string());
+        info.separators.push(pending_sep);
     }
     info
 }
@@ -946,6 +959,7 @@ fn is_segment_readonly(tokens: &[PsToken]) -> bool {
         _ => match cmd_no_exe {
             "rg" => !args
                 .iter()
+                .take_while(|a| a.unquoted != "--")
                 .any(|a| a.unquoted == "--pre" || a.unquoted.starts_with("--pre=")),
             "fd" | "fdfind" => !args.iter().any(|a| {
                 matches!(a.unquoted.as_str(), "-x" | "--exec" | "-X" | "--exec-batch")
@@ -1135,7 +1149,12 @@ impl Tool for PowerShellTool {
                 Ok(o) => o,
                 Err(e) => return launch_failure(e, started),
             };
-            return ToolResult::from_report(report_from_outcome(outcome, timeout, None));
+            return ToolResult::from_report(report_from_outcome(
+                &parsed.command,
+                outcome,
+                timeout,
+                None,
+            ));
         }
 
         let session = match sessions.pwsh(&ctx.working_dir, &config).await {
@@ -1160,8 +1179,51 @@ impl Tool for PowerShellTool {
         } else if session.is_dead() {
             sessions.set_pwsh_cwd(None);
         }
-        ToolResult::from_report(report_from_outcome(outcome, timeout, reset))
+        ToolResult::from_report(report_from_outcome(
+            &parsed.command,
+            outcome,
+            timeout,
+            reset,
+        ))
     }
+}
+
+fn segment_cmd(seg: &str) -> Option<String> {
+    let tokens = tokenize_segment(seg)?;
+    let first = tokens.first()?;
+    if first.kind != PsTokenKind::Word {
+        return None;
+    }
+    Some(normalize_ps_cmd(&first.unquoted))
+}
+
+fn is_ps_dir_change(seg: &str) -> bool {
+    matches!(
+        segment_cmd(seg).as_deref(),
+        Some("cd" | "sl" | "set-location" | "pushd" | "push-location" | "popd" | "pop-location")
+    )
+}
+
+fn is_trailing_ripgrep(command: &str) -> bool {
+    let scan = scan_powershell(command);
+    if scan.unbalanced || scan.segments.is_empty() {
+        return false;
+    }
+    let last_idx = scan.segments.len() - 1;
+    if segment_cmd(&scan.segments[last_idx]).as_deref() != Some("rg") {
+        return false;
+    }
+    // In `A && rg ...`, `rg` only produced exit 1 if `A` succeeded; reject if
+    // `A` itself could fail silently (only allow location changes or `rg`).
+    let mut idx = last_idx;
+    while idx > 0 && scan.separators.get(idx).copied().flatten() == Some("&&") {
+        let prev = &scan.segments[idx - 1];
+        if !is_ps_dir_change(prev) && segment_cmd(prev).as_deref() != Some("rg") {
+            return false;
+        }
+        idx -= 1;
+    }
+    true
 }
 
 fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult {
@@ -1185,6 +1247,7 @@ fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult 
 }
 
 fn report_from_outcome(
+    command: &str,
     outcome: crate::shell::powershell::PwshOutcome,
     timeout: Duration,
     reset: Option<String>,
@@ -1202,7 +1265,15 @@ fn report_from_outcome(
             cmdlet_errors,
             native_exit,
         } => {
-            let failed = !ok || cmdlet_errors > 0 || native_exit.is_some_and(|c| c != 0);
+            let rg_no_match = native_exit == Some(1)
+                && cmdlet_errors == 0
+                && outcome.stderr.text.trim().is_empty()
+                && is_trailing_ripgrep(command);
+            let failed = if rg_no_match {
+                false
+            } else {
+                !ok || cmdlet_errors > 0 || native_exit.is_some_and(|c| c != 0)
+            };
             report.status = if failed {
                 ToolStatus::Failure
             } else {
@@ -1219,6 +1290,10 @@ fn report_from_outcome(
                 report.notes.push(format!(
                     "{cmdlet_errors} cmdlet error(s) in addition to the native program"
                 ));
+            } else if rg_no_match {
+                report
+                    .notes
+                    .push("ripgrep found no matches (exit code 1)".to_string());
             }
         }
         PwshStatus::TimedOut => {
@@ -1321,6 +1396,9 @@ mod tests {
             "Get-Process | Format-List -Property Name",
             "Get-Date",
             "rg --color=never fn crates/",
+            "rg --files -g '*.rs'",
+            "rg -n -- 'pattern' \"dir with spaces\"",
+            "rg -n -- --pre src/",
             "fd -e rs",
             "head -n 5 Cargo.toml",
             "tail -n 5 Cargo.toml",
@@ -1391,6 +1469,9 @@ mod tests {
             "git push origin main",
             "git -c core.pager=cat status",
             "rg --pre cat foo",
+            "rg --pre=cat foo",
+            "rg.exe --pre=cat foo",
+            "rg '--pre' foo",
             "fd -x rm",
             "fd --exec=rm",
             "env rm foo",
@@ -1482,6 +1563,7 @@ mod tests {
     #[test]
     fn outcome_reports_use_english_messages() {
         let r_ok = report_from_outcome(
+            "Write-Output ok",
             outcome(PwshStatus::Completed {
                 ok: true,
                 cmdlet_errors: 0,
@@ -1497,6 +1579,7 @@ mod tests {
         );
 
         let r_cmdlet_err = report_from_outcome(
+            "Get-Item missing",
             outcome(PwshStatus::Completed {
                 ok: false,
                 cmdlet_errors: 2,
@@ -1512,6 +1595,7 @@ mod tests {
         );
 
         let r_native_and_cmdlet = report_from_outcome(
+            "rg foo; Get-Item missing",
             outcome(PwshStatus::Completed {
                 ok: false,
                 cmdlet_errors: 1,
@@ -1527,20 +1611,29 @@ mod tests {
             vec!["1 cmdlet error(s) in addition to the native program"]
         );
 
-        let r_timeout =
-            report_from_outcome(outcome(PwshStatus::TimedOut), Duration::from_secs(5), None);
+        let r_timeout = report_from_outcome(
+            "sleep 10",
+            outcome(PwshStatus::TimedOut),
+            Duration::from_secs(5),
+            None,
+        );
         assert_eq!(r_timeout.status, ToolStatus::TimedOut);
         assert_eq!(
             r_timeout.termination.as_deref(),
             Some("no exit code (PowerShell session destroyed)")
         );
 
-        let r_cancelled =
-            report_from_outcome(outcome(PwshStatus::Cancelled), Duration::from_secs(5), None);
+        let r_cancelled = report_from_outcome(
+            "sleep 10",
+            outcome(PwshStatus::Cancelled),
+            Duration::from_secs(5),
+            None,
+        );
         assert_eq!(r_cancelled.status, ToolStatus::Cancelled);
         assert_eq!(r_cancelled.termination.as_deref(), Some("cancelled"));
 
         let r_ended = report_from_outcome(
+            "exit",
             outcome(PwshStatus::SessionEnded { code: None }),
             Duration::from_secs(1),
             None,
@@ -1550,5 +1643,92 @@ mod tests {
             r_ended.termination.as_deref(),
             Some("PowerShell session ended without a status")
         );
+    }
+
+    #[test]
+    fn powershell_ripgrep_exit_1_is_success_only_for_trailing_rg_without_errors() {
+        // PowerShell sets `$? = $false` (`ok: false`) when native LASTEXITCODE == 1.
+        for cmd in [
+            "rg -n -- 'pattern' \"dir with spaces\"",
+            "rg.exe --files -g '*.rs'",
+            "Set-Location sub; rg NOMATCH",
+            "cd sub && rg NOMATCH",
+        ] {
+            let r = report_from_outcome(
+                cmd,
+                outcome(PwshStatus::Completed {
+                    ok: false,
+                    cmdlet_errors: 0,
+                    native_exit: Some(1),
+                }),
+                Duration::from_millis(10),
+                None,
+            );
+            assert_eq!(r.status, ToolStatus::Success, "{cmd}");
+            assert_eq!(r.exit_code, Some(1), "{cmd}");
+            assert_eq!(
+                r.notes,
+                vec!["ripgrep found no matches (exit code 1)"],
+                "{cmd}"
+            );
+        }
+
+        // Exit code 2 on rg is always Failure.
+        let r2 = report_from_outcome(
+            "rg '['",
+            outcome(PwshStatus::Completed {
+                ok: false,
+                cmdlet_errors: 0,
+                native_exit: Some(2),
+            }),
+            Duration::from_millis(10),
+            None,
+        );
+        assert_eq!(r2.status, ToolStatus::Failure);
+        assert_eq!(r2.exit_code, Some(2));
+
+        // Exit code 1 on non-rg or when cmdlet_errors > 0 or stderr non-empty stays Failure.
+        for cmd in [
+            "grep NOMATCH Cargo.toml",
+            "cargo test",
+            "rg foo && cargo test",
+            "rg foo | grep bar",
+        ] {
+            let r = report_from_outcome(
+                cmd,
+                outcome(PwshStatus::Completed {
+                    ok: false,
+                    cmdlet_errors: 0,
+                    native_exit: Some(1),
+                }),
+                Duration::from_millis(10),
+                None,
+            );
+            assert_eq!(r.status, ToolStatus::Failure, "{cmd}");
+        }
+
+        let r_cmdlet = report_from_outcome(
+            "Set-Location missing; rg NOMATCH",
+            outcome(PwshStatus::Completed {
+                ok: false,
+                cmdlet_errors: 1,
+                native_exit: Some(1),
+            }),
+            Duration::from_millis(10),
+            None,
+        );
+        assert_eq!(r_cmdlet.status, ToolStatus::Failure);
+
+        let mut with_stderr = outcome(PwshStatus::Completed {
+            ok: false,
+            cmdlet_errors: 0,
+            native_exit: Some(1),
+        });
+        with_stderr.stderr = Captured {
+            text: "some error\n".into(),
+            ..Default::default()
+        };
+        let r_stderr = report_from_outcome("rg foo", with_stderr, Duration::from_millis(10), None);
+        assert_eq!(r_stderr.status, ToolStatus::Failure);
     }
 }

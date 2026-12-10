@@ -98,7 +98,7 @@ fn serve(answers: Vec<Answer>) -> Server {
                 vec![
                     serde_json::json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                         "index": 0, "id": id, "type": "function",
-                        "function": {"name": "Glob", "arguments": "{\"pattern\":\"*.zz\"}"}}]}}]}),
+                        "function": {"name": "Read", "arguments": "{\"file_path\":\"missing.zz\"}"}}]}}]}),
                     serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": usage}),
                 ]
             };

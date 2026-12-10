@@ -1,7 +1,7 @@
 //! CodeStats: the code, comment and blank lines of a file or a tree, counted
 //! in process with KodeStats.
 //!
-//! The walk is the one shared with Grep and Glob (`.gitignore` and
+//! The walk is the one shared with workspace search (`.gitignore` and
 //! `.ignore` rules, also outside a git checkout and nested), plus
 //! `.kodestatsignore` and `.tokeignore`; hidden files are counted, VCS metadata directories are not,
 //! and directory links are never followed. A requested file goes through the

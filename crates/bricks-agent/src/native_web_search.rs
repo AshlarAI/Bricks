@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 const NATIVE_SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 
-static MARKDOWN_LINK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)").expect("valid link regex"));
+static MARKDOWN_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)").expect("valid link regex")
+});
 
 pub(crate) struct AgentNativeWebSearch {
     selection: Arc<RwLock<Selection>>,
@@ -73,10 +74,11 @@ impl NativeWebSearchBackend for AgentNativeWebSearch {
             },
         );
 
-        let response = tokio::time::timeout(NATIVE_SEARCH_TIMEOUT, provider.complete_blocking(request))
-            .await
-            .map_err(|_| "native web search timed out".to_string())?
-            .map_err(|e| e.to_string())?;
+        let response =
+            tokio::time::timeout(NATIVE_SEARCH_TIMEOUT, provider.complete_blocking(request))
+                .await
+                .map_err(|_| "native web search timed out".to_string())?
+                .map_err(|e| e.to_string())?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let summary_text = response.message.get_all_text();
         let summary = (!summary_text.trim().is_empty()).then(|| summary_text.trim().to_string());

@@ -547,7 +547,7 @@ mod tests {
         }
     }
 
-    const GOOD: &str = "---\nname: researcher\ndescription: >\n  Finds things.\nmodel: inherit\neffort: high\npermissions: read_only\ntools:\n  allow:\n    - Read\n    - Grep\n    - Bash\nisolation: worktree\nmemory: read_only\nskills: []\n---\n\n# Researcher\n\nBody with --- inside a line.\n";
+    const GOOD: &str = "---\nname: researcher\ndescription: >\n  Finds things.\nmodel: inherit\neffort: high\npermissions: read_only\ntools:\n  allow:\n    - Read\n    - CodeStats\n    - Bash\nisolation: worktree\nmemory: read_only\nskills: []\n---\n\n# Researcher\n\nBody with --- inside a line.\n";
 
     #[test]
     fn parses_a_complete_profile_and_keeps_the_body() {
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(p.permissions, ProfilePermissions::ReadOnly);
         assert_eq!(
             p.tools,
-            ToolPolicy::Allow(vec!["Read".into(), "Grep".into(), "Bash".into()])
+            ToolPolicy::Allow(vec!["Read".into(), "CodeStats".into(), "Bash".into()])
         );
         assert!(p.allows_tool("Bash"));
         assert!(p.allows_tool("Read"));

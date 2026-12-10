@@ -623,8 +623,16 @@ mod tests {
             .execute(serde_json::json!({"query": "rust", "read_pages": 0}), &ctx)
             .await;
         assert!(!res.is_error, "{}", res.content);
-        assert!(res.content.contains("answered by native_web_search"), "{}", res.content);
-        assert!(res.content.contains("https://example.org/guide"), "{}", res.content);
+        assert!(
+            res.content.contains("answered by native_web_search"),
+            "{}",
+            res.content
+        );
+        assert!(
+            res.content.contains("https://example.org/guide"),
+            "{}",
+            res.content
+        );
         assert!(res.content.contains("Summary text"), "{}", res.content);
     }
 
@@ -661,7 +669,11 @@ mod tests {
             .execute(serde_json::json!({"query": "rust", "read_pages": 0}), &ctx)
             .await;
         assert!(res.is_error);
-        assert!(!res.content.contains("native_web_search"), "{}", res.content);
+        assert!(
+            !res.content.contains("native_web_search"),
+            "{}",
+            res.content
+        );
     }
 
     #[tokio::test]
@@ -696,7 +708,9 @@ mod tests {
             .await;
         assert!(res.is_error);
         assert!(
-            res.content.contains("native_web_search failed (native endpoint error); fell back to client search"),
+            res.content.contains(
+                "native_web_search failed (native endpoint error); fell back to client search"
+            ),
             "{}",
             res.content
         );

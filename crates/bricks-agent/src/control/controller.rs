@@ -180,6 +180,9 @@ pub struct EngineConfig {
     /// Fallback tool-output compression level when neither the builder nor
     /// `.bricks/config.json` sets one (`None`: `CompressionLevel::default()`).
     pub default_compression_level: Option<bricks_compression::CompressionLevel>,
+    /// Directories prepended to `PATH` for spawned shell processes (ahead of
+    /// inherited `PATH` and `[bash] extra_path`), e.g. a bundled `rg` directory.
+    pub shell_prepend_path: Vec<PathBuf>,
 }
 
 /// The long-term memory of one run, resolved at its start.
@@ -333,6 +336,7 @@ impl EngineConfig {
             memory_resolver: None,
             tool_lender: None,
             default_compression_level: None,
+            shell_prepend_path: Vec::new(),
         }
     }
 }
@@ -635,8 +639,11 @@ fn build_agent(
         bricks_tools::todo_write::PlanService::in_dir(&files_dir(cfg, &meta.id)),
     ));
     // The `[bash]` settings of the project (`extra_path`) shape the shell of
-    // the Bash tool; everything else keeps its default.
-    let mut shell = bricks_tools::shell::ShellConfig::default();
+    // the Bash tool, while `shell_prepend_path` keeps priority at the front.
+    let mut shell = bricks_tools::shell::ShellConfig {
+        prepend_path: cfg.shell_prepend_path.clone(),
+        ..Default::default()
+    };
     project.bricks.bash.apply_to(&mut shell);
     ext.insert(shell);
     if let Some(sp) = &spawner {

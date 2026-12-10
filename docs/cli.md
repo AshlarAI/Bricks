@@ -37,7 +37,7 @@ Bricks never picks a model for you. Without a configured model, a session cannot
 
 A session of Bricks Desktop or `Controller` has these tools:
 
-* **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `Glob`, `Grep`, `CodeScout`, `CodeStats`, `Bash`, `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
+* **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `CodeStats`, `Bash` (with bundled `ripgrep 16.0.0` `rg` in desktop releases), `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
 * **`CodeSearch`**: added when semantic search is set up (see `docs/semantic.md`).
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
@@ -80,7 +80,7 @@ If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (
 Every line is one envelope:
 
 ```json
-{"schema":9,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Glob","input":{"pattern":"*.md"}}
+{"schema":9,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
 ```
 
 | field | |
@@ -151,8 +151,8 @@ A short run:
 ```text
 {"schema":9,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
 {"schema":9,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
-{"schema":9,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Glob","input":{"pattern":"*.md"}}
-{"schema":9,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Glob","is_error":false,"duration_ms":3,"output":"README.md","executed":true,"status":"success"}
+{"schema":9,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
+{"schema":9,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
 {"schema":9,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
 {"schema":9,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
 ```

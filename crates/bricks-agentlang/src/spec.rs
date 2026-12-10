@@ -24,8 +24,6 @@ Programs are line-oriented; each line is an assignment or a call.
 | io.read($file)                    | read a file's contents                  | read       |
 | io.write($file, content: $data)   | write a file                            | write      |
 | io.edit($file, ...)               | edit a file                             | write      |
-| io.glob($pattern)                 | list files matching a glob              | read       |
-| io.grep($pattern)                 | search file contents                    | read       |
 | io.delete($file)                  | delete a file                           | write      |
 | net.get($url)                     | fetch a URL                             | read       |
 | net.search($query)               | web search                              | read       |

@@ -258,12 +258,12 @@ async fn a_resume_that_cannot_be_prepared_changes_nothing() {
 }
 
 #[tokio::test]
-async fn grep_stays_in_the_resumed_projects_folder() {
+async fn tools_stay_in_the_resumed_projects_folder() {
     let w = World::new(vec![
         Reply::text("B created"),
         Reply::tools(vec![
-            ("s1", "Grep", json!({"pattern": "SECRET_A"})),
-            ("s2", "Grep", json!({"pattern": "VISIBLE_B"})),
+            ("s1", "Read", json!({"file_path": "secret.rs"})),
+            ("s2", "Read", json!({"file_path": "lib.rs"})),
         ]),
         Reply::text("done"),
     ]);
@@ -276,7 +276,7 @@ async fn grep_stays_in_the_resumed_projects_folder() {
     next(&mut ev).await;
     ctl.send(Command::Resume { session_id: id_b }).unwrap();
     until(&mut ev, "session_opened").await;
-    let evs = submit(&ctl, &mut ev, "search").await;
+    let evs = submit(&ctl, &mut ev, "read").await;
     let out = |id: &str| {
         evs.iter()
             .find_map(|e| match &e.event {
@@ -290,11 +290,11 @@ async fn grep_stays_in_the_resumed_projects_folder() {
             .unwrap()
     };
     assert!(
-        !out("s1").contains("secret.rs"),
+        !out("s1").contains("SECRET_A"),
         "s1 reached A (including via symlink): {}",
         out("s1")
     );
-    assert!(out("s2").contains("lib.rs"), "{}", out("s2"));
+    assert!(out("s2").contains("VISIBLE_B"), "{}", out("s2"));
 }
 
 #[cfg(unix)]

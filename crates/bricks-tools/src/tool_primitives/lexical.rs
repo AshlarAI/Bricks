@@ -1,5 +1,6 @@
-//! Lexical file walking and ripgrep matcher primitives shared by `Grep`,
-//! `Glob`, and `CodeStats` (`ignore` walker and `grep-regex` matcher).
+//! Lexical file walking and ripgrep matcher primitives shared by workspace
+//! search (`Command::Search`) and `CodeStats` (`ignore` walker and `grep-regex`
+//! matcher).
 
 use grep::regex::{RegexMatcher, RegexMatcherBuilder};
 use ignore::WalkBuilder;

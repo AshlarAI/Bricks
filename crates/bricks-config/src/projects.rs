@@ -122,7 +122,7 @@ mod tests {
     fn announced_tools_follow_the_session_agent() {
         let mut b = BricksConfig::default();
         let names = announced_tools(&b);
-        for t in ["Grep", "CodeStats", "Agent", "Managent", "Messagent"] {
+        for t in ["Read", "CodeStats", "Agent", "Managent", "Messagent"] {
             assert!(names.iter().any(|n| n == t), "{t}");
         }
         b.agents.enabled = false;

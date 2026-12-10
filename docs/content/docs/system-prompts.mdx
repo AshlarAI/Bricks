@@ -62,13 +62,10 @@ its tools is left out:
 
 | Bullet | Kept when |
 |--------|-----------|
-| Exploration (`Glob`, `Grep`, `Read`) | always; it names the announced tools among them |
-| Editing (`Edit`, `Write`) | one of them is announced; it names those announced |
-| Shell (`Bash`) | `Bash` is announced |
-| CodeScout | `CodeScout` is announced |
-| CodeStats | `CodeStats` is announced; the bullet says to check `partial` before presenting totals as complete |
-| Web: look it up before an uncertain answer or change (`WebFetch`, `WebSearch`) | one of them is announced |
-| Parallel work | always |
+| Exploration, editing, documents, and shell (`Read`, `Edit`, `Write`, `DocBuild`, `Bash`, `PowerShell`) | any of those tools is announced; `Bash`/`PowerShell` steer file and content searches to bundled ripgrep (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`) |
+| Browser (`browser_*`) | any `browser_*` tool is announced |
+| Memory & `Ask` (`memory_search`, `memory_write`, `memory_update`, `memory_delete`, `Ask`) | any of those tools is announced |
+| Verification and summary (`WebFetch`, `WebSearch`) | always (mentions official web sources when `WebFetch` or `WebSearch` is announced) |
 
 Delegation is not a bullet any more: it is a section of its own, see
 [Delegation](#delegation) below. The list announces; it grants nothing, and

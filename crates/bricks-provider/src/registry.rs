@@ -193,11 +193,7 @@ pub struct ResolvedModel {
 /// Strict native `web_search` gate (aligned with ZCode):
 /// requires `anthropic_messages` wire protocol, and unless overridden by config,
 /// an HTTPS endpoint on `bigmodel.cn`, `z.ai`, `deepseek.com`, or a subdomain.
-fn resolve_native_web_search(
-    protocol: Protocol,
-    url: &Url,
-    explicit: Option<bool>,
-) -> bool {
+fn resolve_native_web_search(protocol: Protocol, url: &Url, explicit: Option<bool>) -> bool {
     if protocol != Protocol::AnthropicMessages {
         return false;
     }
@@ -751,15 +747,51 @@ mod tests {
                 .native_web_search
         };
 
-        assert!(resolve("anthropic_messages", "https://api.z.ai/api/anthropic", None));
-        assert!(resolve("anthropic_messages", "https://open.bigmodel.cn/api/anthropic", None));
-        assert!(resolve("anthropic_messages", "https://api.deepseek.com/anthropic", None));
-        assert!(!resolve("anthropic_messages", "https://opencode.ai/inference", None));
-        assert!(!resolve("anthropic_messages", "http://127.0.0.1:8080/v1", None));
-        assert!(!resolve("chat_completions", "https://api.z.ai/api/paas/v4", None));
+        assert!(resolve(
+            "anthropic_messages",
+            "https://api.z.ai/api/anthropic",
+            None
+        ));
+        assert!(resolve(
+            "anthropic_messages",
+            "https://open.bigmodel.cn/api/anthropic",
+            None
+        ));
+        assert!(resolve(
+            "anthropic_messages",
+            "https://api.deepseek.com/anthropic",
+            None
+        ));
+        assert!(!resolve(
+            "anthropic_messages",
+            "https://opencode.ai/inference",
+            None
+        ));
+        assert!(!resolve(
+            "anthropic_messages",
+            "http://127.0.0.1:8080/v1",
+            None
+        ));
+        assert!(!resolve(
+            "chat_completions",
+            "https://api.z.ai/api/paas/v4",
+            None
+        ));
         assert!(!resolve("responses", "https://api.z.ai/v1", None));
-        assert!(resolve("anthropic_messages", "http://127.0.0.1:8080/v1", Some(true)));
-        assert!(!resolve("anthropic_messages", "https://api.z.ai/api/anthropic", Some(false)));
-        assert!(!resolve("chat_completions", "https://api.z.ai/v1", Some(true)));
+        assert!(resolve(
+            "anthropic_messages",
+            "http://127.0.0.1:8080/v1",
+            Some(true)
+        ));
+        assert!(!resolve(
+            "anthropic_messages",
+            "https://api.z.ai/api/anthropic",
+            Some(false)
+        ));
+        assert!(!resolve(
+            "chat_completions",
+            "https://api.z.ai/v1",
+            Some(true)
+        ));
     }
 }

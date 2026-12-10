@@ -137,11 +137,18 @@ impl ShellState {
     /// [`Self::from_env`] with `extra` at the end of `PATH`. Applied here
     /// only, so a later change of `PATH` in the session is kept as it is.
     pub fn with_extra_path(extra: &[PathBuf]) -> Self {
+        Self::with_paths(&[], extra)
+    }
+
+    /// [`Self::from_env`] (including cached login-shell environment) with
+    /// `prepend` moved to the front of `PATH` and `extra` appended at the end.
+    /// Applied here only, so a later change of `PATH` in the session is kept.
+    pub fn with_paths(prepend: &[PathBuf], extra: &[PathBuf]) -> Self {
         let state = Self::from_env();
         {
             let mut inner = state.inner.lock();
             let current = inner.exports.get("PATH").and_then(|f| f.value.clone());
-            if let Some(path) = extended_path(current.as_deref(), extra) {
+            if let Some(path) = compose_path(current.as_deref(), prepend, extra) {
                 inner.exports.insert(
                     "PATH".to_string(),
                     Field {
@@ -289,6 +296,47 @@ impl ShellState {
             path.to_string_lossy()
         )
     }
+}
+
+/// `prepend` first in order (moving any already present later in `path` to the
+/// front), followed by the remaining entries of `path`, followed by any `extra`
+/// directories not already present. Without anything to change, `path` is
+/// returned as it is.
+pub(crate) fn compose_path(
+    path: Option<&OsStr>,
+    prepend: &[PathBuf],
+    extra: &[PathBuf],
+) -> Option<OsString> {
+    let mut front: Vec<PathBuf> = Vec::new();
+    for dir in prepend {
+        if !dir.as_os_str().is_empty() && !front.contains(dir) {
+            front.push(dir.clone());
+        }
+    }
+    if front.is_empty() {
+        return extended_path(path, extra);
+    }
+
+    let mut entries: Vec<PathBuf> = path
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|d| !d.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.retain(|dir| !front.contains(dir));
+
+    let mut combined = front;
+    combined.extend(entries);
+    for dir in extra {
+        if !dir.as_os_str().is_empty() && !combined.contains(dir) {
+            combined.push(dir.clone());
+        }
+    }
+    std::env::join_paths(combined)
+        .ok()
+        .or_else(|| path.map(OsStr::to_os_string))
 }
 
 /// `path` followed by the directories of `extra` it does not have yet, with
@@ -533,6 +581,33 @@ mod tests {
         let expected = Some(OsString::from("/c"));
         assert_eq!(extended_path(Some(OsStr::new("")), &extra), expected);
         assert_eq!(extended_path(None, &extra), expected);
+    }
+
+    #[test]
+    fn prepend_directories_go_first_and_move_existing_entries_to_the_front() {
+        let path = std::env::join_paths(["/a", "/b", "/c"]).unwrap();
+        let prepend = [
+            PathBuf::from("/b/"),
+            PathBuf::from("/d"),
+            PathBuf::from("/b"),
+        ];
+        let extra = [
+            PathBuf::from("/d"),
+            PathBuf::from("/e"),
+            PathBuf::from("/a"),
+        ];
+        assert_eq!(
+            compose_path(Some(&path), &prepend, &extra),
+            Some(std::env::join_paths(["/b/", "/d", "/a", "/c", "/e"]).unwrap())
+        );
+        assert_eq!(
+            compose_path(
+                None,
+                &[PathBuf::from("/bundled")],
+                &[PathBuf::from("/extra")]
+            ),
+            Some(std::env::join_paths(["/bundled", "/extra"]).unwrap())
+        );
     }
 
     fn base(dir: &str) -> Snapshot {

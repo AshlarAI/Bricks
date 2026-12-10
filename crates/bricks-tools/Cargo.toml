@@ -26,7 +26,6 @@ dashmap = { workspace = true }
 parking_lot = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
-glob = { workspace = true }
 walkdir = { workspace = true }
 kodestats = { workspace = true }
 encoding_rs_io = "0.1"

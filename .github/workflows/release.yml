@@ -483,17 +483,24 @@ jobs:
 
           CUA_DIR="${{ runner.temp }}/cua-driver"
           CUA_CFG="${{ runner.temp }}/tauri-cua.json"
+          RG_DIR="${{ runner.temp }}/ripgrep"
+          BUNDLE_CFG="${{ runner.temp }}/tauri-bundle.json"
           python3 scripts/prepare_cua_driver.py \
             --platform macos-arm64 \
             --out-dir "$CUA_DIR" \
             --tauri-config-out "$CUA_CFG" \
             --app-version "$CALVER" \
             --create-updater-artifacts "$UPDATER_FLAG"
+          python3 scripts/prepare_ripgrep.py \
+            --platform macos-arm64 \
+            --out-dir "$RG_DIR" \
+            --merge-tauri-config "$CUA_CFG" \
+            --tauri-config-out "$BUNDLE_CFG"
 
           cargo tauri build \
             --target "${{ matrix.target }}" \
             --bundles dmg,app \
-            --config "$CUA_CFG" \
+            --config "$BUNDLE_CFG" \
             -- --locked
 
           OUT_DIR="${{ github.workspace }}/release-artifacts"
@@ -505,8 +512,28 @@ jobs:
           test -n "$DMG_PATH" && test -d "$APP_PATH"
           test -d "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
           test -x "$APP_PATH/Contents/Resources/CuaDriver.app/Contents/MacOS/cua-driver"
+          RG_BIN_DIR="$APP_PATH/Contents/Resources/ripgrep/bin"
+          RG_LIC_DIR="$APP_PATH/Contents/Resources/ripgrep/licenses"
+          test -x "$RG_BIN_DIR/rg"
+          for LIC in COPYING LICENSE-MIT UNLICENSE; do
+            test -f "$RG_LIC_DIR/$LIC"
+          done
           codesign --verify --strict "$APP_PATH/Contents/Resources/CuaDriver.app"
           codesign --verify --deep --strict "$APP_PATH"
+
+          PROBE_DIR="$(mktemp -d)"
+          SHADOW_DIR="$(mktemp -d)"
+          trap 'rm -rf "$PROBE_DIR" "$SHADOW_DIR"' EXIT
+          printf 'bricks-ripgrep-probe\n' > "$PROBE_DIR/hello.txt"
+          mkdir -p "$PROBE_DIR/sub"
+          printf 'other-content\n' > "$PROBE_DIR/sub/other.md"
+          printf '#!/bin/sh\necho shadowed >&2\nexit 42\n' > "$SHADOW_DIR/rg"
+          chmod 0755 "$SHADOW_DIR/rg"
+          env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --version | grep -F "ripgrep 16.0.0"
+          env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --files -g '*.txt' "$PROBE_DIR" | grep -F "hello.txt"
+          env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --no-heading --line-number 'bricks-ripgrep-probe' "$PROBE_DIR" | grep -F "hello.txt:1:bricks-ripgrep-probe"
+          rm -rf "$PROBE_DIR" "$SHADOW_DIR"
+          trap - EXIT
 
           cp "$DMG_PATH" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.zip"
@@ -537,19 +564,28 @@ jobs:
             throw "TAURI_SIGNING_PRIVATE_KEY secret is required for official releases"
           }
           $CuaDir = Join-Path $env:RUNNER_TEMP "cua-driver"
-          $CfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
+          $CuaCfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
+          $RgDir = Join-Path $env:RUNNER_TEMP "ripgrep"
+          $BundleCfgFile = Join-Path $env:RUNNER_TEMP "tauri-bundle.json"
           python scripts\prepare_cua_driver.py `
             --platform windows-x64 `
             --out-dir $CuaDir `
-            --tauri-config-out $CfgFile `
+            --tauri-config-out $CuaCfgFile `
             --app-version $CalVer `
             --create-updater-artifacts ($UpdaterFlag.ToString().ToLowerInvariant())
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python scripts\prepare_ripgrep.py `
+            --platform windows-x64 `
+            --out-dir $RgDir `
+            --merge-tauri-config $CuaCfgFile `
+            --tauri-config-out $BundleCfgFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           cargo tauri build `
             --target $Target `
             --bundles $Bundles `
-            --config $CfgFile `
+            --config $BundleCfgFile `
             -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -562,6 +598,19 @@ jobs:
 
           $NsisExe = Get-ChildItem -Path (Join-Path $BundleDir "nsis") -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $NsisExe) { throw "NSIS setup.exe not found" }
+          $NsisListing = (& 7z l $NsisExe.FullName) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to inspect NSIS installer contents with 7z" }
+          foreach ($RelPath in @(
+            "ripgrep\bin\rg.exe",
+            "ripgrep\licenses\COPYING",
+            "ripgrep\licenses\LICENSE-MIT",
+            "ripgrep\licenses\UNLICENSE"
+          )) {
+            $FwdPath = $RelPath.Replace("\", "/")
+            if (-not ($NsisListing.Contains($RelPath) -or $NsisListing.Contains($FwdPath))) {
+              throw "Missing ripgrep resource in NSIS installer: $RelPath"
+            }
+          }
           Copy-Item $NsisExe.FullName (Join-Path $OutDir "Bricks_${CalVer}_windows-x64-setup.exe")
           if ($Kind -eq "release") {
             $NsisSig = "$($NsisExe.FullName).sig"
@@ -613,6 +662,45 @@ jobs:
             $CuaSrc = Join-Path $CuaDir $CuaBin
             if (-not (Test-Path $CuaSrc)) { throw "Missing staged Cua Driver binary: $CuaSrc" }
             Copy-Item $CuaSrc (Join-Path $Stage $CuaBin)
+          }
+
+          $RgStageDir = Join-Path $Stage "ripgrep"
+          $RgStageBinDir = Join-Path $RgStageDir "bin"
+          $RgStageLicDir = Join-Path $RgStageDir "licenses"
+          New-Item -ItemType Directory -Force -Path $RgStageBinDir, $RgStageLicDir | Out-Null
+          $RgExeSrc = Join-Path $RgDir "bin\rg.exe"
+          if (-not (Test-Path $RgExeSrc)) { throw "Missing staged ripgrep binary: $RgExeSrc" }
+          Copy-Item $RgExeSrc (Join-Path $RgStageBinDir "rg.exe")
+          foreach ($Lic in @("COPYING", "LICENSE-MIT", "UNLICENSE")) {
+            $LicSrc = Join-Path $RgDir "licenses\$Lic"
+            if (-not (Test-Path $LicSrc)) { throw "Missing staged ripgrep license notice: $LicSrc" }
+            Copy-Item $LicSrc (Join-Path $RgStageLicDir $Lic)
+          }
+
+          $ProbeDir = Join-Path $env:RUNNER_TEMP ("rg-probe-" + [System.Guid]::NewGuid().ToString("N"))
+          $ShadowDir = Join-Path $env:RUNNER_TEMP ("rg-shadow-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path (Join-Path $ProbeDir "sub"), $ShadowDir | Out-Null
+          Set-Content -Path (Join-Path $ProbeDir "hello.txt") -Value "bricks-ripgrep-probe" -NoNewline
+          Set-Content -Path (Join-Path $ProbeDir "sub\other.md") -Value "other-content" -NoNewline
+          Set-Content -Path (Join-Path $ShadowDir "rg.exe") -Value "shadowed" -NoNewline
+          $OrigPath = $env:PATH
+          try {
+            $env:PATH = "$RgStageBinDir;$ShadowDir;$env:SystemRoot\System32;$env:SystemRoot"
+            $VerOut = (& rg.exe --version) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or -not $VerOut.Contains("ripgrep 16.0.0")) {
+              throw "Unexpected ripgrep --version output: $VerOut"
+            }
+            $FilesOut = (& rg.exe --files -g "*.txt" $ProbeDir) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or -not $FilesOut.Contains("hello.txt")) {
+              throw "Unexpected ripgrep --files output: $FilesOut"
+            }
+            $MatchOut = (& rg.exe --no-heading --line-number "bricks-ripgrep-probe" $ProbeDir) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or -not $MatchOut.Contains("hello.txt:1:bricks-ripgrep-probe")) {
+              throw "Unexpected ripgrep content search output: $MatchOut"
+            }
+          } finally {
+            $env:PATH = $OrigPath
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ProbeDir, $ShadowDir
           }
 
           $ZipOut = Join-Path $OutDir "Bricks_${CalVer}_windows-x64.zip"

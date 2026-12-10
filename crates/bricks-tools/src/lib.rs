@@ -13,8 +13,6 @@ pub mod file_snapshot;
 pub mod file_watcher;
 pub mod file_write;
 pub mod git_utils;
-pub mod glob_tool;
-pub mod grep_tool;
 pub mod image_prep;
 pub mod jobs;
 pub mod lsp_tool;
@@ -565,7 +563,7 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 }
 
 /// File system tools: Read (text, documents, images, and videos), Write, Edit,
-/// ApplyPatch, DocBuild, Glob, Grep, CodeStats.
+/// ApplyPatch, DocBuild, CodeStats.
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(file_read::FileReadTool),
@@ -573,8 +571,6 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
         Box::new(file_edit::FileEditTool),
         Box::new(apply_patch::ApplyPatchTool),
         Box::new(doc_build::DocBuildTool),
-        Box::new(glob_tool::GlobTool),
-        Box::new(grep_tool::GrepTool),
         Box::new(code_stats::CodeStatsTool),
     ]
 }
@@ -814,61 +810,9 @@ mod unknown_parameter_policy {
         }
     }
 
-    /// F-10's exact scenario: the model reads a file with `file_path`, then
-    /// searches it with `Grep`, whose parameter is `path`.
-    ///
-    /// The dangerous outcome is not a failed search — it is a *successful* one.
-    /// With `file_path` dropped, `Grep` fell back to the working directory and
-    /// returned matches from files the model never asked about, with nothing in
-    /// the result to say the scope had changed.
-    #[tokio::test]
-    async fn grep_does_not_silently_widen_to_the_whole_working_directory() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("target.txt"), "fn login() {}\n").unwrap();
-        std::fs::create_dir(tmp.path().join("elsewhere")).unwrap();
-        std::fs::write(
-            tmp.path().join("elsewhere/decoy.txt"),
-            "fn login_unrelated() {}\n",
-        )
-        .unwrap();
-
-        let res = grep_tool::GrepTool
-            .execute(
-                serde_json::json!({
-                    "pattern": "login",
-                    // Wrong name: Grep declares `path`, not `file_path`.
-                    "file_path": tmp.path().join("target.txt").to_str().unwrap(),
-                }),
-                &ctx_in(tmp.path()),
-            )
-            .await;
-
-        assert!(
-            res.is_error,
-            "Grep accepted `file_path` and searched somewhere else instead; it returned: {}",
-            res.content
-        );
-        assert!(
-            !res.content.contains("decoy"),
-            "result leaked matches from outside the requested file: {}",
-            res.content
-        );
-        assert!(
-            res.content.contains("file_path"),
-            "error must quote the parameter the model sent: {}",
-            res.content
-        );
-        assert!(
-            res.content.contains("path"),
-            "error must name the real parameter: {}",
-            res.content
-        );
-    }
-
-    /// The other half of F-10: `Edit` accepted `path` as an alias, which is
-    /// where the model *learned* the wrong name before carrying it to `Grep`.
-    /// One tool rewarding a guess that every other tool punishes is worse than
-    /// either policy applied consistently.
+    /// `Edit` once accepted `path` as an alias for `file_path`, teaching a name
+    /// that scope tools (`CodeStats`, taking `path` for a directory) handle
+    /// differently. Rejecting unknown fields keeps every tool consistent.
     #[tokio::test]
     async fn edit_no_longer_teaches_the_path_alias() {
         let tmp = tempfile::tempdir().unwrap();
@@ -889,7 +833,7 @@ mod unknown_parameter_policy {
         assert!(
             res.is_error,
             "Edit still accepts the `path` alias, so it keeps teaching a name \
-             that Grep and Glob silently mis-handle"
+             that scope tools mis-handle"
         );
         assert!(
             res.content.contains("file_path"),

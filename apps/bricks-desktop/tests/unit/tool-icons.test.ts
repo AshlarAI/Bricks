@@ -18,7 +18,6 @@ import {
 	PlayIcon,
 	PlugIcon,
 	ScanEyeIcon,
-	SearchIcon,
 	SquareDashedMousePointerIcon,
 	TerminalIcon,
 	WrenchIcon,
@@ -34,7 +33,6 @@ describe('toolIcon: the icon says what the tool does', () => {
 	it.each([
 		['Bash', TerminalIcon],
 		['Read', BookOpenCheckIcon],
-		['Grep', SearchIcon],
 		['CodeStats', ChartLineIcon],
 		['Write', PenIcon],
 		['Edit', PenLineIcon],
@@ -47,12 +45,14 @@ describe('toolIcon: the icon says what the tool does', () => {
 		expect(toolIcon(name)).toBe(icon);
 	});
 
-	it('the removed Agents, AgentControl, AgentProfiles, Job and SendMessage tools have no icon of their own', () => {
+	it('the removed Agents, AgentControl, AgentProfiles, Job, SendMessage, Glob and Grep tools have no icon of their own', () => {
 		expect(toolIcon('Agents')).toBe(WrenchIcon);
 		expect(toolIcon('AgentControl')).toBe(WrenchIcon);
 		expect(toolIcon('AgentProfiles')).toBe(WrenchIcon);
 		expect(toolIcon('Job')).toBe(WrenchIcon);
 		expect(toolIcon('SendMessage')).toBe(WrenchIcon);
+		expect(toolIcon('Glob')).toBe(WrenchIcon);
+		expect(toolIcon('Grep')).toBe(WrenchIcon);
 	});
 
 	it('the shell tools share the chevron, whatever their spelling', () => {

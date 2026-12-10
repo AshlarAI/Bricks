@@ -17,7 +17,7 @@ If you want the graphical desktop application instead of the Rust SDK, see `apps
 
 - A recent stable Rust toolchain for edition 2024 (see `Cargo.toml`).
 - A provider configured in `~/.bricks/providers.toml` (or `$BRICKS_HOME/providers.toml` when `BRICKS_HOME` is set). Start from `docs/providers.example.toml` and see [Providers](02-providers.md).
-- `Grep` runs in-process and needs no external binary. `Bash` uses `bash` on `PATH`, and `PowerShell` uses `pwsh` (or Windows PowerShell).
+- `Bash` uses `bash` on `PATH` (desktop releases bundle `ripgrep 16.0.0` as `rg`), and `PowerShell` uses `pwsh` (or Windows PowerShell).
 
 ## Your First Agent
 
@@ -52,7 +52,7 @@ cargo run
 1. You give a prompt to the agent.
 2. The agent sends the prompt and available tool definitions to the model through the provider.
 3. The model replies with either final text or one or more tool calls.
-4. Tools run locally (for example `Bash`, `Read`, or `Grep`).
+4. Tools run locally (for example `Bash`, `Read`, or `CodeStats`).
 5. Tool results go back to the model for the next turn.
 6. The loop repeats until the model finishes its turn, the run is cancelled, an error occurs, or the no-progress guard stops it. There is no fixed turn limit.
 7. `run_with` returns an `AgentOutput` with the final message, token usage, and tool call history.

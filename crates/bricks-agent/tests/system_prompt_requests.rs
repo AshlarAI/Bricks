@@ -262,7 +262,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
     let names: Vec<&str> = child.tools.iter().map(|t| t.name.as_str()).collect();
     assert!(
         names.contains(&"Agent")
-            && names.contains(&"Grep")
+            && names.contains(&"Read")
             && !names.contains(&"CodeScout")
             && names.contains(&"memory_search"),
         "{names:?}"

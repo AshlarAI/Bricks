@@ -237,11 +237,7 @@ mod tests {
         assert!(!updated.native_web_search);
         assert_eq!(updated.provider, "tavily");
         assert_eq!(updated.fallback, vec!["duckduckgo", "ddg_lite"]);
-        let tavily = updated
-            .providers
-            .iter()
-            .find(|p| p.id == "tavily")
-            .unwrap();
+        let tavily = updated.providers.iter().find(|p| p.id == "tavily").unwrap();
         assert!(tavily.has_api_key);
         assert_eq!(tavily.api_key.as_deref(), Some("tvly-test-secret"));
         assert_eq!(tavily.mode.as_deref(), Some("advanced"));

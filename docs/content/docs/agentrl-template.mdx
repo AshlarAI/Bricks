@@ -64,8 +64,6 @@ Each builtin maps to one tool or primitive, with a permission level that is chec
 | `io.read($file)` | `Read` tool | read |
 | `io.write($file, content: $data)` | `Write` tool | write |
 | `io.edit($file, …)` | `Edit` tool | write |
-| `io.glob($pattern)` | `Glob` tool | read |
-| `io.grep($pattern)` | `Grep` tool | read |
 | `io.delete($file)` | `Bash` (`rm`), checked as a `Bash` call | write |
 | `net.get($url)` | `WebFetch` tool | read |
 | `net.search($query)` | `WebSearch` tool | read |

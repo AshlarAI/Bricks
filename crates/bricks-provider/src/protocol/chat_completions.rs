@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn tool_calls_go_out_at_finish_reason_once() {
         let mut state = StreamState::new();
-        let calls = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"Read","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"Grep","arguments":"{\"p\":1}"}}]}}]}"#;
+        let calls = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"Read","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"Edit","arguments":"{\"p\":1}"}}]}}]}"#;
         assert!(
             tool_stops(&mut state, &[calls]).is_empty(),
             "not before finish_reason"
@@ -1146,7 +1146,7 @@ mod tests {
             r#"{"choices":[{"delta":{"reasoning_content":"hard"}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"pa"}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"é"}}]}}]}"#,
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"glob","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"edit","arguments":"{}"}}]}}]}"#,
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"finish_reason":"tool_calls"}]}"#,
             "[DONE]",
         ])
@@ -1169,7 +1169,7 @@ mod tests {
             .collect();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], ("call_a", "read", json!({"path": "é"})));
-        assert_eq!(calls[1], ("call_b", "glob", json!({})));
+        assert_eq!(calls[1], ("call_b", "edit", json!({})));
     }
 
     #[test]

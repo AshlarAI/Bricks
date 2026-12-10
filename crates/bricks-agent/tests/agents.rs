@@ -340,7 +340,7 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
     // The profile's instructions and the parent's tools.
     assert!(c.system.as_deref().unwrap().contains("Profile `general`"));
     let names: Vec<&str> = c.tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"Grep") && names.contains(&"Bash"));
+    assert!(names.contains(&"Read") && names.contains(&"Bash"));
     // With max_depth = 2, depth-1 `general` child gets delegation tools.
     assert!(names.contains(&"Agent") && names.contains(&"Managent"));
     assert!(names.contains(&"Messagent"));
@@ -577,8 +577,8 @@ async fn a_child_goes_past_the_former_cap() {
     replies.extend((0..110).map(|n| {
         Reply::tool(
             &format!("g{n}"),
-            "Glob",
-            json!({"pattern": format!("*.y{n}")}),
+            "Read",
+            json!({"file_path": format!("missing_{n}.txt")}),
         )
     }));
     replies.push(Reply::text("child done"));
@@ -840,7 +840,7 @@ async fn compaction_keeps_the_tool_the_profile_catalogue_and_the_policy() {
     assert!(
         names.contains(&"Agent")
             && names.contains(&"Managent")
-            && names.contains(&"Grep")
+            && names.contains(&"Read")
             && !names.contains(&"AgentProfiles")
     );
     {

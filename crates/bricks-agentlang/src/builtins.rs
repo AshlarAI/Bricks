@@ -58,18 +58,6 @@ pub fn resolve(path: &[String]) -> Option<Op> {
             pipe_target: None,
             perm: PermissionLevel::Write,
         },
-        "io.glob" => Op::Tool {
-            name: "Glob",
-            positional: &["pattern"],
-            pipe_target: None,
-            perm: PermissionLevel::ReadOnly,
-        },
-        "io.grep" => Op::Tool {
-            name: "Grep",
-            positional: &["pattern"],
-            pipe_target: None,
-            perm: PermissionLevel::ReadOnly,
-        },
         "io.delete" => Op::DeleteViaBash,
         "net.get" => Op::Tool {
             name: "WebFetch",

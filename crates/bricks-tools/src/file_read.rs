@@ -15,7 +15,7 @@ impl Tool for FileReadTool {
         "Read a file from the filesystem: text, native documents (PDF, DOCX, ODT, \
          XLSX/XLS/XLSB/ODS, PPTX), images (PNG, JPEG, GIF or WebP, up to 3.75 MB), or \
          videos (MP4, MOV, WebM or AVI, up to 20 MB). When the relevant region of a file is \
-         already known (for example after Grep), pass offset and limit to read only that slice; \
+         already known (for example after searching with `rg`), pass offset and limit to read only that slice; \
          for documents, optional pages (PDF), sheet and range (spreadsheets), or slides (PPTX) \
          can narrow the slice. Do not re-read a file right after modifying it with Edit or Write \
          just to verify the write; those tools already return an error if the modification fails."
@@ -70,7 +70,7 @@ impl Tool for FileReadTool {
         }
         if path.is_dir() {
             return ToolResult::error(format!(
-                "{} is a directory, not a file. Use Glob or Bash `ls` to list it.",
+                "{} is a directory, not a file. Use `rg --files` or `ls` in the shell to list it.",
                 input.file_path
             ));
         }
@@ -165,7 +165,7 @@ impl Tool for FileReadTool {
             MediaKind::Other => {}
         }
         // `offset` is the 1-based line to start at, as numbered in the output
-        // and by Grep; 0 is taken as 1. `read_window` counts lines skipped.
+        // and by `rg`; 0 is taken as 1. `read_window` counts lines skipped.
         let offset = input.offset.unwrap_or(1).saturating_sub(1);
         let limit = input.limit.unwrap_or(2000);
         let read_state = crate::read_state::ReadFileState::from_extensions(&ctx.extensions);
@@ -318,12 +318,12 @@ fn not_found_with_siblings(path: &std::path::Path, requested: &str) -> ToolResul
 
     let Some(parent) = parent else {
         return ToolResult::error(format!(
-            "File not found: {requested}\n\nCheck the path and retry. Use Glob to find the correct path."
+            "File not found: {requested}\n\nCheck the path and retry. Use `rg --files` in the shell to find the correct path."
         ));
     };
     if !parent.is_dir() {
         return ToolResult::error(format!(
-            "File not found: {requested}\n\nIts parent directory {} does not exist either, so the path is wrong above the filename. Use Glob to locate the file, then Read the path Glob returns.",
+            "File not found: {requested}\n\nIts parent directory {} does not exist either, so the path is wrong above the filename. Use `rg --files` in the shell to locate the file, then Read the path it returns.",
             parent.display()
         ));
     }
@@ -346,7 +346,7 @@ fn not_found_with_siblings(path: &std::path::Path, requested: &str) -> ToolResul
         ));
     }
     msg.push_str(&format!(
-        "\n\nIts directory {} exists and holds {} entr{}. Use Glob to list it, then Read the exact path.",
+        "\n\nIts directory {} exists and holds {} entr{}. Use `rg --files` or `ls` in the shell to list it, then Read the exact path.",
         parent.display(),
         siblings.len(),
         if siblings.len() == 1 { "y" } else { "ies" }
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(meta["next_offset"], 11);
     }
 
-    /// `offset` is the line number shown (and given by Grep): reading from
+    /// `offset` is the line number shown (and given by `rg`): reading from
     /// line N shows line N first. 0 and 1 both start at the first line.
     #[tokio::test]
     async fn offset_is_the_line_number_shown() {
@@ -695,7 +695,8 @@ mod tests {
                 && desc.contains("slides"),
             "{desc}"
         );
-        assert!(desc.contains("Grep"), "{desc}");
+        assert!(desc.contains("rg"), "{desc}");
+        assert!(!desc.contains("Grep") && !desc.contains("Glob"), "{desc}");
         assert!(desc.contains("Edit") && desc.contains("Write"), "{desc}");
         assert!(!desc.contains("CodeScout"), "{desc}");
 

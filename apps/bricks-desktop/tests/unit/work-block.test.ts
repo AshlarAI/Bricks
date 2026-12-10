@@ -116,25 +116,25 @@ describe('WorkBlock while the run works', () => {
 	it('is open at first: the bar reads how long it has worked and every step is shown', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Grep', input: { pattern: 'x' } }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'rg -n x' } }));
 		show(conv);
 		expect(text()).toMatch(/Travaille depuis \d/);
 		expect(expanded()).toBe('true');
 		// Open, the steps are in their own lines: the current step is not repeated on the bar.
-		expect(text()).not.toContain('Grep');
+		expect(text()).not.toContain('Bash');
 		expect(text()).toContain('A lu a.ts');
-		expect(text()).toContain('Cherche x');
+		expect(text()).toContain('Exécute rg -n x');
 	});
 
 	it('folded by its arrow, the bar names the current step and hides the others', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Grep', input: { pattern: 'x' } }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'rg -n x' } }));
 		show(conv);
 		toggle();
 		expect(expanded()).toBe('false');
 		expect(text()).toMatch(/Travaille depuis \d/);
-		expect(text()).toContain('Grep');
+		expect(text()).toContain('Bash');
 		expect(text()).not.toContain('A lu a.ts');
 	});
 

@@ -132,19 +132,19 @@ impl Provider for SimulatedClaude {
                         .await;
                     let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
 
-                    // Tool use: Glob
+                    // Tool use: CodeStats
                     let _ = tx
                         .send(StreamEvent::ContentBlockStart {
                             index: 2,
                             block_type: "tool_use".into(),
-                            id: Some("usage-glob".into()),
-                            name: Some("Glob".into()),
+                            id: Some("usage-codestats".into()),
+                            name: Some("CodeStats".into()),
                         })
                         .await;
                     let _ = tx
                         .send(StreamEvent::InputJsonDelta {
                             index: 2,
-                            partial_json: r#"{"pattern": "**/*.rs"}"#.into(),
+                            partial_json: r#"{"detail": "languages"}"#.into(),
                         })
                         .await;
                     let _ = tx.send(StreamEvent::ContentBlockStop { index: 2 }).await;

@@ -267,8 +267,8 @@ async fn a_slow_consumer_neither_loses_events_nor_blocks_cancellation() {
         .map(|i| {
             (
                 format!("g{i}"),
-                "Glob".to_string(),
-                json!({"pattern": "*.nothing"}),
+                "Read".to_string(),
+                json!({"file_path": "missing.nothing"}),
             )
         })
         .collect();
@@ -694,8 +694,8 @@ async fn a_session_run_goes_past_the_former_limit() {
         .map(|n| {
             Reply::tool(
                 &format!("c{n}"),
-                "Glob",
-                json!({"pattern": format!("*.x{n}")}),
+                "Read",
+                json!({"file_path": format!("missing_{n}.txt")}),
             )
         })
         .collect();
@@ -746,8 +746,8 @@ async fn a_session_run_goes_past_the_former_limit() {
     assert_eq!(script.requests().len(), 61);
 }
 
-/// The agent's Grep tool and the frontend's `search` command search the same
-/// workspace, and a final answer still ends the run once.
+/// The agent's Read tool and the frontend's `search` command read/search
+/// the same workspace, and a final answer still ends the run once.
 #[tokio::test]
 async fn agent_and_frontend_share_the_workspace_search() {
     let dir = tempfile::tempdir().unwrap();
@@ -757,7 +757,7 @@ async fn agent_and_frontend_share_the_workspace_search() {
     )
     .unwrap();
     let script = Script::new(vec![
-        Reply::tool("c1", "Grep", json!({"pattern": "shared_marker"})),
+        Reply::tool("c1", "Read", json!({"file_path": "lib.rs"})),
         Reply::text("found it"),
     ]);
     let catalog = ScriptedCatalog::new(&["a"], script.clone());
@@ -790,7 +790,7 @@ async fn agent_and_frontend_share_the_workspace_search() {
     let tool_out = evs
         .iter()
         .find_map(|e| match &e.event {
-            Event::ToolFinished { name, output, .. } if name == "Grep" => Some(output.clone()),
+            Event::ToolFinished { name, output, .. } if name == "Read" => Some(output.clone()),
             _ => None,
         })
         .unwrap();
@@ -839,4 +839,68 @@ async fn cancel_immediately_after_submit_never_hangs() {
         .expect("immediate cancel finishes the run promptly");
     assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Cancelled);
     env.ctl.wait_idle().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn engine_config_shell_prepend_path_wins_over_extra_path_and_process_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = tempfile::tempdir().unwrap();
+    let extra = tempfile::tempdir().unwrap();
+
+    for (d, msg) in [
+        (bundled.path(), "FROM_PREPEND"),
+        (extra.path(), "FROM_EXTRA"),
+    ] {
+        let bin = d.join("bricks-test-rg");
+        std::fs::write(&bin, format!("#!/bin/sh\necho {msg}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let script = Script::new(vec![
+        Reply::tool("b1", "Bash", json!({"command": "bricks-test-rg"})),
+        Reply::text("done"),
+    ]);
+    let catalog = ScriptedCatalog::new(&["a"], script.clone());
+    let mut bricks = BricksConfig::default();
+    bricks.agent.model = Some("test/a".into());
+    bricks.bash.extra_path = vec![extra.path().display().to_string()];
+
+    let mut cfg = EngineConfig::new(dir.path(), catalog, bricks, dir.path().join(".sessions"));
+    cfg.interactive = false;
+    cfg.permissions = Some(common::default_store(
+        dir.path(),
+        &bricks_agent::permission::SessionPolicy::chosen(
+            bricks_agent::permission::PermissionProfile::Execute,
+        ),
+    ));
+    cfg.shell_prepend_path = vec![bundled.path().to_path_buf()];
+
+    let (ctl, mut events) = Controller::open(
+        cfg,
+        OpenOptions {
+            session: SessionChoice::New,
+            model: None,
+            reasoning: None,
+        },
+    )
+    .await
+    .unwrap();
+    ctl.send(Command::Submit {
+        prompt: Prompt::text("run"),
+    })
+    .unwrap();
+    let evs = until_finished(&mut events).await;
+    let tool_out = evs
+        .iter()
+        .find_map(|e| match &e.event {
+            Event::ToolFinished { name, output, .. } if name == "Bash" => Some(output.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(tool_out.contains("FROM_PREPEND"), "{tool_out}");
+    assert!(!tool_out.contains("FROM_EXTRA"), "{tool_out}");
+    ctl.close().await;
 }

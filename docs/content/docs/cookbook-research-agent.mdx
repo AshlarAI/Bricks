@@ -12,7 +12,8 @@ This recipe builds an agent that researches a question by searching the web, rea
 ```text
 User query → research agent
   ├── WebSearch / WebFetch   → results and page passages
-  ├── Read / Glob / Grep     → local code and documents
+  ├── Read / CodeStats       → local code and documents
+  ├── Bash (rg)              → file and pattern search
   ├── LspTool                → code symbols and references
   └── ScopedFileMemory       → store and recall findings
 ```
@@ -28,7 +29,7 @@ use std::path::Path;
 async fn main() -> anyhow::Result<()> {
     let provider = bricks::provider_from_config(None, "my-provider/my-model")?;
 
-    // Read, Write, Edit, Glob, Grep, … ; WebFetch and WebSearch; the LSP tool.
+    // Read, Write, Edit, ApplyPatch, DocBuild, CodeStats; WebFetch and WebSearch; the LSP tool.
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
     tools.extend(web());
@@ -57,7 +58,7 @@ const RESEARCH_PROMPT: &str = "You are a research agent. Your job is to:
 1. Break the question into sub-topics
 2. Search the web for each sub-topic with WebSearch
 3. Read the promising pages with WebFetch
-4. Cross-check the claims against local code with Grep and Glob
+4. Cross-check the claims against local code with Read and CodeStats (or rg via Bash if enabled)
 5. Use the LSP tool to understand library code when it matters
 6. Write a report with a comparison table and a source list
 

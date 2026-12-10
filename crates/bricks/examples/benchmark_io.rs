@@ -4,12 +4,11 @@
 //! operations and compares against `claude` CLI when available.
 //!
 //! Tests:
-//! 1. File Read  — read a file (Cargo.toml)
-//! 2. File Write — write a temp file
-//! 3. File Edit  — string replacement in a file
-//! 4. Glob       — find *.rs files
-//! 5. Grep       — search for a pattern
-//! 6. Bash       — execute a shell command
+//! 1. File Read  - read a file (test_file.txt)
+//! 2. File Write - write a temp file
+//! 3. File Edit  - string replacement in a file
+//! 4. CodeStats  - count code, comment, and blank lines in a directory
+//! 5. Bash       - execute a shell command
 //!
 //! ```bash
 //! cargo run --example benchmark_io --release
@@ -93,7 +92,7 @@ async fn main() -> anyhow::Result<()> {
         "Hello, world!\nThis is a test file.\nLine three.\nLine four.\nLine five.\n".repeat(100);
     std::fs::write(&test_file, &test_content)?;
 
-    // Create some .rs files for glob/grep
+    // Create some .rs files for CodeStats benchmarks
     for i in 0..20 {
         let f = tmp.path().join(format!("mod_{}.rs", i));
         std::fs::write(&f, format!("// module {}\nfn func_{}() {{}}\n", i, i))?;
@@ -189,13 +188,13 @@ async fn main() -> anyhow::Result<()> {
         results.push(r);
     }
 
-    // ── 4. Glob ──────────────────────────────────────────────────────────
+    // ── 4. CodeStats ─────────────────────────────────────────────────────
     let r = bench_tool(
-        "Glob",
-        find_tool("Glob"),
+        "CodeStats",
+        find_tool("CodeStats"),
         serde_json::json!({
-            "pattern": "**/*.rs",
             "path": tmp.path().display().to_string(),
+            "detail": "languages",
         }),
         &ctx,
         ITERATIONS,
@@ -204,22 +203,7 @@ async fn main() -> anyhow::Result<()> {
     r.print();
     results.push(r);
 
-    // ── 5. Grep ──────────────────────────────────────────────────────────
-    let r = bench_tool(
-        "Grep",
-        find_tool("Grep"),
-        serde_json::json!({
-            "pattern": "func_",
-            "path": tmp.path().display().to_string(),
-        }),
-        &ctx,
-        ITERATIONS,
-    )
-    .await;
-    r.print();
-    results.push(r);
-
-    // ── 6. Bash ──────────────────────────────────────────────────────────
+    // ── 5. Bash ──────────────────────────────────────────────────────────
     let r = bench_tool(
         "Bash",
         find_tool("Bash"),

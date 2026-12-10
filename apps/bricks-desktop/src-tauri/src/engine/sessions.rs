@@ -109,6 +109,9 @@ impl AppState {
         // a temporary one), never the global default.
         cfg.sessions_dir = self.sessions_dir().to_path_buf();
         cfg.default_compression_level = self.prefs.get().compression_level;
+        if let Some(rg_bin_dir) = crate::services::ripgrep::locate() {
+            cfg.shell_prepend_path.push(rg_bin_dir);
+        }
         let session = match request.session_id.clone() {
             Some(id) => SessionChoice::Resume(id),
             None => SessionChoice::New,

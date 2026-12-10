@@ -201,3 +201,52 @@ async fn the_path_of_a_session_not_started_yet_includes_the_extra_directories() 
     );
     assert_eq!(shell::session_cwd(&id), None);
 }
+
+/// `prepend_path` takes priority ahead of inherited `PATH` and `extra_path`,
+/// moves existing entries to the front without duplicating them, and leaves the
+/// host process environment untouched.
+#[tokio::test]
+async fn prepend_path_overrides_existing_path_and_extra_path_without_leaking_to_host() {
+    let later = fake(TOOL, "from-extra");
+    let bundled = fake(TOOL, "from-bundled");
+    let shadow_ls = fake("ls", "from-bundled-ls");
+    let host_before = std::env::var_os("PATH");
+
+    let id = format!("test-{}", uuid::Uuid::new_v4());
+    let config = ShellConfig {
+        prepend_path: vec![bundled.path().to_path_buf(), shadow_ls.path().to_path_buf()],
+        extra_path: vec![later.path().to_path_buf(), bundled.path().to_path_buf()],
+        base_dir: std::env::temp_dir().join("bricks-shell-tests"),
+        ..ShellConfig::default()
+    };
+
+    let expected_prefix = format!(
+        "{}:{}:",
+        bundled.path().display(),
+        shadow_ls.path().display()
+    );
+    let announced = shell::session_path(&id, &config).unwrap();
+    assert!(
+        announced.to_str().unwrap().starts_with(&expected_prefix),
+        "announced PATH should start with prepend_path: {announced:?}"
+    );
+
+    let f = Fixture {
+        sessions: shell::session(&id, &config),
+        config,
+        id,
+        cwd: tempfile::tempdir().unwrap(),
+    };
+    assert_eq!(f.out(TOOL).await, "from-bundled");
+    assert_eq!(f.out("ls").await, "from-bundled-ls");
+    let path_str = f.out("printf %s \"$PATH\"").await;
+    let split = entries(&path_str);
+    assert_eq!(split[0], bundled.path());
+    assert_eq!(split[1], shadow_ls.path());
+    assert_eq!(
+        split.iter().filter(|p| *p == bundled.path()).count(),
+        1,
+        "prepend_path entry must not be duplicated by extra_path"
+    );
+    assert_eq!(std::env::var_os("PATH"), host_before);
+}

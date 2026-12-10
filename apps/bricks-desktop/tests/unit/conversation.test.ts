@@ -335,16 +335,16 @@ describe('Conversation.apply: sub-agents', () => {
 		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1' }) }));
 		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-1', state: 'completed' }, { at: T0 + 2_000 }));
 		conv.apply(
-			feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'Grep', input: { pattern: 'x' } })
+			feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'CodeStats', input: { path: 'src' } })
 		);
 		conv.apply(
-			feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'Grep', is_error: false, duration_ms: 9 })
+			feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'CodeStats', is_error: false, duration_ms: 9 })
 		);
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: 'ag-1' }) }, { at: T0 + 2_500 }));
 
 		const agent = conv.agents.get('ag-1');
 		expect(agent?.tools).toEqual([
-			{ toolCallId: 'atc-1', name: 'Grep', input: { pattern: 'x' }, status: 'ok', durationMs: 9 }
+			{ toolCallId: 'atc-1', name: 'CodeStats', input: { path: 'src' }, status: 'ok', durationMs: 9 }
 		]);
 		expect(agent?.result?.summary).toBe('Trois occurrences trouvées.');
 		expect(agent?.endedAt).toBe(T0 + 2_000);

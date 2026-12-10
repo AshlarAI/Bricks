@@ -18,6 +18,7 @@
 
 use super::capture::{Captured, StreamCapture};
 use super::{Progress, ShellConfig, procs};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -83,6 +84,34 @@ fn find_pwsh(config: &ShellConfig) -> Option<PathBuf> {
         })
 }
 
+fn prepended_path_env(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    prepend_path: &[PathBuf],
+    case_insensitive_key: bool,
+) -> Option<(OsString, OsString)> {
+    if prepend_path.is_empty() {
+        return None;
+    }
+    let found = vars.into_iter().find(|(k, _)| {
+        if case_insensitive_key {
+            k.to_str().is_some_and(|s| s.eq_ignore_ascii_case("PATH"))
+        } else {
+            k == "PATH"
+        }
+    });
+    let (key, current) = found.unwrap_or_else(|| (OsString::from("PATH"), OsString::new()));
+    let current_opt = (!current.is_empty()).then_some(current.as_os_str());
+    let merged = crate::shell::state::compose_path(current_opt, prepend_path, &[])?;
+    Some((key, merged))
+}
+
+fn apply_prepend_path(cmd: &mut tokio::process::Command, prepend_path: &[PathBuf]) {
+    if let Some((key, value)) = prepended_path_env(std::env::vars_os(), prepend_path, cfg!(windows))
+    {
+        cmd.env(key, value);
+    }
+}
+
 impl PwshSession {
     pub async fn start(
         cwd: &Path,
@@ -121,6 +150,7 @@ impl PwshSession {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+        apply_prepend_path(&mut cmd, &config.prepend_path);
         #[cfg(unix)]
         // SAFETY: setsid is async-signal-safe.
         unsafe {
@@ -438,6 +468,7 @@ pub async fn run_stateless_readonly(
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::piped())
     .stderr(std::process::Stdio::piped());
+    apply_prepend_path(&mut cmd, &config.prepend_path);
     #[cfg(unix)]
     // SAFETY: setsid is async-signal-safe.
     unsafe {
@@ -540,4 +571,34 @@ pub async fn run_stateless_readonly(
         cwd: out_cwd,
         notes: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepended_path_env_preserves_windows_key_casing_and_puts_entries_first() {
+        let bundled = PathBuf::from("/bundled/rg");
+        let input = std::env::join_paths(["/usr/bin", "/bundled/rg"]).unwrap();
+        let expected = std::env::join_paths(["/bundled/rg", "/usr/bin"]).unwrap();
+        let vars = vec![(OsString::from("Path"), input)];
+        let (key, val) = prepended_path_env(vars, &[bundled], true).expect("merged");
+        assert_eq!(key, OsString::from("Path"));
+        assert_eq!(val, expected);
+    }
+
+    #[test]
+    fn prepended_path_env_is_case_sensitive_on_unix() {
+        let bundled = PathBuf::from("/bundled/rg");
+        let input = std::env::join_paths(["/usr/bin", "/bin"]).unwrap();
+        let expected = std::env::join_paths(["/bundled/rg", "/usr/bin", "/bin"]).unwrap();
+        let vars = vec![
+            (OsString::from("Path"), OsString::from("/ignored")),
+            (OsString::from("PATH"), input),
+        ];
+        let (key, val) = prepended_path_env(vars, &[bundled], false).expect("merged");
+        assert_eq!(key, OsString::from("PATH"));
+        assert_eq!(val, expected);
+    }
 }

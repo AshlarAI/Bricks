@@ -69,7 +69,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
-glob = "0.3"
 walkdir = "2"
 ignore = "0.4.26"
 kodestats = { version = "0.2.0", default-features = false }

@@ -69,7 +69,7 @@ describe('the log of a sub-agent', () => {
 
 	it('gives the report as the answer when no text came before the end', () => {
 		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Grep', input: {} }));
+		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'CodeStats', input: {} }));
 		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Rapport seul.' }) }));
 
 		const agent = conv.agents.get(AGENT)!;

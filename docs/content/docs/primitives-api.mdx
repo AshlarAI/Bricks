@@ -343,17 +343,21 @@ pub async fn post(url: &str, body: &str, opts: HttpOptions) -> Result<HttpRespon
 
 ## search
 
-Structured file search: grep and glob.
+Structured in-process regex file search (`grep_search` and `grep`), built on ripgrep's `ignore` and `grep` crates. `grep_search` also powers UI `/search` in `bricks-agent`. `glob` and `glob_walk` have been removed.
 
-### `grep`
+### `grep_search` and `grep`
 
 ```rust
+pub async fn grep_search(
+    pattern: &str, path: &Path, opts: GrepOptions
+) -> Result<GrepOutcome, SearchError>
+
 pub async fn grep(
     pattern: &str, path: &Path, opts: GrepOptions
 ) -> Result<Vec<SearchMatch>, SearchError>
 ```
 
-Search file contents using a regex pattern. Uses ripgrep if available, falls back to system grep. Returns structured matches.
+Search file contents in-process using a regex pattern (or literal text). `grep_search` returns a `GrepOutcome` with `matches`, `files` (for `GrepMode::Files` and `GrepMode::Count`), and `more` (whether additional matches exist past `max_results`). `grep` returns `outcome.matches` directly.
 
 <TypeTable
   type={{
@@ -394,14 +398,6 @@ Search file contents using a regex pattern. Uses ripgrep if available, falls bac
     },
   }}
 />
-
-### `glob`
-
-```rust
-pub async fn glob(pattern: &str, base_dir: &Path) -> Result<Vec<PathBuf>, SearchError>
-```
-
-Find files matching a glob pattern. Returns sorted paths.
 
 ---
 

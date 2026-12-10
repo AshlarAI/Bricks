@@ -38,7 +38,7 @@ Tool primitives are pure async functions and structs. No Tool trait, no JSON ser
     GET, POST, and HTML-to-text fetching. Configurable timeout, headers, user agent. Built on reqwest.
   </Card>
   <Card title="search" href="/docs/primitives-api#search">
-    Structured regex search (ripgrep with grep fallback) and glob pattern matching. Returns file paths, line numbers, and matched content.
+    Structured in-process regex search (`grep_search` and `grep`, powered by ripgrep crates `ignore` and `grep`). Returns file paths, line numbers, and matched content.
   </Card>
   <Card title="git" href="/docs/primitives-api#git">
     Async git CLI operations: status, diff, log, branch detection. Structured types for everything. No libgit2 dependency.
@@ -94,18 +94,20 @@ if output.exit_code == 0 {
 }
 ```
 
-### Search files with grep
+### Search files with grep_search
+
+`tool_primitives::search::grep_search` runs an in-process parallel regex search (also used by UI search in `bricks-agent` `controller.rs`), returning matches and whether more matches were omitted:
 
 ```rust
 use bricks_tools::tool_primitives::search;
 
-let matches = search::grep("TODO", Path::new("src/"), search::GrepOptions {
+let outcome = search::grep_search("TODO", Path::new("src/"), search::GrepOptions {
     glob_filter: Some("*.rs".into()),
     max_results: Some(50),
     ..Default::default()
 }).await?;
 
-for m in &matches {
+for m in &outcome.matches {
     println!("{}:{}: {}", m.file.display(), m.line_number, m.line_content);
 }
 ```

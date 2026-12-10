@@ -80,3 +80,37 @@ async fn snapshot_and_restore_preserves_fs() {
     assert_eq!(&bytes[..], b"keep me");
     assert_eq!(rt.kv().get("progress").unwrap().value, b"42".to_vec());
 }
+
+#[tokio::test]
+async fn commands_run_in_sandbox_workdir_with_sandbox_env() {
+    let (rt, _g) = make_runtime().await;
+    let sb = rt
+        .create(
+            SandboxOpts::image("local")
+                .with_workdir("/work")
+                .with_env("SANDBOX_MARKER", "inside-vm"),
+        )
+        .await
+        .unwrap();
+    sb.filesystem()
+        .write("/work/sub/needle.txt", b"match_here\n")
+        .await
+        .unwrap();
+
+    let out = sb
+        .commands()
+        .run(RunRequest::new("pwd && printf '%s' \"$SANDBOX_MARKER\""))
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, 0);
+    assert!(out.stdout.contains("/rootfs/work"), "{}", out.stdout);
+    assert!(out.stdout.contains("inside-vm"), "{}", out.stdout);
+
+    let sub_out = sb
+        .commands()
+        .run(RunRequest::new("cat needle.txt").workdir("sub"))
+        .await
+        .unwrap();
+    assert_eq!(sub_out.exit_code, 0);
+    assert_eq!(sub_out.stdout.trim(), "match_here");
+}

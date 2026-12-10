@@ -30,10 +30,7 @@ impl ToolDispatch for MockDispatch {
         }
     }
     fn has(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "Read" | "Write" | "WebFetch" | "Glob" | "Grep" | "Bash"
-        )
+        matches!(name, "Read" | "Write" | "WebFetch" | "Bash")
     }
     fn list(&self) -> Vec<String> {
         vec!["Read".into(), "Write".into()]
@@ -133,6 +130,21 @@ async fn unknown_builtin_errors() {
     let mut ev = EvalCtx::new(&ctx, dispatch);
     let err = run_program("io.teleport('/a')", &mut ev).await.unwrap_err();
     assert!(err.to_string().contains("unknown builtin"), "{err}");
+}
+
+#[tokio::test]
+async fn io_glob_and_io_grep_are_rejected() {
+    let dispatch = Arc::new(MockDispatch::default());
+    let ctx = ctx_with(Arc::new(AllowAll));
+    for program in [r#"io.glob("*.rs")"#, r#"io.grep("pattern")"#] {
+        let mut ev = EvalCtx::new(&ctx, dispatch.clone());
+        let err = run_program(program, &mut ev).await.unwrap_err();
+        assert!(
+            err.to_string().contains("unknown builtin"),
+            "{program}: {err}"
+        );
+    }
+    assert!(dispatch.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

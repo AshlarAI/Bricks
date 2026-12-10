@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_directory_is_refused_with_a_hint_to_glob_it() {
+    async fn a_directory_is_refused_with_a_hint_to_list_it() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("pics")).unwrap();
         let r = crate::file_read::FileReadTool
@@ -278,7 +278,7 @@ mod tests {
             .await;
         assert!(r.is_error);
         assert!(
-            r.content.contains("is a directory") && r.content.contains("Glob"),
+            r.content.contains("is a directory") && r.content.contains("rg --files"),
             "{}",
             r.content
         );

@@ -85,7 +85,7 @@ describe('timelineBlocks: the steps of a run gather under its message', () => {
 		const { conv, feed } = startedRun();
 		conv.apply(feed.next({ type: 'text_delta', text: 'Je lis le fichier.' }));
 		readCall(conv, feed, 'tc-1');
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Grep', input: { pattern: 'x' } }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'rg -n x' } }));
 		const blocks = blocksOf(conv);
 		expect(conv.runningRunId).toBe(RUN);
 		expect(shape(blocks)).toEqual(['user', 'work:3']);
@@ -130,13 +130,13 @@ describe('timelineBlocks: the steps of a run gather under its message', () => {
 	it('a window that starts inside a run still finds its answer, and shows only its own steps', () => {
 		const { conv, feed } = startedRun();
 		readCall(conv, feed, 'tc-1', 'Read');
-		readCall(conv, feed, 'tc-2', 'Grep');
+		readCall(conv, feed, 'tc-2', 'CodeStats');
 		conv.apply(feed.next({ type: 'text_delta', text: 'Réponse.' }));
 		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Réponse.', turns: 1 }));
-		const from = conv.items.findIndex((i) => i.kind === 'tool' && i.name === 'Grep');
+		const from = conv.items.findIndex((i) => i.kind === 'tool' && i.name === 'CodeStats');
 		const blocks = timelineBlocks(conv.items.slice(from), conv.items, conv.runs, conv.runningRunId);
 		expect(shape(blocks)).toEqual(['work:1', 'answer', 'run_end']);
-		expect(workOf(blocks, 0).items).toEqual([expect.objectContaining({ kind: 'tool', name: 'Grep' })]);
+		expect(workOf(blocks, 0).items).toEqual([expect.objectContaining({ kind: 'tool', name: 'CodeStats' })]);
 	});
 
 	it('a window that ends before the answer does not show it', () => {
@@ -252,9 +252,9 @@ describe('currentStep: what the run does now', () => {
 	it('is the last tool when several ran', () => {
 		const items: TimelineItem[] = [
 			{ kind: 'tool', id: 't1', toolCallId: 'tc1', name: 'Read', input: {}, status: 'ok' },
-			{ kind: 'tool', id: 't2', toolCallId: 'tc2', name: 'Grep', input: {}, status: 'running' },
+			{ kind: 'tool', id: 't2', toolCallId: 'tc2', name: 'CodeStats', input: {}, status: 'running' },
 		];
-		expect(currentStep(items)?.label).toBe('Grep');
+		expect(currentStep(items)?.label).toBe('CodeStats');
 	});
 
 	it('formats MCP tool names in currentStep', () => {

@@ -145,7 +145,8 @@ impl WebContext {
             .search_with_options(query, opts.results, search_opts)
             .await;
         let search_ms = t0.elapsed().as_millis() as u64;
-        let (pages, selection, mut timings) = self.read_and_rank_hits(query, opts, &search.hits).await;
+        let (pages, selection, mut timings) =
+            self.read_and_rank_hits(query, opts, &search.hits).await;
         timings.search_ms = search_ms;
         timings.total_ms = t0.elapsed().as_millis() as u64;
         Research {

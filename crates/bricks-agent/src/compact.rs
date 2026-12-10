@@ -989,7 +989,7 @@ mod tests {
                 },
                 ContentBlock::ToolUse {
                     id: "ghost".into(),
-                    name: "Grep".into(),
+                    name: "Bash".into(),
                     input: serde_json::json!({}),
                 },
             ]),

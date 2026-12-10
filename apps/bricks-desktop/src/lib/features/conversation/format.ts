@@ -10,7 +10,6 @@ const SHELL_TOOLS = new Set(['Bash', 'bash', 'Shell', 'PowerShell'])
 // `MultiEdit` and `NotebookEdit` are historical names of earlier calls: kept as
 // recorded so old conversations still show their path, never offered as tools.
 const PATH_TOOLS = new Set(['Read', 'ViewImage', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'DocBuild'])
-const SEARCH_TOOLS = new Set(['Grep', 'Glob'])
 
 export const OUTCOME_LABEL: Record<RunOutcome, string> = {
   get succeeded() { return t('common.finished') },
@@ -263,10 +262,6 @@ export function summarizeInput(name: string, input: unknown): string {
   if (PATH_TOOLS.has(name)) {
     const path = firstString(input, ['file_path', 'path', 'notebook_path'])
     if (path) return truncate(path, 160)
-  }
-  if (SEARCH_TOOLS.has(name) && typeof input.pattern === 'string') {
-    const path = firstString(input, ['path'])
-    return truncate(oneLine(input.pattern) + (path ? t('conversation.in', { path }) : ''), 160)
   }
   if (name.startsWith(COMPUTER_USE_PREFIX)) {
     const cuSummary = summarizeComputerUseInput(name.slice(COMPUTER_USE_PREFIX.length), input)

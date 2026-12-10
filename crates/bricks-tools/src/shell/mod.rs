@@ -133,6 +133,9 @@ pub struct ShellConfig {
     pub bash_path: Option<PathBuf>,
     /// `pwsh`/`powershell` to use (default: found on `PATH`).
     pub pwsh_path: Option<PathBuf>,
+    /// Directories placed at the front of `PATH` (for bundled tools such as
+    /// `rg`), ahead of inherited `PATH`, login-shell `PATH`, and `extra_path`.
+    pub prepend_path: Vec<PathBuf>,
     /// Directories added at the end of the `PATH` of a new Bash session
     /// state. PowerShell does not use them.
     pub extra_path: Vec<PathBuf>,
@@ -157,6 +160,7 @@ impl Default for ShellConfig {
         Self {
             bash_path: None,
             pwsh_path: None,
+            prepend_path: Vec::new(),
             extra_path: Vec::new(),
             default_timeout: Duration::from_secs(300),
             max_timeout: Duration::from_secs(3600),
@@ -221,7 +225,10 @@ pub fn session(id: &str, config: &ShellConfig) -> Arc<ShellSessions> {
                 dir: config
                     .base_dir
                     .join(format!("{}-{}-{n}", sanitize(id), std::process::id())),
-                state: Arc::new(state::ShellState::with_extra_path(&config.extra_path)),
+                state: Arc::new(state::ShellState::with_paths(
+                    &config.prepend_path,
+                    &config.extra_path,
+                )),
                 pwsh: tokio::sync::Mutex::new(None),
                 pwsh_cwd: parking_lot::Mutex::new(None),
                 reset_notice: parking_lot::Mutex::new(None),
@@ -258,6 +265,11 @@ pub fn session_cwd(id: &str) -> Option<PathBuf> {
     REGISTRY.get(id).and_then(|s| s.state.cwd())
 }
 
+/// The working directory of session `id`'s PowerShell, once a command set one.
+pub fn session_pwsh_cwd(id: &str) -> Option<PathBuf> {
+    REGISTRY.get(id).and_then(|s| s.pwsh_cwd())
+}
+
 /// True if session `id` already has a shell state defining an alias or
 /// function for any name in `names`. Never creates a session as a side effect.
 pub fn session_has_override(id: &str, names: &[String]) -> bool {
@@ -271,7 +283,11 @@ pub fn session_has_override(id: &str, names: &[String]) -> bool {
 pub fn session_path(id: &str, config: &ShellConfig) -> Option<OsString> {
     match REGISTRY.get(id) {
         Some(s) => s.state.path(),
-        None => state::extended_path(std::env::var_os("PATH").as_deref(), &config.extra_path),
+        None => state::compose_path(
+            std::env::var_os("PATH").as_deref(),
+            &config.prepend_path,
+            &config.extra_path,
+        ),
     }
 }
 
@@ -552,5 +568,22 @@ mod tests {
         custom.apply_to(&mut config);
         assert_eq!(config.default_timeout, Duration::from_secs(450));
         assert_eq!(config.max_timeout, Duration::from_secs(7200));
+    }
+
+    #[test]
+    fn bash_settings_apply_to_preserves_prepend_path() {
+        let bundled = std::env::temp_dir().join("bricks-bundled-bin");
+        let extra = std::env::temp_dir().join("bricks-extra-bin");
+        let mut config = ShellConfig {
+            prepend_path: vec![bundled.clone()],
+            ..Default::default()
+        };
+        let settings = BashSettings {
+            extra_path: vec![extra.display().to_string()],
+            ..Default::default()
+        };
+        settings.apply_to(&mut config);
+        assert_eq!(config.prepend_path, vec![bundled]);
+        assert_eq!(config.extra_path, vec![extra]);
     }
 }

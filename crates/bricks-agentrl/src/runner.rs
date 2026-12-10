@@ -295,14 +295,7 @@ impl AgentRlRunner for CerseiRunner {
             solution: vr.passed.then(|| SolutionSpec {
                 system_prompt: PROPOSAL_SYS.to_string(),
                 goal_template: proposal.goal.clone(),
-                allowed_tools: vec![
-                    "Read".into(),
-                    "Write".into(),
-                    "Edit".into(),
-                    "Bash".into(),
-                    "Glob".into(),
-                    "Grep".into(),
-                ],
+                allowed_tools: vec!["Read".into(), "Write".into(), "Edit".into(), "Bash".into()],
                 snapshot_id: None,
             }),
             summary: if vr.passed {

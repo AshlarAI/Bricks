@@ -245,7 +245,7 @@ async fn execute_admitted(
     if writes && let Some(other) = another_agents_worktree(&input, ctx) {
         return ToolResult::error(format!(
             "`{}` is in {other}'s worktree: another agent's worktree is read-only for you \
-             (Read, Grep, Glob, CodeStats). Write in your own workspace.",
+             (Read, CodeStats). Write in your own workspace.",
             other_path(&input, ctx).unwrap_or_default()
         ));
     }

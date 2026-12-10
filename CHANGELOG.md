@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 262 (2026/12/10)
+
+- Breaking change: remove `Glob`, `Grep`, AgentLang `io.glob` / `io.grep`, and `tool_primitives::search::glob_walk` / `glob` (retaining `tool_primitives::search::grep_search` for UI `/search`), lowering `bricks::tools::filesystem()` to 6 tools (`coding()` 9, `all()` 10).
+- Bundle `ripgrep 16.0.0` (`BurntSushi/ripgrep 16.0.0`) with SHA-256 verification and license notices for macOS ARM64 and Windows x64, resolve it first in Bricks `Bash` and `PowerShell` processes, treat `rg` exit code `1` (no matches) as success, and update prompts, `Read`, permissions, sub-agents, VM sandboxes, desktop UI, examples, and docs.
+
 ### Commit 261 (2026/12/10)
 
 - Add the built-in `browser` sub-agent profile (`crates/bricks-agent/agents/browser.md`, `model: inherit`, `effort: inherit`, `permissions: execute`) with trailing-wildcard tool policy matching (`browser_*`, `mcp__*`), `/browser [task]`, and `visible_commands()` (`Present::UsageSettings`, hiding `/search`, `/file`, `/image`, `/changes`, `/context`, `/cost`, `/folder`, `/memory`, and `/tools` from the menu and `/help`).

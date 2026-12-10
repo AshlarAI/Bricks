@@ -26,7 +26,7 @@ async fn main() -> anyhow::Result<()> {
     // provider_id/model_id from ~/.bricks/providers.toml
     let selection = std::env::args().nth(1).unwrap_or_else(|| "my-provider/my-model".into());
 
-    let mut tools = bricks::tools::coding();   // Read, Write, Edit, Glob, Grep, Bash, …
+    let mut tools = bricks::tools::coding();   // Read, Write, Edit, CodeStats, Bash, …
     tools.push(Box::new(TrainTool));
     tools.push(Box::new(GpuStatusTool));
 
@@ -236,7 +236,7 @@ User: "Train the model on the new dataset and compare with the last run"
 Agent:
 1. [GpuStatus]  → MPS available: True
 2. [Read]       model.py → the architecture is a small convolutional network
-3. [Grep]       "val_loss" in the training logs → the last run reached val_loss=<last value>
+3. [Bash]       rg -n "val_loss" logs/ → the last run reached val_loss=<last value>
 4. [Train]      python train.py --data new_dataset --epochs 10
 5. [Memory]     store the new result, tagged as an experiment
 6. The reply compares the two runs in a table

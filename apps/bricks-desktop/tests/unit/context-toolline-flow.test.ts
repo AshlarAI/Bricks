@@ -39,12 +39,12 @@ describe('tool line facts from the reducer', () => {
 	it('a call finished without duration_ms has no duration: the line shows none', () => {
 		// The engine always sends duration_ms (u64); an absent value is handled defensively.
 		const { conv, feed } = openRun();
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-a', name: 'Grep', input: { pattern: 'x' } }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-a', name: 'CodeStats', input: { path: 'src' } }));
 		conv.apply(
 			feed.next({
 				type: 'tool_finished',
 				tool_call_id: 'tc-a',
-				name: 'Grep',
+				name: 'CodeStats',
 				is_error: false,
 				output: '3 lignes',
 				duration_ms: undefined as unknown as number

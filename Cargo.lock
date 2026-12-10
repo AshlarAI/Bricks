@@ -768,7 +768,6 @@ dependencies = [
  "dirs 5.0.1",
  "encoding_rs_io",
  "futures",
- "glob",
  "grep",
  "ignore",
  "image",

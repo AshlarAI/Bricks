@@ -26,9 +26,9 @@ fn every_tool_has_a_substantive_description() {
 
 /// The native tools removed so far: fifteen in 14.8.1, the three
 /// background-task tools when `Job` took over (and `Job` itself when merged
-/// into `Bash`), four unused system tools, and CodeScout/CodeSearch replaced by
-/// enriched Grep.
-const REMOVED: [&str; 25] = [
+/// into `Bash`), four unused system tools, CodeScout/CodeSearch, and
+/// Glob/Grep (replaced by ripgrep via Bash/PowerShell).
+const REMOVED: [&str; 27] = [
     "EnterPlanMode",
     "ExitPlanMode",
     "CronCreate",
@@ -54,6 +54,8 @@ const REMOVED: [&str; 25] = [
     "ToolSearch",
     "CodeScout",
     "CodeSearch",
+    "Glob",
+    "Grep",
 ];
 
 fn names(tools: &[Box<dyn bricks_tools::Tool>]) -> Vec<String> {
@@ -70,8 +72,6 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
         "Edit",
         "ApplyPatch",
         "DocBuild",
-        "Glob",
-        "Grep",
         "CodeStats",
     ];
     if cfg!(unix) {
@@ -97,7 +97,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
 
     // `all()` is the coding tools plus the plan.
     let mut coding_and_plan = names(&bricks_tools::coding());
-    assert_eq!(coding_and_plan.len(), 11);
+    assert_eq!(coding_and_plan.len(), 9);
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
     assert_eq!(names(&bricks_tools::planning()), ["TodoWrite"]);

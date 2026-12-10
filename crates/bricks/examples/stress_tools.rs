@@ -67,13 +67,10 @@ async fn run() {
         let plan = bricks::tools::planning();
         check!(
             &format!("all() returns {} tools", all.len()),
-            all.len() == 16
+            all.len() == 10
         );
-        check!(
-            &format!("filesystem() = {} tools", fs.len()),
-            fs.len() == 10
-        );
-        check!(&format!("shell() = {} tools", sh.len()), sh.len() == 2);
+        check!(&format!("filesystem() = {} tools", fs.len()), fs.len() == 6);
+        check!(&format!("shell() = {} tools", sh.len()), sh.len() == 1);
         check!(&format!("web() = {} tools", web.len()), web.len() == 2);
         check!(
             &format!("planning() = {} tools", plan.len()),
@@ -171,38 +168,28 @@ async fn run() {
             .await;
         check!("Edit persisted", r.content.contains("Bricks"));
 
-        // Glob
+        // CodeStats
         for i in 0..5 {
             std::fs::write(
                 tmp.path().join(format!("mod_{}.rs", i)),
-                format!("fn f{}() {{}}", i),
+                format!("fn f{}() {{}}\n", i),
             )
             .unwrap();
         }
-        let glob_tool = tools.iter().find(|t| t.name() == "Glob").unwrap();
-        let r = glob_tool
+        let code_stats_tool = tools.iter().find(|t| t.name() == "CodeStats").unwrap();
+        let r = code_stats_tool
             .execute(
                 serde_json::json!({
-                    "pattern": "**/*.rs",
-                    "path": tmp.path().display().to_string()
+                    "path": tmp.path().display().to_string(),
+                    "detail": "languages"
                 }),
                 &ctx,
             )
             .await;
-        check!("Glob finds .rs files", r.content.contains("mod_0.rs"));
-
-        // Grep
-        let grep_tool = tools.iter().find(|t| t.name() == "Grep").unwrap();
-        let r = grep_tool
-            .execute(
-                serde_json::json!({
-                    "pattern": "fn f",
-                    "path": tmp.path().display().to_string()
-                }),
-                &ctx,
-            )
-            .await;
-        check!("Grep finds pattern", r.content.contains("fn f"));
+        check!(
+            "CodeStats counts .rs files",
+            !r.is_error && r.content.contains("Rust")
+        );
 
         println!();
     }
@@ -345,14 +332,15 @@ async fn run() {
             avg_us < 500
         );
 
-        let glob_tool = tools.iter().find(|t| t.name() == "Glob").unwrap();
+        let write_tool = tools.iter().find(|t| t.name() == "Write").unwrap();
+        let write_perf_file = tmp.path().join("perf_write.txt");
         let start = std::time::Instant::now();
         for _ in 0..iters {
-            glob_tool
+            write_tool
                 .execute(
                     serde_json::json!({
-                        "pattern": "**/*.rs",
-                        "path": tmp.path().display().to_string()
+                        "file_path": write_perf_file.display().to_string(),
+                        "content": "Hello, Bricks!\n"
                     }),
                     &ctx,
                 )
@@ -360,7 +348,7 @@ async fn run() {
         }
         let avg_us = start.elapsed().as_micros() / iters as u128;
         check!(
-            &format!("Glob avg {}μs (< 500μs target)", avg_us),
+            &format!("Write avg {}μs (< 500μs target)", avg_us),
             avg_us < 500
         );
         println!();

@@ -207,8 +207,8 @@ impl Provider for TestProvider {
             // `[loop:N]`: N turns of distinct work, then the answer.
             Reply::tool(
                 &format!("l{done}"),
-                "Glob",
-                json!({ "pattern": format!("*.z{done}") }),
+                "Read",
+                json!({ "file_path": format!("missing_{done}.txt") }),
             )
         } else if has_tool_result(&req) {
             Reply::text(&format!("done: {}", task.lines().next().unwrap_or("")))
@@ -232,7 +232,7 @@ impl Provider for TestProvider {
                 json!({ "file_path": file, "content": format!("{content}\n") }),
             )
         } else if task.contains("[glob]") {
-            Reply::tool("g1", "Glob", json!({ "pattern": "*.txt" }))
+            Reply::tool("g1", "Read", json!({ "file_path": "missing.txt" }))
         } else if let Some(cmd) = marker(&task, "bash") {
             Reply::tool("b1", "Bash", json!({ "command": cmd }))
         } else {
@@ -1297,7 +1297,7 @@ async fn a_background_child_gets_its_profile_skills_too() {
             ),
             Reply::text("started"),
         ],
-        allow(&["Agent", "Glob"]),
+        allow(&["Agent", "Read"]),
         true,
         |_| {},
         with_skills(true),
@@ -1393,7 +1393,7 @@ async fn a_worktree_child_reads_its_origin_projects_skill_in_place() {
             ),
             Reply::text("ok"),
         ],
-        allow(&["Agent", "Glob"]),
+        allow(&["Agent", "Read"]),
         true,
         |_| {},
         with_skills(true),
@@ -1436,7 +1436,7 @@ async fn nested_delegation_resolves_skills_the_same_way_and_the_parent_keeps_its
             ),
             Reply::text("ok"),
         ],
-        allow(&["Agent", "Glob"]),
+        allow(&["Agent", "Read"]),
         true,
         |b| b.agents.max_depth = 2,
         with_skills(true),
@@ -2168,7 +2168,7 @@ async fn a_resumed_agent_continues_its_stored_conversation() {
             Reply::tool("c1", "Agent", json!({ "task": "first step [glob]" })),
             Reply::text("first answered"),
         ],
-        allow(&["Agent", "Managent", "Glob"]),
+        allow(&["Agent", "Managent", "Read"]),
         true,
         |_| {},
     )
@@ -2208,7 +2208,7 @@ async fn a_resumed_agent_continues_its_stored_conversation() {
     );
     assert!(resumed.contains("second step"), "the new prompt is there");
     assert_eq!(user_texts(&reqs[2]).last().unwrap(), "second step");
-    assert_eq!(tool_started(&evs, "Glob"), 1, "the earlier call ran once");
+    assert_eq!(tool_started(&evs, "Read"), 1, "the earlier call ran once");
     let ends: Vec<u32> = results(&evs).iter().map(|r| r.execution).collect();
     assert_eq!(ends, vec![1, 2]);
 }
@@ -2221,7 +2221,7 @@ async fn a_resume_works_after_a_restart() {
             Reply::tool("c1", "Agent", json!({ "task": "kept [glob]" })),
             Reply::text("first answered"),
         ],
-        allow(&["Agent", "Managent", "Glob"]),
+        allow(&["Agent", "Managent", "Read"]),
         true,
         |_| {},
     )
@@ -2372,7 +2372,7 @@ async fn two_resumes_at_once_start_one_execution() {
             ]),
             Reply::text("both asked"),
         ],
-        allow(&["Agent", "Managent", "Glob"]),
+        allow(&["Agent", "Managent", "Read"]),
         true,
         |_| {},
     )
@@ -2460,7 +2460,7 @@ async fn a_resume_waits_for_a_slot_like_a_launch() {
             ),
             Reply::text("parent done"),
         ],
-        allow(&["Agent", "Managent", "Glob"]),
+        allow(&["Agent", "Managent", "Read"]),
         true,
         |b| b.agents.max_concurrent = 1,
     )
@@ -2777,7 +2777,7 @@ async fn explore_profile_allows_bash_and_denies_write_edit_and_delegation() {
 async fn fork_true_clones_parent_history_without_orphan_tool_use() {
     let mut env = open(
         vec![
-            Reply::tool("p_glob", "Glob", json!({ "pattern": "*.txt" })),
+            Reply::tool("p_glob", "Read", json!({ "file_path": "missing.txt" })),
             Reply::tool(
                 "c1",
                 "Agent",
@@ -2789,7 +2789,7 @@ async fn fork_true_clones_parent_history_without_orphan_tool_use() {
             ),
             Reply::text("parent done"),
         ],
-        allow(&["Agent", "Glob"]),
+        allow(&["Agent", "Read"]),
         true,
         |_| {},
     )

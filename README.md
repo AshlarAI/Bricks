@@ -79,8 +79,8 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
   | Area | Tools |
   |---|---|
   | Files and documents | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides` slicing, images, and videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF` creation and editing) |
-  | Search and code | `Glob`, `Grep`, `CodeStats` |
-  | Commands | `Bash`, `PowerShell` |
+  | Search and code | `CodeStats` (code metrics; use `Bash` with bundled `ripgrep 16.0.0` `rg` for file and text search) |
+  | Commands | `Bash` (bundles `ripgrep 16.0.0` `rg`), `PowerShell` |
   | Web | `WebFetch`, `WebSearch` |
   | Planning, history, and skills | `TodoWrite`, `ReadSessionHistory`, `Skill`, `Ask` (interactive sessions) |
   | Sub-agents | `Agent`, `Managent`, `Messagent` |
@@ -123,7 +123,7 @@ The portable `.zip` needs no installation and no admin rights: unzip it, double-
 
 ### Run from source
 
-You need a recent stable Rust toolchain, Node.js and npm, the native build dependencies for CTauri/CEF, and a C++17 toolchain for the vector index. From the repository root:
+You need a recent stable Rust toolchain, Node.js and npm, Python 3 (to prepare Cua Driver `0.73.7` and `ripgrep 16.0.0`), the native build dependencies for CTauri/CEF, and a C++17 toolchain for the vector index. From the repository root:
 
 ```bash
 cd apps/bricks-desktop
@@ -131,7 +131,7 @@ npm ci
 npm run tauri dev
 ```
 
-For a release desktop bundle (preparing Cua Driver and building the app):
+For a release desktop bundle (preparing Cua Driver `0.73.7`, `ripgrep 16.0.0`, and building the app):
 
 ```bash
 cd apps/bricks-desktop
