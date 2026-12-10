@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 266 (2026/12/10)
+
+- Update `Cargo.lock` to CTauri `a3c798da` (`AshlarAI/CTauri#1`) so Linux GTK4 + X11 window and webview focus forwards to CEF `BrowserHost` and `XSetInputFocus`.
+- Refresh `README.md` (updated feature coverage, 11-section `Settings` guide, `trybricks.app` links and unified 4-badge header, MPL-2.0-only license block) and replace `docs/assets/readme/` demo assets with 7 updated screenshots.
+
 ### Commit 265 (2026/12/10)
 
 - Collapse nested `if` in `crates/bricks-agent/src/native_web_search.rs` to satisfy `clippy::collapsible_if`, allowlist synthetic Brave API key fixtures in `apps/bricks-desktop/tests/unit/web-search-settings.test.ts` for Gitleaks, enable `--redact -v` in CI Gitleaks scanning, and install `libgtk-4-1` and `librsvg2-2` in the sharded `nextest_run` CI job.
