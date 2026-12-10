@@ -615,7 +615,7 @@ async fn an_activation_that_does_not_fit_is_refused_whole() {
         |_, h| skill(&store_of(h), "huge", "", &big),
         |b| {
             // Keep almost nothing free: the margin takes most of the window.
-            b.context.safety_margin_ratio = 0.9;
+            b.context.safety_margin_ratio = 0.87;
         },
     )
     .await;

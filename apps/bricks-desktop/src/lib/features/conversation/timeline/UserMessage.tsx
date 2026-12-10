@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { CheckIcon, PencilIcon } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { CheckIcon, GlobeIcon, PencilIcon } from 'lucide-react'
 import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import FileIcon from '$lib/features/file-icons/FileIcon'
@@ -11,12 +11,14 @@ import * as Message from '$lib/components/ui/message'
 import { TooltipProvider } from '$lib/components/ui/tooltip'
 import MessageAction from './MessageAction'
 import { app } from '$lib/state/app'
+import { browserMessageTask, displayedUserText } from '$lib/features/browser/command-message'
 import { openExternalLink } from '$lib/features/browser/openLink'
 import { useConversation, type Conversation, type UserItem } from '$lib/state/conversation'
 import type { AttachmentInfo } from '$lib/ipc/engine'
 import { attachmentPreview } from '$lib/ipc/client'
 import { attachmentKind, basename, formatBytes } from '../format'
 import { isOpenableUrl, messageParts } from '../links'
+import { messageFormat, type MessageInline } from '../markdown/message-format'
 
 export interface UserMessageProps {
   item: UserItem
@@ -77,8 +79,9 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     }
   }, [sessionId, item.attachments])
 
-  // The text is plain: its web addresses are link parts, rendered as markup.
-  const parts = messageParts(item.text)
+  const browserTask = browserMessageTask(item.text, item.commandLabel)
+  const bodyText = browserTask ?? item.text
+  const lines = useMemo(() => messageFormat(bodyText), [bodyText])
   /** Error of the last link that could not be opened; cleared by the next successful open. */
   const [linkError, setLinkError] = useState<string | null>(null)
 
@@ -90,7 +93,7 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(item.text)
+      await navigator.clipboard.writeText(displayedUserText(item))
       setCopyError(null)
       setCopied(true)
       clearTimeout(copyTimerRef.current)
@@ -170,6 +173,68 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     )
   }
 
+  function renderLink(href: string, label: ReactNode) {
+    return (
+      <a
+        href={href}
+        rel="noopener noreferrer nofollow"
+        title={href}
+        className="rounded-sm text-brand underline underline-offset-2 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        onClick={(event) => openLink(event, href)}
+        onAuxClick={(event) => event.preventDefault()}
+      >
+        {label}
+      </a>
+    )
+  }
+
+  function renderInline(parts: readonly MessageInline[], insideLink = false): ReactNode {
+    return parts.map((part, index) => {
+      if (part.kind === 'literal' || part.kind === 'escaped' || (part.kind === 'text' && insideLink)) return part.text
+      if (part.kind === 'text') {
+        return (
+          <Fragment key={index}>
+            {messageParts(part.text).map((chunk, chunkIndex) => chunk.kind === 'link'
+              ? <Fragment key={chunkIndex}>{renderLink(chunk.href, chunk.text)}</Fragment>
+              : chunk.text)}
+          </Fragment>
+        )
+      }
+      if (part.kind === 'link') {
+        return <Fragment key={index}>{renderLink(part.href, renderInline(part.children, true))}</Fragment>
+      }
+      if (!('children' in part)) return part.text
+      const Style = part.kind
+      return <Style key={index}>{renderInline(part.children, insideLink)}</Style>
+    })
+  }
+
+  function renderBody() {
+    const body: ReactNode[] = []
+    for (let index = 0; index < lines.length; index += 1) {
+      const { kind, prefix, parts } = lines[index]
+      if (kind === 'text') {
+        if (index > 0 && lines[index - 1].kind === 'text') body.push('\n')
+        body.push(<Fragment key={index}>{renderInline(parts)}</Fragment>)
+      } else if (kind === 'ul' || kind === 'ol') {
+        const items = [<li key={index}>{renderInline(parts)}</li>]
+        const first = index
+        while (lines[index + 1]?.kind === kind) {
+          index += 1
+          items.push(<li key={index}>{renderInline(lines[index].parts)}</li>)
+        }
+        body.push(kind === 'ul'
+          ? <ul key={first} className="list-disc ps-5">{items}</ul>
+          : <ol key={first} className="list-decimal ps-5" start={Number.parseInt(prefix, 10)}>{items}</ol>)
+      } else {
+        const Heading = kind
+        const size = kind === 'h1' ? 'text-lg' : kind === 'h2' ? 'text-base' : 'text-sm'
+        body.push(<Heading key={index} className={`${size} font-semibold`}>{renderInline(parts)}</Heading>)
+      }
+    }
+    return body
+  }
+
   return (
     <div className="flex flex-col items-end gap-1.5">
       {editing ? (
@@ -196,13 +261,21 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
             </Button>
           </div>
         </div>
-      ) : item.text ? (
+      ) : bodyText || browserTask !== null ? (
         <>
           <Message.Root align="end">
             <Message.Content className="gap-1">
               <Bubble.Root align="end" variant="muted" className="max-w-[85%]">
                 <Bubble.Content dir="auto" className="text-start whitespace-pre-wrap">
-                  {item.commandLabel && (
+                  {browserTask !== null ? (
+                    <>
+                      <span className="inline-block max-w-full align-baseline font-semibold text-foreground" dir="auto">
+                        <GlobeIcon className="me-1 inline size-[1em] align-[-0.125em] text-muted-foreground" aria-hidden="true" />
+                        browser
+                      </span>
+                      {browserTask && ' '}
+                    </>
+                  ) : item.commandLabel && (
                     <span
                       className="mr-1.5 inline-block rounded-sm bg-background/70 px-1.5 align-baseline font-mono text-xs text-muted-foreground"
                       dir="ltr"
@@ -210,30 +283,14 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
                       {item.commandLabel}
                     </span>
                   )}
-                  {parts.map((part, i) =>
-                    part.kind === 'link' ? (
-                      <a
-                        key={i}
-                        href={part.href}
-                        rel="noopener noreferrer nofollow"
-                        title={part.href}
-                        className="rounded-sm text-brand underline underline-offset-2 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        onClick={(event) => openLink(event, part.href)}
-                        onAuxClick={(event) => event.preventDefault()}
-                      >
-                        {part.text}
-                      </a>
-                    ) : (
-                      part.text
-                    ),
-                  )}
+                  {renderBody()}
                 </Bubble.Content>
               </Bubble.Root>
               {/* Present at rest (no shift when they show), visible on hover, focus or touch. */}
               <TooltipProvider delayDuration={400}>
                 <Message.Footer className="gap-0.5 px-0 opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 [@media(hover:none)]:opacity-100">
                   {/* A message sent by a typed command (`/skill …`) or mid-run steering cannot be revised live. */}
-                  {conversation && !readOnly && !item.commandLabel && !item.steered && (
+                  {conversation && !readOnly && browserTask === null && !item.commandLabel && !item.steered && (
                     <MessageAction
                       ref={editButtonRef}
                       label={t('conversation.editTheMessage')}

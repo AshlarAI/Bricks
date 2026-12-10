@@ -184,20 +184,16 @@ describe('the servers a project declares', () => {
 });
 
 describe('/mcp', () => {
-	it('opens the settings on the extensions section', async () => {
+	it('opens the MCP picker in the composer', async () => {
 		const action: SlashAction = { kind: 'present', present: { view: 'mcp' } };
-		const openSettings = vi.fn();
-		const open = vi.fn();
+		const openPicker = vi.fn();
 		const host = {
 			parse: async () => action,
-			openSettings,
-			open
+			openPicker,
 		} as unknown as SlashHost;
 
 		await runSlashLine('/mcp', host);
 
-		expect(openSettings).toHaveBeenCalledWith('extensions');
-		expect(open).not.toHaveBeenCalledWith('mcp', expect.anything());
-		expect(open).not.toHaveBeenCalledWith('mcp', undefined);
+		expect(openPicker).toHaveBeenCalledWith('mcp');
 	});
 });

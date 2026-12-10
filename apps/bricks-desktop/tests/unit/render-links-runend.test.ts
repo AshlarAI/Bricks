@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { renderHtml } from './react-test-utils';
 import UserMessage from '../../src/lib/features/conversation/timeline/UserMessage';
 import RunEndCard from '../../src/lib/features/conversation/timeline/RunEndCard';
+import { displayedUserText } from '../../src/lib/features/browser/command-message';
 import { Conversation, type RunEndItem, type UserItem } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, MODEL, PROJECT_ID, T0, openedSession } from './fixtures';
 import type { ApprovalRequest, Termination } from '../../src/lib/ipc/engine';
@@ -40,7 +41,37 @@ function userMessage(text: string): string {
 	return renderHtml(UserMessage, { item });
 }
 
-describe('user message: web addresses become links, the rest stays text', () => {
+describe('user message formatting and links', () => {
+	it('shows the browser command as an inline icon and omits the prepared engine instruction', () => {
+		const item: UserItem = {
+			kind: 'user',
+			id: 'browser-run',
+			text: 'Call the `Agent` tool immediately with `profile: "browser"` (keeping the inherited model and reasoning effort) and no specific URL or web task yet, so the Browser Steward spawns ready and asks the user what URL or web action they want.',
+			commandLabel: '/browser',
+			attachments: [],
+		};
+		const html = renderHtml(UserMessage, { item });
+		expect(html).toContain('lucide-globe');
+		expect(textOf(html)).toContain('browser');
+		expect(html).not.toContain('Browser Steward');
+		expect(displayedUserText(item)).toBe('/browser');
+	});
+
+	it('recovers the full browser task from stored runs even when the display label was shortened', () => {
+		const task = 'Read **the documentation** at https://example.com';
+		const text = 'Call the `Agent` tool immediately with `profile: "browser"` (keeping the inherited model and reasoning effort) to carry out this exact web task, inspect its report, and reply concisely:\n\n' + task;
+		const item: UserItem = {
+			kind: 'user', id: 'browser-run', text, commandLabel: '/browser Read', attachments: [],
+		};
+		const html = renderHtml(UserMessage, { item });
+		expect(html).toContain('<strong>the documentation</strong>');
+		expect(html).not.toContain('inherited model');
+		expect(anchorsOf(html)[0]?.href).toBe('https://example.com');
+		expect(displayedUserText(item)).toBe('/browser ' + task);
+		expect(displayedUserText({ text })).toBe('/browser ' + task);
+		expect(displayedUserText({ text: 'Quoted: ' + text })).toBe('Quoted: ' + text);
+	});
+
 	it('links an address with a query string and an ampersand, whole, and leaves the final dot out', () => {
 		const html = userMessage('Voir https://exemple.fr/recherche?q=a&lang=fr&page=2.');
 		expect(anchorsOf(html)).toEqual([
@@ -83,6 +114,19 @@ describe('user message: web addresses become links, the rest stays text', () => 
 		expect(html).toContain('text-start');
 		expect(textOf(html)).toContain('مرحبا بالعالم and plain French: ça va ?');
 		expect(anchorsOf(html)).toEqual([]);
+	});
+
+	it('renders supported Markdown as headings, emphasis, links and lists', () => {
+		const html = userMessage('# Plan\n## Détails\n### Suite\n**Important** et *utile*\n- Choix\n3. Étape\n[Site](https://example.com)');
+		expect(html).toMatch(/<h1\b[^>]*>Plan<\/h1>/);
+		expect(html).toMatch(/<h2\b[^>]*>Détails<\/h2>/);
+		expect(html).toMatch(/<h3\b[^>]*>Suite<\/h3>/);
+		expect(html).toContain('<strong>Important</strong>');
+		expect(html).toContain('<em>utile</em>');
+		expect(html).toMatch(/<ul\b[^>]*><li>Choix<\/li><\/ul>/);
+		expect(html).toMatch(/<ol\b[^>]*start="3"><li>Étape<\/li><\/ol>/);
+		expect(anchorsOf(html)[0]).toMatchObject({ href: 'https://example.com', text: 'Site' });
+		expect(anchorsOf(userMessage('[Unsafe](javascript:alert(1))'))).toEqual([]);
 	});
 });
 

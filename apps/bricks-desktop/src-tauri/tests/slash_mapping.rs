@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use bricks_agent::control::Command;
-use bricks_agent::control::slash::COMMANDS;
+use bricks_agent::control::slash::{COMMANDS, visible_commands};
 use bricks_desktop_lib::commands::slash::{slash_commands, slash_parse};
 use bricks_desktop_lib::contract::{IpcError, IpcErrorCode};
 use serde_json::{Value, json};
@@ -159,6 +159,22 @@ fn matrix() -> Vec<Case> {
             "/agents status",
             Engine(json!({"type": "list_agent_profiles", "query": "status", "page": 0})),
         ),
+        case(
+            "browser",
+            "/browser",
+            Engine(json!({
+                "type": "submit",
+                "prompt": {"blocks": [{
+                    "kind": "text",
+                    "text": concat!(
+                        "Call the `Agent` tool immediately with `profile: \"browser\"` ",
+                        "(keeping the inherited model and reasoning effort) and no specific ",
+                        "URL or web task yet, so the Browser Steward spawns ready and asks ",
+                        "the user what URL or web action they want."
+                    )
+                }]}
+            })),
+        ),
         // /skills: catalogue, paging, trust decisions
         case(
             "skills",
@@ -302,7 +318,7 @@ fn matrix() -> Vec<Case> {
             Invalid("unknown argument `all`: /context or /context details"),
         ),
         case("cost", "/cost", Pres(json!({"view": "cost"}))),
-        case("usage", "/usage", Pres(json!({"view": "cost"}))),
+        case("usage", "/usage", Pres(json!({"view": "usage_settings"}))),
         case(
             "cost",
             "/cost details",
@@ -311,7 +327,7 @@ fn matrix() -> Vec<Case> {
         case(
             "usage",
             "/usage details",
-            Pres(json!({"view": "cost_details"})),
+            Pres(json!({"view": "usage_settings"})),
         ),
         case(
             "cost",
@@ -627,10 +643,10 @@ async fn surrounding_spaces_do_not_change_the_action() {
 }
 
 #[tokio::test]
-async fn the_palette_lists_every_registry_entry_in_order() {
+async fn the_palette_lists_visible_registry_entries_in_order() {
     let list = slash_commands().await.expect("slash_commands");
-    assert_eq!(list.len(), COMMANDS.len());
-    for (info, c) in list.iter().zip(COMMANDS.iter()) {
+    assert_eq!(list.len(), visible_commands().count());
+    for (info, c) in list.iter().zip(visible_commands()) {
         assert_eq!(info.name, c.name);
         assert_eq!(
             info.aliases,

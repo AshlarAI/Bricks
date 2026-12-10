@@ -1,10 +1,9 @@
 import {
   useEffect,
   useId,
-  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
-  type ChangeEvent,
   type ClipboardEvent,
   type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -15,10 +14,21 @@ import { hintIndex } from './hints'
 import { nextPastedFilename, shouldAttachPastedText, utf8ToBase64 } from './pastedText'
 import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview'
 import { Button } from '$lib/components/ui/button'
+import { Card, CardFooter } from '$lib/components/ui/card'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
 import { Spinner } from '$lib/components/ui/spinner'
-import { Textarea } from '$lib/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '$lib/components/ui/tooltip'
+import { ArrowUpIcon, SquareIcon } from 'lucide-react'
+import AttachMenu from './AttachMenu'
+import AttachmentChip from './AttachmentChip'
+import ModelSelect from './ModelSelect'
+import { InlineComposerEditor, type InlineComposerHandle } from './InlineComposerEditor'
+import {
+  segmentsFromDraftFields,
+  slashTokenBeforeCaret,
+  summarizeSegments,
+  type ComposerSegment,
+} from './inline-tokens'
 import { app, useApp } from '$lib/state/app'
 import { ui, useUi } from '$lib/state/ui'
 import {
@@ -31,6 +41,7 @@ import {
 } from '$lib/state/conversation'
 import ChatErrorBanner from '$lib/features/conversation/ChatErrorBanner'
 import { resolveChatError, type ChatErrorView } from '$lib/features/conversation/chat-error'
+import { displayedUserText } from '$lib/features/browser/command-message'
 import { runEndSummary } from '$lib/features/conversation/runend'
 import {
   appRequestQuit,
@@ -40,34 +51,31 @@ import {
   discardDraftAttachment,
   discardSessionAttachment,
   errorMessage,
+  mcpServers,
   pathKind,
   promoteDraft,
   sessionAttachmentPaths,
+  sessionMcp,
+  skillsCatalog,
   slashParse,
 } from '$lib/ipc/client'
 import type { SlashCommandInfo } from '$lib/ipc/bindings/SlashCommandInfo'
 import type { ImportedAttachment } from '$lib/ipc/bindings/ImportedAttachment'
-import type { PromptBlock } from '$lib/ipc/engine'
-import { ArrowUpIcon, SparklesIcon, SquareIcon, XIcon } from 'lucide-react'
-import AttachMenu from './AttachMenu'
-import AttachmentChip from './AttachmentChip'
-import ModelSelect from './ModelSelect'
+import type { PromptBlock, SkillsListing } from '$lib/ipc/engine'
 import ContextGauge from '$lib/features/context/ContextGauge'
-import CommandPalette from '$lib/features/commands/CommandPalette'
+import CommandPalette, { type PaletteEntry, type QuickPaletteItem } from '$lib/features/commands/CommandPalette'
+import { mcpStatusView } from '$lib/features/session-info/format'
 import MentionPalette from './MentionPalette'
 import { QueuedMessages } from './QueuedMessages'
-import SkillPicker from './SkillPicker'
-import { selectionAfterRun, toggleSkill } from './skills'
+import { selectionAfterRun, usableSkills, type SkillChoice } from './skills'
 import { MentionFiles, useMentionFiles } from './mention-files'
 import { mentionAt, projectEntryPath, removeMention, type MentionToken } from './mentions'
 import type { ProjectFileEntry } from '$lib/ipc/bindings/ProjectFileEntry'
 import { slashRegistry, useSlashRegistry } from '$lib/features/commands/slash-registry'
 import {
-  completeLine,
-  filterCommands,
+  buildPaletteItems,
   isExactName,
   moveIndex,
-  paletteQuery,
 } from '$lib/features/commands/palette'
 import {
   HistoryCursor,
@@ -82,9 +90,6 @@ import {
 } from '$lib/features/commands/dispatch'
 import { basename, blobToBase64, extensionFor, isImagePath } from './attachments'
 import { cn } from '$lib/utils'
-
-// Browsers without CSS field-sizing get the manual height fallback below.
-const HAS_FIELD_SIZING = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')
 
 // Engine refusals of the commands this composer sends, shown near the editor.
 const REJECTION_LABELS: Record<string, string> = {
@@ -115,13 +120,24 @@ export interface ComposerSendInput {
   hasConversation: boolean
   text: string
   attachmentCount: number
+  browser?: boolean
+  hasCommandToken?: boolean
 }
 
 /** Computes send, mid-run steering inject, and slash command readiness for the composer. */
 export function composerSendState(input: ComposerSendInput) {
+  const trimmed = input.text.trimStart()
+  // `/browser` activates only when selected via Tab / menu / click (`input.browser`),
+  // never implicitly just from typing `/browser` into the text box.
+  const rawBrowserPrefix = /^\/browser(?:\s|$)/.test(trimmed)
   /** A `/` line is run by the composer, never sent as a prompt (leading spaces do not count). */
-  const isSlashLine = input.text.trimStart().startsWith('/')
-  const hasContent = input.text.trim() !== '' || input.attachmentCount > 0
+  const isSlashLine =
+    (trimmed.startsWith('/') && !rawBrowserPrefix) || Boolean(input.hasCommandToken)
+  const hasContent =
+    input.text.trim() !== '' ||
+    input.attachmentCount > 0 ||
+    Boolean(input.browser) ||
+    Boolean(input.hasCommandToken)
   const ready = input.editable && !input.sending && input.saving === 0
   const canSend = ready && !input.running && !input.importing && !input.blocked && hasContent
   const canInject =
@@ -132,7 +148,8 @@ export function composerSendState(input: ComposerSendInput) {
     input.hasConversation &&
     input.text.trim() !== '' &&
     input.attachmentCount === 0 &&
-    !isSlashLine
+    !isSlashLine &&
+    !input.browser
   const slashReady = isSlashLine && ready
   return { isSlashLine, hasContent, canSend, canInject, slashReady }
 }
@@ -232,6 +249,18 @@ export function Composer({ conversation }: ComposerProps) {
       ? app.draftFor(project.id)
       : localDraft
 
+  const currentSegments = useMemo(
+    () =>
+      segmentsFromDraftFields(
+        draft.text,
+        draft.skills,
+        Boolean(draft.browser),
+        draft.segments,
+      ),
+    [draft.text, draft.skills, draft.browser, draft.segments],
+  )
+  const segmentSummary = useMemo(() => summarizeSegments(currentSegments), [currentSegments])
+
   const draftTextRef = useRef(draft.text)
   draftTextRef.current = draft.text
 
@@ -254,10 +283,8 @@ export function Composer({ conversation }: ComposerProps) {
   // Without a conversation, these choices are used by the first send.
   const [pickedModel, setPickedModel] = useState<string | null>(null)
   const [pickedEffort, setPickedEffort] = useState<string | null>(null)
-  // Set by `/model`, `/effort` (through `ui.picker`) to open the selects.
+  // The full model and effort menu in the tray.
   const [modelOpen, setModelOpen] = useState(false)
-  /** The skills choice of the `+` menu. */
-  const [skillsOpen, setSkillsOpen] = useState(false)
 
   const hasModels = app.models.length > 0
   const selection: string | null = conversation
@@ -282,8 +309,7 @@ export function Composer({ conversation }: ComposerProps) {
   const [dragging, setDragging] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
   const rootRef = useRef<HTMLElement | null>(null)
-  const editorRef = useRef<HTMLTextAreaElement | null>(null)
-  const pendingCaretRef = useRef<number | null>(null)
+  const editorRef = useRef<InlineComposerHandle | null>(null)
 
   /** Why an attachment cannot be sent, or `null` when it can. */
   function chipError(a: DraftAttachment): string | null {
@@ -305,6 +331,8 @@ export function Composer({ conversation }: ComposerProps) {
     hasConversation: conversation !== null,
     text: draft.text,
     attachmentCount: draft.attachments.length,
+    browser: Boolean(draft.browser),
+    hasCommandToken: segmentSummary.hasCommandToken,
   })
 
   const placeholder = (() => {
@@ -553,8 +581,8 @@ export function Composer({ conversation }: ComposerProps) {
     return { blocks, promotedIds }
   }
 
-  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!editable || sending) return
+  function onPaste(e: ClipboardEvent<HTMLDivElement>): boolean {
+    if (!editable || sending) return false
     const items = Array.from(e.clipboardData?.items ?? [])
     // Large plain-text pastes (> 10,000 chars) become a `pasted.txt` file attachment.
     if (items.some((i) => i.kind === 'string' && i.type === 'text/plain')) {
@@ -565,15 +593,17 @@ export function Composer({ conversation }: ComposerProps) {
         const name = nextPastedFilename(readDraft(targetOwner).attachments.map((a) => a.name))
         const data = utf8ToBase64(plain)
         importInto(targetOwner, name, 'file', (draftId) => attachmentImportBytes(draftId, name, data))
+        return true
       }
-      return
+      return false
     }
     const image = items.find((i) => i.kind === 'file' && i.type.startsWith('image/'))
     const file = image?.getAsFile()
-    if (!file) return
+    if (!file) return false
     e.preventDefault()
     const name = file.name || `image-${Date.now()}.${extensionFor(file.type)}`
     void addImage(file, name)
+    return true
   }
 
   /**
@@ -833,7 +863,7 @@ export function Composer({ conversation }: ComposerProps) {
     try {
       await conversation.inject(text)
       const restore = cursor.end()
-      updateDraft(originOwner, () => ({ text: restore?.text ?? '' }))
+      updateDraft(originOwner, () => ({ text: restore?.text ?? '', segments: undefined }))
     } catch (e) {
       setRefusal(errorMessage(e))
     } finally {
@@ -842,8 +872,29 @@ export function Composer({ conversation }: ComposerProps) {
   }
 
   async function send() {
+    if (quickPicker) {
+      if (activeItem) pickPaletteItem(activeItem)
+      return
+    }
     setDismissedFor(null)
     setMentionDismissedFor(null)
+    const originOwner = owner
+    const currentDraft = readDraft(originOwner)
+    const currentSummary = summarizeSegments(
+      segmentsFromDraftFields(
+        currentDraft.text,
+        currentDraft.skills,
+        Boolean(currentDraft.browser),
+        currentDraft.segments,
+      ),
+    )
+    if (currentDraft.browser && !running) {
+      const task = currentSummary.browserTask
+      return runSlashDraft(task ? `/browser ${task}` : '/browser')
+    }
+    if (currentSummary.commandLine) {
+      return runSlashDraft(currentSummary.commandLine)
+    }
     if (isSlashLine) return runSlashDraft()
     if (running) return inject()
     if (!canSend) {
@@ -851,7 +902,6 @@ export function Composer({ conversation }: ComposerProps) {
       return
     }
     setRefusal(null)
-    const originOwner = owner
     const source = readDraft(originOwner)
     const text = source.text.trim()
     const skills = [...source.skills]
@@ -962,6 +1012,8 @@ export function Composer({ conversation }: ComposerProps) {
         text: awaiting.restore,
         attachments: [],
         skills: nextSkills,
+        browser: false,
+        segments: undefined,
       })
     } else if (awaitingConv.draft.text === awaiting.text) {
       for (const a of awaitingConv.draft.attachments) revoke(a)
@@ -970,9 +1022,11 @@ export function Composer({ conversation }: ComposerProps) {
         attachments: [],
         draftId: undefined,
         skills: nextSkills,
+        browser: false,
+        segments: undefined,
       })
     } else if (!chosenRefused) {
-      awaitingConv.setDraft({ skills: nextSkills })
+      awaitingConv.setDraft({ skills: nextSkills, browser: false })
     }
   }, [awaiting, awaitingConv, awaitingLastRejection, awaitingLastSkill, awaitingRunsSize])
 
@@ -1066,15 +1120,16 @@ export function Composer({ conversation }: ComposerProps) {
 
   // ─── `/` lines ────────────────────────────────────────────────────────────
 
-  /** Runs the `/` line of the draft. The engine parses it; nothing is sent as a prompt. */
-  async function runSlashDraft() {
+  /** Runs a `/` command line of the draft. The engine parses it; nothing is sent as a prompt. */
+  async function runSlashDraft(explicitLine?: string) {
     if (!editable || sending || saving > 0) return
     setRefusal(null)
     const originOwner = owner
     const sentText = readDraft(originOwner).text
+    const lineToRun = explicitLine ?? sentText.trim()
     setSending(true)
     try {
-      const outcome = await runSlashLine(sentText.trim(), slashHost)
+      const outcome = await runSlashLine(lineToRun, slashHost)
       settleSlash(outcome, sentText, originOwner)
     } finally {
       setSending(false)
@@ -1089,7 +1144,11 @@ export function Composer({ conversation }: ComposerProps) {
         return
       case 'done': {
         // The line is consumed: a draft kept aside while browsing history comes back.
-        updateDraft(originOwner, () => ({ text: cursor.end()?.text ?? '' }))
+        updateDraft(originOwner, () => ({
+          text: cursor.end()?.text ?? '',
+          browser: false,
+          segments: undefined,
+        }))
         return
       }
       case 'sent': {
@@ -1111,9 +1170,9 @@ export function Composer({ conversation }: ComposerProps) {
         if (watch.kind === 'compact') setCompactWatch({ sessionId, sentAt })
         const targetConv = app.conversations.get(sessionId)
         if (targetConv) {
-          targetConv.setDraft({ text: restore ?? '' })
+          targetConv.setDraft({ text: restore ?? '', browser: false, segments: undefined })
         } else {
-          updateDraft(originOwner, () => ({ text: restore ?? '' }))
+          updateDraft(originOwner, () => ({ text: restore ?? '', browser: false, segments: undefined }))
         }
       }
     }
@@ -1171,6 +1230,7 @@ export function Composer({ conversation }: ComposerProps) {
       }
       return { blocks: draft.attachments.map(toBlock) }
     },
+    draftSkills: () => readDraft(owner).skills,
     resume: (sessionId) => app.resumeSession(sessionId),
     showChanges() {
       // The right panel's visibility is owned by the shell: see the report.
@@ -1184,27 +1244,21 @@ export function Composer({ conversation }: ComposerProps) {
     quit: requestQuit,
   }
 
-  // ─── Skills for the next message ──────────────────────────────────────────
+  // ─── Skills & inline tokens for the next message ───────────────────────────
 
-  function openSkills() {
-    setRefusal(null)
-    if (paletteOpen) setDismissedFor(draft.text)
-    if (mentionOpen) setMentionDismissedFor(draft.text)
-    setSkillsOpen(true)
-  }
-
-  function closeSkills(restoreFocus = true) {
-    setSkillsOpen(false)
-    if (restoreFocus) editorRef.current?.focus()
-  }
-
-  /** Adds a skill to the next message, or removes it when already chosen (no file is touched). */
-  function chooseSkill(name: string) {
-    updateDraft(owner, (curr) => ({ skills: toggleSkill(curr.skills, name) }))
-  }
-
-  function removeSkill(name: string) {
-    updateDraft(owner, (curr) => ({ skills: curr.skills.filter((n) => n !== name) }))
+  /** Selects the Browser Steward token inline at the caret (from `/` or `+` menu). */
+  function pickBrowserFromPalette() {
+    if (slashMatch) {
+      editorRef.current?.replaceBackwardWithToken(slashMatch.length, 'browser', 'browser')
+    } else {
+      editorRef.current?.insertTokenAtCaret('browser', 'browser')
+    }
+    setPaletteIndex(0)
+    setDismissedFor(null)
+    setMentionDismissedFor(null)
+    requestAnimationFrame(() => {
+      editorRef.current?.focus()
+    })
   }
 
   // ─── Palette `/` ──────────────────────────────────────────────────────────
@@ -1212,17 +1266,48 @@ export function Composer({ conversation }: ComposerProps) {
   /** The palette hides after Esc until the draft changes. */
   const [dismissedFor, setDismissedFor] = useState<string | null>(null)
   const [paletteIndex, setPaletteIndex] = useState(0)
+  const [textBeforeCaret, setTextBeforeCaret] = useState(draft.text)
+  const [quickPicker, setQuickPicker] = useState<{
+    kind: 'model' | 'mcp'
+    beforeCaret: string | null
+    modelItems: QuickPaletteItem[]
+  } | null>(null)
+  const [mcpChoices, setMcpChoices] = useState<{
+    status: 'loading' | 'ready' | 'error'
+    items: QuickPaletteItem[]
+    error?: string
+  }>({ status: 'loading', items: [] })
+  const convSkillsListing = useConversation(conversation, (c) => c.skillsListing)
+  const [catalogListing, setCatalogListing] = useState<SkillsListing | null>(null)
+  const paletteSkillsSeqRef = useRef(0)
+  const paletteSkillsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const paletteSkillsFetchedForRef = useRef<string | null>(null)
 
+  const effectiveTextBeforeCaret =
+    draft.segments === undefined ? draft.text : textBeforeCaret
   const slashCommands = registryState.status === 'ready' ? registryState.commands : null
-  const paletteName = paletteQuery(draft.text.trimStart())
-  const paletteItems: SlashCommandInfo[] = slashCommands
-    ? filterCommands(slashCommands, paletteName ?? '')
+  const paletteCommands = useMemo(
+    () => (slashCommands ?? []).filter((cmd) => cmd.name !== 'skill'),
+    [slashCommands],
+  )
+  const slashMatch = editable ? slashTokenBeforeCaret(effectiveTextBeforeCaret) : null
+  const paletteName = slashMatch ? slashMatch.query : null
+  const activeSkillsListing = conversation
+    ? (convSkillsListing?.listing ?? null)
+    : catalogListing
+  const usablePaletteSkills: SkillChoice[] = activeSkillsListing
+    ? usableSkills(activeSkillsListing.entries)
     : []
-  const paletteOpen = !skillsOpen && paletteName !== null && editable && dismissedFor !== draft.text
+  const paletteItems: PaletteEntry[] = quickPicker?.kind === 'model'
+    ? quickPicker.modelItems
+    : quickPicker?.kind === 'mcp'
+      ? mcpChoices.items
+      : buildPaletteItems(paletteCommands, usablePaletteSkills, paletteName ?? '')
+  const paletteOpen = editable && (quickPicker !== null || (paletteName !== null && dismissedFor !== draft.text))
   const activeIndex = Math.min(paletteIndex, Math.max(paletteItems.length - 1, 0))
-  const activeCommand: SlashCommandInfo | undefined = paletteItems[activeIndex]
+  const activeItem: PaletteEntry | undefined = paletteItems[activeIndex]
   const paletteListShown =
-    paletteOpen && registryState.status === 'ready' && paletteItems.length > 0
+    paletteOpen && (quickPicker !== null || registryState.status === 'ready' || usablePaletteSkills.length > 0) && paletteItems.length > 0
 
   // ─── `@` mentions ────────────────────────────────────────────────────────
 
@@ -1232,8 +1317,11 @@ export function Composer({ conversation }: ComposerProps) {
   /** The `@` popover hides after Esc until the draft changes. */
   const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null)
 
-  const mention: MentionToken | null = editable ? mentionAt(draft.text, caret) : null
-  const mentionOpen = !skillsOpen && mention !== null && !paletteOpen && mentionDismissedFor !== draft.text
+  const effectiveCaret = draft.segments === undefined ? draft.text.length : caret
+  const mention: MentionToken | null = editable
+    ? mentionAt(effectiveTextBeforeCaret, effectiveTextBeforeCaret.length)
+    : null
+  const mentionOpen = mention !== null && !paletteOpen && mentionDismissedFor !== draft.text
   const mentionActiveIndex = Math.min(mentionIndex, Math.max(filesState.items.length - 1, 0))
   const mentionActive: ProjectFileEntry | undefined = filesState.items[mentionActiveIndex]
 
@@ -1242,47 +1330,126 @@ export function Composer({ conversation }: ComposerProps) {
   const popupShown = paletteOpen ? paletteListShown : mentionOpen && filesState.items.length > 0
   const popupActive = paletteOpen ? activeIndex : mentionActiveIndex
 
-  /** Puts the caret at `pos` once the text is rendered. */
-  function moveCaret(pos: number) {
-    setCaret(pos)
-    pendingCaretRef.current = pos
-    queueMicrotask(() => {
-      if (pendingCaretRef.current === pos) {
-        const el = editorRef.current
-        if (el && el.value.length >= pos) {
-          el.setSelectionRange(pos, pos)
-          pendingCaretRef.current = null
-        }
-      }
-    })
-  }
-
-  useLayoutEffect(() => {
-    const pos = pendingCaretRef.current
-    if (pos === null) return
-    pendingCaretRef.current = null
-    const el = editorRef.current
-    if (el) el.setSelectionRange(pos, pos)
-  }, [draft.text])
-
-  /** Keeps the caret state in step with the editor (typing, arrows, clicks). */
-  function syncCaret() {
-    const el = editorRef.current
-    if (el) setCaret(el.selectionStart)
-  }
-
-  /** Completes the name of a command (Tab, Enter on an incomplete name, or a click). */
-  function completeWith(cmd: SlashCommandInfo) {
-    const nextText = completeLine(cmd)
-    updateDraft(owner, () => ({ text: nextText }))
+  /** Inserts an inline bold command link token right where `/...` was typed. */
+  function pickCommandFromPalette(cmd: SlashCommandInfo) {
+    if (slashMatch) {
+      editorRef.current?.replaceBackwardWithToken(slashMatch.length, 'command', cmd.name)
+    } else {
+      editorRef.current?.insertTokenAtCaret('command', cmd.name)
+    }
     setPaletteIndex(0)
     setDismissedFor(null)
-    moveCaret(nextText.length)
+  }
+
+  /** Inserts an inline bold skill token right where `/...` was typed. */
+  function pickSkillFromPalette(name: string) {
+    if (slashMatch) {
+      editorRef.current?.replaceBackwardWithToken(slashMatch.length, 'skill', name)
+    } else {
+      editorRef.current?.insertTokenAtCaret('skill', name)
+    }
+    setPaletteIndex(0)
+    setDismissedFor(null)
+  }
+
+  function openQuickPicker(kind: 'model' | 'mcp', beforeCaret: string | null) {
+    setPaletteIndex(0)
+    if (kind === 'mcp') setMcpChoices({ status: 'loading', items: [] })
+    const recent = kind === 'model' ? app.recentModels : []
+    const models = kind === 'model' && recent.length === 0 && choice ? [choice] : recent
+    const modelItems = models.map((model, index): QuickPaletteItem => ({
+      kind: 'model',
+      value: model.selection,
+      name: model.name,
+      detail: model.provider,
+      shortcut: index + 1,
+    }))
+    setQuickPicker({ kind, beforeCaret, modelItems })
     editorRef.current?.focus()
   }
 
+  function dismissQuickPicker() {
+    setQuickPicker(null)
+    setDismissedFor(draft.text)
+  }
+
+  function pickPaletteItem(item: PaletteEntry) {
+    if ('value' in item) {
+      const beforeCaret = quickPicker?.beforeCaret
+      const caret = editorRef.current?.getSelectionRange()
+      if (beforeCaret != null && (!caret || caret.start !== caret.end || caret.textBeforeCaret !== beforeCaret)) {
+        dismissQuickPicker()
+        return
+      }
+      const deleteChars = beforeCaret == null ? 0 : (slashTokenBeforeCaret(beforeCaret)?.length ?? 0)
+      dismissQuickPicker()
+      if (item.kind === 'model') {
+        if (deleteChars) editorRef.current?.replaceBackwardWithText(deleteChars, '')
+        void pickModel(item.value, null)
+      } else {
+        editorRef.current?.replaceBackwardWithText(deleteChars, `mcp:${item.value} `)
+      }
+      return
+    }
+    if (item.kind === 'skill') {
+      pickSkillFromPalette(item.skill.name)
+      return
+    }
+    if (item.cmd.name === 'browser') {
+      pickBrowserFromPalette()
+      return
+    }
+    if (item.cmd.name === 'model' || item.cmd.name === 'mcp') {
+      const caret = editorRef.current?.getSelectionRange()
+      if (caret && caret.start !== caret.end) return
+      openQuickPicker(item.cmd.name, caret?.textBeforeCaret ?? effectiveTextBeforeCaret)
+      return
+    }
+    if (item.cmd.name === 'usage') {
+      if (slashMatch) editorRef.current?.replaceBackwardWithText(slashMatch.length, '')
+      ui.openSettings('usage')
+      return
+    }
+    pickCommandFromPalette(item.cmd)
+  }
+
+  function onQuickPickerKey(e: ReactKeyboardEvent<HTMLDivElement>): boolean {
+    if (!quickPicker) return false
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      dismissQuickPicker()
+      return true
+    }
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      setPaletteIndex(moveIndex(activeIndex, e.key === 'ArrowDown' ? 1 : -1, paletteItems.length))
+      return true
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return false
+    if (e.key === 'Tab' && (e.shiftKey || !activeItem)) {
+      dismissQuickPicker()
+      return false
+    }
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+      e.preventDefault()
+      if (activeItem) pickPaletteItem(activeItem)
+      return true
+    }
+    if (quickPicker.kind === 'model') {
+      const slot = /^[123]$/.test(e.key) ? e.key : e.shiftKey ? undefined : /^Digit([123])$/.exec(e.code)?.[1]
+      const item = slot ? quickPicker.modelItems[Number(slot) - 1] : undefined
+      if (item) {
+        e.preventDefault()
+        pickPaletteItem(item)
+        return true
+      }
+    }
+    return false
+  }
+
   /** Keys handled while the palette is open. Returns true when the key was used. */
-  function onPaletteKey(e: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
+  function onPaletteKey(e: ReactKeyboardEvent<HTMLDivElement>): boolean {
     const count = paletteItems.length
     switch (e.key) {
       case 'ArrowDown':
@@ -1292,20 +1459,40 @@ export function Composer({ conversation }: ComposerProps) {
         setPaletteIndex(moveIndex(activeIndex, e.key === 'ArrowDown' ? 1 : -1, count))
         return true
       case 'Tab': {
-        const cmd = activeCommand
-        if (!cmd || e.shiftKey) return false
+        const item = activeItem
+        if (!item || e.shiftKey) return false
         e.preventDefault()
-        completeWith(cmd)
+        pickPaletteItem(item)
         return true
       }
       case 'Enter': {
-        const cmd = activeCommand
-        // A complete name runs the command (the normal Enter path); an incomplete one is completed first.
-        if (!cmd || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return false
-        if (isExactName(paletteName ?? '', cmd)) return false
-        e.preventDefault()
-        completeWith(cmd)
-        return true
+        const item = activeItem
+        if (!item || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return false
+        if (item.kind === 'command') {
+          if (item.cmd.name === 'model' || item.cmd.name === 'mcp' || item.cmd.name === 'usage') {
+            e.preventDefault()
+            pickPaletteItem(item)
+            return true
+          }
+          if (item.cmd.name === 'browser') {
+            // `browser` requires explicit Tab or click selection; typing `/browser` + Enter sends plain text.
+            if (isExactName(paletteName ?? '', item.cmd)) return false
+            e.preventDefault()
+            pickBrowserFromPalette()
+            return true
+          }
+          // A complete name runs the command (the normal Enter path); an incomplete one turns into an inline token.
+          if (isExactName(paletteName ?? '', item.cmd)) return false
+          e.preventDefault()
+          pickPaletteItem(item)
+          return true
+        }
+        if (item.kind === 'skill') {
+          e.preventDefault()
+          pickSkillFromPalette(item.skill.name)
+          return true
+        }
+        return false
       }
       case 'Escape':
         e.preventDefault()
@@ -1334,12 +1521,15 @@ export function Composer({ conversation }: ComposerProps) {
     if (!token || !root || !editable || sending) return
     const targetOwner = owner
     const current = readDraft(targetOwner)
-    const next = removeMention(current.text, token)
-    updateDraft(targetOwner, () => ({ text: next.text }))
+    if (current.segments !== undefined) {
+      editorRef.current?.replaceBackwardWithText(token.end - token.start, '')
+    } else {
+      const next = removeMention(current.text, token)
+      updateDraft(targetOwner, () => ({ text: next.text, segments: undefined }))
+    }
     setMentionIndex(0)
     setDismissedFor(null)
     setMentionDismissedFor(null)
-    moveCaret(next.caret)
     const path = projectEntryPath(root.path, entry.path)
     let found: 'file' | 'folder' | 'missing'
     try {
@@ -1366,7 +1556,7 @@ export function Composer({ conversation }: ComposerProps) {
   }
 
   /** Keys handled while the `@` popover is open. Returns true when the key was used. */
-  function onMentionKey(e: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
+  function onMentionKey(e: ReactKeyboardEvent<HTMLDivElement>): boolean {
     if (e.ctrlKey && e.key.toLowerCase() === 'r') {
       e.preventDefault()
       refreshMentions()
@@ -1410,7 +1600,7 @@ export function Composer({ conversation }: ComposerProps) {
   function historyEntries(): string[] {
     const out: string[] = []
     for (const item of conversation?.items ?? []) {
-      if (item.kind === 'user' && item.text.trim() !== '') out.push(item.text)
+      if (item.kind === 'user' && item.text.trim() !== '') out.push(displayedUserText(item))
     }
     // A send whose run has not started yet is not in the timeline.
     if (awaiting && conversation && awaiting.sessionId === conversation.sessionId) {
@@ -1420,13 +1610,14 @@ export function Composer({ conversation }: ComposerProps) {
   }
 
   /** ↑ / ↓ recall earlier prompts. Returns true when the key was used. */
-  function recall(e: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
-    const el = editorRef.current
-    if (!el) return false
+  function recall(e: ReactKeyboardEvent<HTMLDivElement>): boolean {
+    const sel = editorRef.current?.getSelectionRange()
+    const start = sel ? sel.start : effectiveCaret
+    const end = sel ? sel.end : effectiveCaret
     const caretState = {
       text: draft.text,
-      selectionStart: el.selectionStart,
-      selectionEnd: el.selectionEnd,
+      selectionStart: start,
+      selectionEnd: end,
       browsing: cursor.browsing,
     }
     const next =
@@ -1439,31 +1630,40 @@ export function Composer({ conversation }: ComposerProps) {
           : null
     if (next === null) return false
     e.preventDefault()
-    updateDraft(owner, () => ({ text: next }))
-    moveCaret(next.length)
+    updateDraft(owner, () => ({ text: next, segments: undefined }))
+    setTextBeforeCaret(next)
+    setCaret(next.length)
+    queueMicrotask(() => editorRef.current?.setCaretToEnd())
     return true
   }
 
   // ─── Keyboard and editor ──────────────────────────────────────────────────
 
-  function onEditorChange(e: ChangeEvent<HTMLTextAreaElement>) {
-    const value = e.currentTarget.value
-    const nextCaret = e.currentTarget.selectionStart
-    updateDraft(owner, () => ({ text: value }))
+  function onSegmentsChange(
+    nextSegments: ComposerSegment[],
+    caretInfo: { start: number; end: number; textBeforeCaret: string },
+  ) {
+    const nextSummary = summarizeSegments(nextSegments)
+    updateDraft(owner, () => ({
+      text: nextSummary.plainText,
+      skills: nextSummary.skills,
+      browser: nextSummary.browser,
+      segments: nextSegments,
+    }))
     setPaletteIndex(0)
+    setQuickPicker(null)
     setMentionIndex(0)
     setDismissedFor(null)
     setMentionDismissedFor(null)
-    if (skillsOpen) setSkillsOpen(false)
-    setCaret(nextCaret)
-    // Typing `/` opens the palette: a list that failed to load is asked again then.
-    if (value === '/') void slashRegistry.load()
+    setCaret(caretInfo.start)
+    setTextBeforeCaret(caretInfo.textBeforeCaret)
+    if (slashTokenBeforeCaret(caretInfo.textBeforeCaret)) void slashRegistry.load()
   }
 
   /** Enter sends (Cmd/Ctrl+Enter too); Shift+Enter is a newline; IME composition is left alone. */
-  function onKeyDown(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+  function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
-    if (paletteOpen && onPaletteKey(e)) return
+    if (quickPicker ? onQuickPickerKey(e) : paletteOpen && onPaletteKey(e)) return
     if (mentionOpen && onMentionKey(e)) return
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) recall(e)
@@ -1486,11 +1686,11 @@ export function Composer({ conversation }: ComposerProps) {
     if (saved) updateDraftFor(saved.owner, setLocalDraft, () => ({ text: saved.text }))
     setDismissedFor(null)
     setMentionDismissedFor(null)
-    setSkillsOpen(false)
+    setQuickPicker(null)
     // A new conversation's text: the caret is at its end until the editor reports otherwise.
     setCaret(draftTextRef.current.length)
     editorRef.current?.focus()
-  }, [sessionId, cursor])
+  }, [sessionId, project?.id, cursor])
 
   // « Nouvelle conversation » (any entry point) asks the composer for focus.
   const composerFocus = app.composerFocus
@@ -1502,12 +1702,83 @@ export function Composer({ conversation }: ComposerProps) {
   // Searches the project files for the text after `@` while the popover is open.
   const mentionQuery = mentionOpen && mention ? mention.query : null
   const projectId = project?.id ?? null
+  const quickPickerKind = quickPicker?.kind
+  useEffect(() => {
+    if (quickPicker?.kind !== 'mcp') return
+    let active = true
+    const request: Promise<QuickPaletteItem[]> = sessionId
+      ? sessionMcp(sessionId).then((servers) => servers
+          .filter((server) => server.status === 'Connected' || server.status.startsWith('not connected yet'))
+          .map((server) => ({
+            kind: 'mcp',
+            value: server.name,
+            name: server.name,
+            detail: mcpStatusView(server.status).label,
+          })))
+      : mcpServers(projectId).then(({ servers }) => servers.filter((server) => server.active).map((server) => ({
+          kind: 'mcp',
+          value: server.name,
+          name: server.name,
+          detail: t('sessionInfo.enabled'),
+        })))
+    void request.then(
+      (items) => { if (active) setMcpChoices({ status: 'ready', items }) },
+      (error: unknown) => { if (active) setMcpChoices({ status: 'error', items: [], error: errorMessage(error) }) },
+    )
+    return () => { active = false }
+  }, [quickPicker, sessionId, projectId])
+
   useEffect(() => {
     if (mentionQuery === null || projectId === null) return
     files.search(projectId, mentionQuery)
   }, [files, projectId, mentionQuery])
 
-  // `/model` and `/effort` open their select (the request is consumed here).
+  // Clear cached catalog skills when switching projects.
+  useEffect(() => {
+    setCatalogListing(null)
+    paletteSkillsFetchedForRef.current = null
+  }, [projectId])
+
+  // Fetch/refresh usable skills when the `/` palette is open (debounced on non-empty query).
+  useEffect(() => {
+    if (!paletteOpen || quickPickerKind) {
+      clearTimeout(paletteSkillsTimerRef.current)
+      paletteSkillsSeqRef.current += 1
+      paletteSkillsFetchedForRef.current = null
+      return
+    }
+    const query = (paletteName ?? '').trim()
+    const currentListing = conversation ? (convSkillsListing?.listing ?? null) : catalogListing
+    const isTruncated = currentListing ? currentListing.total > currentListing.entries.length : false
+    const alreadyFetchedAll =
+      paletteSkillsFetchedForRef.current === '' && currentListing !== null && !isTruncated
+    if (alreadyFetchedAll && query !== '') return
+    if (paletteSkillsFetchedForRef.current === query && currentListing !== null) return
+
+    clearTimeout(paletteSkillsTimerRef.current)
+    const delay = paletteSkillsFetchedForRef.current === null || query === '' ? 0 : 200
+    paletteSkillsTimerRef.current = setTimeout(() => {
+      const mine = ++paletteSkillsSeqRef.current
+      paletteSkillsFetchedForRef.current = query
+      if (conversation) {
+        void app.command(conversation.sessionId, { type: 'list_skills', query }).catch(() => {})
+        return
+      }
+      void skillsCatalog(projectId, query, 0, false)
+        .then((catalog) => {
+          if (mine === paletteSkillsSeqRef.current && catalog?.listing) {
+            setCatalogListing(catalog.listing)
+          }
+        })
+        .catch(() => {})
+    }, delay)
+
+    return () => {
+      clearTimeout(paletteSkillsTimerRef.current)
+    }
+  }, [paletteOpen, quickPickerKind, paletteName, conversation, projectId, catalogListing, convSkillsListing])
+
+  // Slash commands submitted as a full line request a picker through the UI store.
   const picker = uiStore.picker
   useEffect(() => {
     if (picker === null) return
@@ -1516,8 +1787,8 @@ export function Composer({ conversation }: ComposerProps) {
       setRefusal(t('composer.chooseAProjectAndAModel'))
       return
     }
-    if (picker === 'model') {
-      setModelOpen(true)
+    if (picker === 'model' || picker === 'mcp') {
+      openQuickPicker(picker, null)
       return
     }
     if (!choice || choice.profiles.length === 0) {
@@ -1527,13 +1798,15 @@ export function Composer({ conversation }: ComposerProps) {
     setModelOpen(true)
   }, [picker, editable, choice, uiStore])
 
-  // Manual auto-grow where CSS field-sizing is missing (the class handles the rest).
-  useLayoutEffect(() => {
-    const el = editorRef.current
-    if (!el || HAS_FIELD_SIZING) return
-    el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
-  }, [draft.text])
+  const paletteLabels = quickPicker?.kind === 'mcp' ? {
+    label: t('commands.chooseMcp'),
+    loading: t('sessionInfo.loadingMcpServers'),
+    empty: t('sessionInfo.noMcpServerForThisProject'),
+  } : quickPicker?.kind === 'model' ? {
+    label: t('commands.chooseRecentModel'),
+    loading: '',
+    empty: t('composer.noModelConfigured'),
+  } : undefined
 
   return (
     <>
@@ -1581,9 +1854,9 @@ export function Composer({ conversation }: ComposerProps) {
             />
           )}
 
-          <div
+          <Card
             className={cn(
-              'relative z-10 mx-1 mt-1 flex flex-col rounded-xl border border-border bg-card shadow-composer transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-md',
+              'relative z-10 mx-1 mt-1 flex flex-col rounded-xl gap-0 border-border py-0 shadow-composer transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-md',
               dragging && 'border-ring bg-element-hover',
             )}
           >
@@ -1592,10 +1865,11 @@ export function Composer({ conversation }: ComposerProps) {
                 id={paletteId}
                 items={paletteItems}
                 activeIndex={activeIndex}
-                status={registryState.status}
-                error={registryState.status === 'error' ? registryState.message : ''}
-                query={paletteName ?? ''}
-                onPick={completeWith}
+                status={quickPicker?.kind === 'mcp' ? mcpChoices.status : quickPicker ? 'ready' : registryState.status}
+                error={quickPicker?.kind === 'mcp' ? mcpChoices.error : registryState.status === 'error' ? registryState.message : ''}
+                query={quickPicker ? '' : (paletteName ?? '')}
+                labels={paletteLabels}
+                onPick={pickPaletteItem}
                 onHover={setPaletteIndex}
               />
             )}
@@ -1611,16 +1885,6 @@ export function Composer({ conversation }: ComposerProps) {
                 onPick={(entry) => void attachEntry(entry)}
                 onHover={setMentionIndex}
                 onRefresh={refreshMentions}
-              />
-            )}
-
-            {skillsOpen && (
-              <SkillPicker
-                conversation={conversation}
-                projectId={project?.id ?? null}
-                selected={draft.skills}
-                onToggle={chooseSkill}
-                onClose={closeSkills}
               />
             )}
 
@@ -1647,151 +1911,124 @@ export function Composer({ conversation }: ComposerProps) {
               </ul>
             )}
 
-            {draft.skills.length > 0 && (
-              <ul
-                className={cn('flex flex-wrap gap-1.5 px-3 pt-2.5', running ? 'pr-20' : 'pr-12')}
-                aria-label={t('composer.skillsForTheNextMessage')}
-              >
-                {draft.skills.map((name) => (
-                  <li
-                    key={name}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-transparent bg-muted/60 py-1 pr-1 pl-1.5 text-sm"
-                  >
-                    <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 max-w-56 truncate font-mono text-xs" title={name}>
-                      {name}
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t('composer.removeSkill', { name })}
-                      onClick={() => removeSkill(name)}
-                    >
-                      <XIcon aria-hidden="true" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
             {saving > 0 && (
               <p className="px-4 pt-2 text-xs text-muted-foreground" role="status">
                 {t('composer.copyingAttachments')}
               </p>
             )}
 
-            <Textarea
-              ref={editorRef}
-              rows={1}
-              value={draft.text}
-              onChange={onEditorChange}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              disabled={!editable}
-              readOnly={sending}
-              placeholder={placeholder}
-              aria-label={t('composer.message')}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-haspopup="listbox"
-              aria-expanded={paletteOpen || mentionOpen}
-              aria-controls={popupShown && popupId ? popupId : undefined}
-              aria-activedescendant={popupShown && popupId ? `${popupId}-opt-${popupActive}` : undefined}
-              onKeyUp={syncCaret}
-              onClick={syncCaret}
-              onSelect={syncCaret}
-              dir="auto"
-              className={cn(
-                'max-h-[200px] min-h-[44px] resize-none overflow-y-auto rounded-xl border-0 bg-transparent py-3 pl-4 text-ui leading-[1.55] text-start shadow-none focus-visible:ring-0 dark:bg-transparent',
-                running ? 'pr-20' : 'pr-12',
-              )}
-            />
+            <div dir="auto" className="relative">
+              <InlineComposerEditor
+                ref={editorRef}
+                segments={currentSegments}
+                disabled={!editable}
+                readOnly={sending}
+                placeholder={placeholder}
+                ariaLabel={t('composer.message')}
+                ariaAutocomplete="list"
+                ariaHaspopup="listbox"
+                ariaExpanded={paletteOpen || mentionOpen}
+                ariaControls={popupShown && popupId ? popupId : undefined}
+                ariaActivedescendant={popupShown && popupId ? `${popupId}-opt-${popupActive}` : undefined}
+                className={cn('text-start', running ? 'pr-20' : 'pr-12')}
+                onSegmentsChange={onSegmentsChange}
+                onCaretMove={(caretInfo) => {
+                  if (quickPicker?.beforeCaret != null && (
+                    caretInfo.start !== caretInfo.end || quickPicker.beforeCaret !== caretInfo.textBeforeCaret
+                  )) {
+                    dismissQuickPicker()
+                  }
+                  setCaret(caretInfo.start)
+                  setTextBeforeCaret(caretInfo.textBeforeCaret)
+                }}
+                onKeyDown={onKeyDown}
+                onPasteTextOrImage={onPaste}
+              />
 
-            {/* Send or stop: action buttons in the card's top right corner. */}
-            <div className="absolute top-2 right-2 flex items-center gap-1">
-              {running ? (
-                <>
+              <div className="absolute top-0 right-2 flex h-11 items-center gap-1">
+                {running ? (
+                  <>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="icon-compact"
+                          className="size-7 rounded-lg border-border bg-background p-0 text-foreground shadow-none hover:bg-element-hover disabled:border-transparent disabled:text-muted-foreground"
+                          aria-label={isSlashLine ? t('composer.sendMessage') : t('composer.sendSteeringMessage')}
+                          disabled={isSlashLine ? !slashReady : !canInject}
+                          onClick={() => void (isSlashLine ? send() : inject())}
+                        >
+                          <ArrowUpIcon className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        {isSlashLine ? t('common.send') : t('composer.sendSteeringMessage')}
+                      </TooltipContent>
+                    </Tooltip>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="icon-compact"
+                          className="size-7 rounded-lg border-border bg-background p-0 text-foreground shadow-none hover:bg-element-hover"
+                          aria-label={t('composer.stopGenerating')}
+                          title={t('common.stop')}
+                          onClick={() => void cancel()}
+                        >
+                          <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">{t('common.stop')}</TooltipContent>
+                    </Tooltip>
+                  </>
+                ) : (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
                         variant="outline"
                         size="icon-compact"
                         className="size-7 rounded-lg border-border bg-background p-0 text-foreground shadow-none hover:bg-element-hover disabled:border-transparent disabled:text-muted-foreground"
-                        aria-label={isSlashLine ? t('composer.sendMessage') : t('composer.sendSteeringMessage')}
-                        disabled={isSlashLine ? !slashReady : !canInject}
-                        onClick={() => void (isSlashLine ? send() : inject())}
+                        aria-label={t('composer.sendMessage')}
+                        disabled={!canSend && !slashReady}
+                        onClick={() => void send()}
                       >
                         <ArrowUpIcon className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
                       </Button>
                     </TooltipTrigger>
-                    <TooltipContent side="top">
-                      {isSlashLine ? t('common.send') : t('composer.sendSteeringMessage')}
-                    </TooltipContent>
+                    <TooltipContent side="top">{t('common.send')}</TooltipContent>
                   </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="outline"
-                        size="icon-compact"
-                        className="size-7 rounded-lg border-border bg-background p-0 text-foreground shadow-none hover:bg-element-hover"
-                        aria-label={t('composer.stopGenerating')}
-                        title={t('common.stop')}
-                        onClick={() => void cancel()}
-                      >
-                        <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top">{t('common.stop')}</TooltipContent>
-                  </Tooltip>
-                </>
-              ) : (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="icon-compact"
-                      className="size-7 rounded-lg border-border bg-background p-0 text-foreground shadow-none hover:bg-element-hover disabled:border-transparent disabled:text-muted-foreground"
-                      aria-label={t('composer.sendMessage')}
-                      disabled={!canSend && !slashReady}
-                      onClick={() => void send()}
-                    >
-                      <ArrowUpIcon className="size-3.5" strokeWidth={2.5} aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{t('common.send')}</TooltipContent>
-                </Tooltip>
-              )}
+                )}
+              </div>
             </div>
-          </div>
 
-          {/* The tray, attached under the card. */}
-          <div className="mx-5 flex flex-wrap items-center gap-1.5 rounded-b-xl border border-t-0 border-border bg-panel-input px-2 pt-2 pb-1.5">
-            <AttachMenu
-              disabled={!editable || sending}
-              onPick={(paths, kind) => addPicked(paths, kind === 'folder')}
-              onError={(message) => setRefusal(message)}
-              onSkills={openSkills}
-            />
-            <ModelSelect
-              open={modelOpen}
-              onOpenChange={setModelOpen}
-              value={selection}
-              level={effortEffective}
-              models={app.models}
-              disabled={!editable}
-              rejectedAt={
-                conversation?.lastRejection &&
-                (conversation.lastRejection.command === 'set_model' ||
-                  conversation.lastRejection.command === 'set_reasoning')
-                  ? conversation.lastRejection.at
-                  : null
-              }
-              onPick={pickModel}
-            />
-            <div className="ml-auto flex items-center gap-1.5">
-              <ContextGauge conversation={conversation} />
-            </div>
-          </div>
+            <CardFooter className="flex-wrap gap-1.5 rounded-b-[inherit] border-t border-border bg-panel-input px-3 py-1.5 [.border-t]:pt-1.5">
+              <AttachMenu
+                disabled={!editable || sending}
+                onPick={(paths, kind) => addPicked(paths, kind === 'folder')}
+                onError={(message) => setRefusal(message)}
+                onBrowser={pickBrowserFromPalette}
+              />
+              <ModelSelect
+                open={modelOpen}
+                onOpenChange={setModelOpen}
+                value={selection}
+                level={effortEffective}
+                models={app.models}
+                disabled={!editable}
+                rejectedAt={
+                  conversation?.lastRejection &&
+                  (conversation.lastRejection.command === 'set_model' ||
+                    conversation.lastRejection.command === 'set_reasoning')
+                    ? conversation.lastRejection.at
+                    : null
+                }
+                onPick={pickModel}
+              />
+              <div className="ml-auto flex items-center gap-1.5">
+                <ContextGauge conversation={conversation} />
+              </div>
+            </CardFooter>
+          </Card>
         </div>
       </section>
     </>

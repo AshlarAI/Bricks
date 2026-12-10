@@ -1,7 +1,12 @@
-// Pure logic of the `/` palette: which commands match a draft, how a name is
-// completed, how the highlight moves. No runes and no IPC, so it is unit-tested.
+// Pure logic of the `/` palette: which commands and skills match a draft, how a
+// name is completed, how the highlight moves. No runes and no IPC, so it is unit-tested.
 
 import type { SlashCommandInfo } from '$lib/ipc/bindings/SlashCommandInfo'
+import type { SkillChoice } from '$lib/features/composer/skills'
+
+export type PaletteItem =
+  | { kind: 'command'; cmd: SlashCommandInfo }
+  | { kind: 'skill'; skill: SkillChoice }
 
 /**
  * The name typed after `/` while the draft is still a bare command name (no
@@ -35,6 +40,53 @@ export function filterCommands(
   })
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index)
   return ranked.map((r) => r.cmd)
+}
+
+/**
+ * Usable skills matching the typed query against name or description, best first:
+ * exact name, name prefix, name substring, then description substring.
+ */
+export function filterSkills(
+  skills: readonly SkillChoice[],
+  query: string,
+): SkillChoice[] {
+  const q = query.trim().toLowerCase()
+  if (q === '') return [...skills]
+  const ranked: { skill: SkillChoice; index: number; rank: number }[] = []
+  skills.forEach((skill, index) => {
+    const name = skill.name.toLowerCase()
+    const desc = (skill.description ?? '').toLowerCase()
+    let rank = 4
+    if (name === q) rank = 0
+    else if (name.startsWith(q)) rank = 1
+    else if (name.includes(q)) rank = 2
+    else if (desc.includes(q)) rank = 3
+    if (rank < 4) ranked.push({ skill, index, rank })
+  })
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index)
+  return ranked.map((r) => r.skill)
+}
+
+/** Combines filtered slash commands and filtered usable skills for the `/` palette. */
+export function buildPaletteItems(
+  commands: readonly SlashCommandInfo[],
+  skills: readonly SkillChoice[],
+  query: string,
+): PaletteItem[] {
+  const commandItems: PaletteItem[] = filterCommands(commands, query).map((cmd) => ({
+    kind: 'command',
+    cmd,
+  }))
+  const skillItems: PaletteItem[] = filterSkills(skills, query).map((skill) => ({
+    kind: 'skill',
+    skill,
+  }))
+  const q = query.toLowerCase()
+  // Partial `/skills` queries lead with skill suggestions. The full command still runs on Enter.
+  if (q.length >= 2 && q !== 'skills' && 'skills'.startsWith(q)) {
+    return [...skillItems, ...commandItems]
+  }
+  return [...commandItems, ...skillItems]
 }
 
 /** True when the typed name is exactly the command's name or one of its aliases. */

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 261 (2026/12/10)
+
+- Add the built-in `browser` sub-agent profile (`crates/bricks-agent/agents/browser.md`, `model: inherit`, `effort: inherit`, `permissions: execute`) with trailing-wildcard tool policy matching (`browser_*`, `mcp__*`), `/browser [task]`, and `visible_commands()` (`Present::UsageSettings`, hiding `/search`, `/file`, `/image`, `/changes`, `/context`, `/cost`, `/folder`, `/memory`, and `/tools` from the menu and `/help`).
+- Replace the composer textarea with `InlineComposerEditor`, `FormattingToolbar`, and a unified `Card`/`CardFooter` layout supporting inline Markdown editing (`draft-format.ts`, `markdown-editing.ts`, `message-format.ts`), inline command/skill/`browser` tokens, `AttachMenu` (`Files`, `Folder`, `Browser`), and clean `/browser` bubble rendering (`UserMessage.tsx`, `command-message.ts`).
+- Restyle composer popovers (`rounded-xl`) and `CommandPalette` as a compact single-line launcher with colored icons, inline skill matching with source labels, `/model` recent model shortcuts (`recent-models.ts`), `/mcp` picker selection, and `/usage` settings navigation.
+
 ### Commit 260 (2026/12/09)
 
 - Add DuckDuckGo Lite fallback (`ddg_lite`) and stored `api_key` support in `bricks-web` search configuration.

@@ -4,6 +4,7 @@
 
 import { useRef, useSyncExternalStore } from 'react'
 import { t } from '$lib/i18n/i18n'
+import type { ComposerSegment } from '$lib/features/composer/inline-tokens'
 import type { HistoryMessage, OpenedSession, RunLabel, RunRecord, SessionItem } from '$lib/ipc/client'
 import { sessionAttachmentPaths, sessionCommand, sessionRunUserIndex } from '$lib/ipc/client'
 import type {
@@ -415,6 +416,10 @@ export interface Draft {
   draftId?: string
   /** Skills to activate with the next message (`Prompt.skills`). */
   skills: string[]
+  /** Whether the `browser` sub-agent link was explicitly selected via `Tab` / `+` / click. */
+  browser?: boolean
+  /** Ordered inline text and token segments rendered inside the prompt editor. */
+  segments?: ComposerSegment[]
 }
 
 export interface TurnUsage {

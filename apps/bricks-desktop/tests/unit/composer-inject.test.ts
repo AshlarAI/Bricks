@@ -315,7 +315,7 @@ describe('Composer UI: mid-run steering and Stop button', () => {
 		flushReact(() => {
 			conv.setDraft({ text: 'Steer via Enter' });
 		});
-		const textarea = target.querySelector('textarea');
+		const textarea = target.querySelector('[role="combobox"]');
 		expect(textarea).not.toBeNull();
 
 		flushReact(() => {

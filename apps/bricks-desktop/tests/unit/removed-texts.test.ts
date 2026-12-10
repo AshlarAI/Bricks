@@ -159,9 +159,10 @@ describe('text direction and links', () => {
 		expect(src('lib/components/ui/chart.tsx')).toMatch(/<style\s+dangerouslySetInnerHTML=/);
 	});
 
-	it('user messages never go through Markdown or HTML: they are built from text parts', () => {
+	it('user message formatting is rendered as React elements instead of raw HTML', () => {
 		const text = src('lib/features/conversation/timeline/UserMessage.tsx');
-		expect(text).not.toContain('renderMarkdown');
+		expect(text).not.toContain('dangerouslySetInnerHTML');
+		expect(text).toContain('messageFormat');
 		expect(text).toContain('messageParts');
 	});
 });

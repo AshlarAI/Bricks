@@ -9,8 +9,7 @@ use bricks_agent::control::slash::{self, Action, Present};
 
 /// The registry as the desktop palette and help show it.
 pub(crate) fn command_list() -> Vec<SlashCommandInfo> {
-    slash::COMMANDS
-        .iter()
+    slash::visible_commands()
         .map(|c| SlashCommandInfo {
             name: c.name.to_string(),
             aliases: c.aliases.iter().map(|a| a.to_string()).collect(),
@@ -73,6 +72,7 @@ fn present_to_ipc(present: Present) -> SlashPresent {
         Present::ContextDetails => SlashPresent::ContextDetails,
         Present::Cost => SlashPresent::Cost,
         Present::CostDetails => SlashPresent::CostDetails,
+        Present::UsageSettings => SlashPresent::UsageSettings,
         Present::Session => SlashPresent::Session,
         Present::SessionPicker => SlashPresent::SessionPicker,
         Present::Diff => SlashPresent::Diff,
@@ -187,7 +187,7 @@ mod tests {
             present("/context details"),
             SlashPresent::ContextDetails
         ));
-        assert!(matches!(present("/usage"), SlashPresent::Cost));
+        assert!(matches!(present("/usage"), SlashPresent::UsageSettings));
         assert!(matches!(
             present("/cost details"),
             SlashPresent::CostDetails
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn the_palette_lists_the_registry_in_english() {
         let list = command_list();
-        assert_eq!(list.len(), slash::COMMANDS.len());
+        assert_eq!(list.len(), slash::visible_commands().count());
         let model = list.iter().find(|c| c.name == "model").unwrap();
         assert_eq!(model.aliases, vec!["m".to_string()]);
         assert_eq!(model.args, "[provider/model [profile]]");
@@ -262,7 +262,8 @@ mod tests {
             assert!(names.insert(c.name.clone()), "/{} twice", c.name);
             assert!(!c.description.is_empty(), "/{}", c.name);
         }
-        assert!(list.iter().any(|c| c.name == "changes"));
+        assert!(!list.iter().any(|c| c.name == "changes"));
+        assert!(list.iter().any(|c| c.name == "usage"));
         assert!(list.iter().any(|c| c.name == "jobs"));
     }
 }

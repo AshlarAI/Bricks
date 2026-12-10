@@ -5,6 +5,7 @@ import { Button } from '$lib/components/ui/button'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { cn } from '$lib/utils'
 import { useConversation, type Conversation, type TimelineItem, type UserItem } from '$lib/state/conversation'
+import { displayedUserText } from '$lib/features/browser/command-message'
 import { OUTCOME_LABEL, truncate } from './format'
 import ApprovalCard from './timeline/ApprovalCard'
 import QuestionCard from './timeline/QuestionCard'
@@ -116,7 +117,7 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
       const answer = ended ? (run?.finalText ?? lastAnswers.get(item.runId!) ?? '') : ''
       return {
         key: item.id,
-        label: truncate(item.text.trim() || t('conversation.message'), 80),
+        label: truncate(displayedUserText(item).trim() || t('conversation.message'), 80),
         answer: truncate(answer.trim(), 400),
         at: item.at ?? run?.startedAt ?? null,
         place: hiddenTurns + idx + 1,

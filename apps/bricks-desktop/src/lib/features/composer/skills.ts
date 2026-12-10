@@ -5,6 +5,7 @@ import type { SkillListing, SkillsListing } from '$lib/ipc/engine'
 
 export interface SkillChoice {
   name: string
+  source: string
   description: string | null
   /** Already active in the conversation's agent. */
   active: boolean
@@ -20,7 +21,12 @@ export function usableSkills(entries: SkillListing[]): SkillChoice[] {
   for (const entry of entries) {
     if (!USABLE_STATES.has(entry.state) || names.has(entry.name)) continue
     names.add(entry.name)
-    out.push({ name: entry.name, description: entry.description ?? null, active: entry.state === 'active' })
+    out.push({
+      name: entry.name,
+      source: entry.source,
+      description: entry.description ?? null,
+      active: entry.state === 'active',
+    })
   }
   return out
 }

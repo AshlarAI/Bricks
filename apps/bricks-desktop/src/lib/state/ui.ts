@@ -27,11 +27,11 @@ export interface InspectorState {
 }
 
 /** Pickers of the composer that a command can open. */
-export type ComposerPicker = 'model' | 'effort' | null
+export type ComposerPicker = 'model' | 'effort' | 'mcp' | null
 
 class UiStore extends ObservableStore {
   inspector: InspectorState | null = null
-  /** Set by `/model`, `/effort`; the composer opens the matching select and resets it. */
+  /** The composer consumes this request from a slash command. */
   picker: ComposerPicker = null
   /** The settings dialog (opened from the left panel footer). */
   settingsOpen = false

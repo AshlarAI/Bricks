@@ -3,13 +3,16 @@
 import { describe, expect, it } from 'vitest';
 import type { SlashCommandInfo } from '../../src/lib/ipc/bindings/SlashCommandInfo';
 import {
+	buildPaletteItems,
 	completeLine,
 	filterCommands,
+	filterSkills,
 	isExactName,
 	moveIndex,
 	paletteQuery,
 	usageLine
 } from '../../src/lib/features/commands/palette';
+import type { SkillChoice } from '../../src/lib/features/composer/skills';
 
 const REGISTRY: SlashCommandInfo[] = [
 	{ name: 'model', aliases: ['m'], args: '[provider/model [profile]]', description: 'model', description_fr: 'modèle' },
@@ -93,6 +96,54 @@ describe('completeLine and usageLine', () => {
 	it('shows the usage with the argument syntax', () => {
 		expect(usageLine(REGISTRY[4])).toBe('/skill <name> <request>');
 		expect(usageLine(REGISTRY[8])).toBe('/memory');
+	});
+
+	it('completes /browser with a trailing space because it accepts an optional task', () => {
+		const browserCmd: SlashCommandInfo = {
+			name: 'browser',
+			aliases: [],
+			args: '[task]',
+			description: 'Invoke the browser agent for web tasks',
+			description_fr: 'Invoquer l’agent navigateur pour des tâches web',
+		};
+		expect(completeLine(browserCmd)).toBe('/browser ');
+	});
+});
+
+describe('filterSkills and buildPaletteItems', () => {
+	const SKILLS: SkillChoice[] = [
+		{ name: 'pdf-reader', source: 'user', description: 'Read PDF files', active: false },
+		{ name: 'commit', source: 'user', description: 'Create git commits', active: true },
+		{ name: 'code-review', source: 'user', description: 'Review pull requests', active: false },
+	];
+
+	it('filters skills by exact name, prefix, substring, or description', () => {
+		expect(filterSkills(SKILLS, '').map((s) => s.name)).toEqual(['pdf-reader', 'commit', 'code-review']);
+		expect(filterSkills(SKILLS, 'com').map((s) => s.name)).toEqual(['commit']);
+		expect(filterSkills(SKILLS, 'review').map((s) => s.name)).toEqual(['code-review']);
+		expect(filterSkills(SKILLS, 'git').map((s) => s.name)).toEqual(['commit']);
+		expect(filterSkills(SKILLS, 'nonexistent')).toEqual([]);
+	});
+
+	it('combines filtered commands and skills into discriminated PaletteItems', () => {
+		const items = buildPaletteItems(REGISTRY, SKILLS, 'co');
+		expect(items.map((item) => (item.kind === 'command' ? `cmd:${item.cmd.name}` : `skill:${item.skill.name}`))).toEqual([
+			'cmd:context',
+			'cmd:cost',
+			'cmd:compact',
+			'skill:commit',
+			'skill:code-review',
+		]);
+	});
+
+	it('puts skills first on a partial /skills query and preserves the exact command', () => {
+		const catalog: SkillChoice[] = [
+			{ name: 'create-skills', source: 'builtin', description: 'Create reusable skills', active: false },
+		];
+		expect(buildPaletteItems(REGISTRY, catalog, 'SK').map((item) => item.kind))
+			.toEqual(['skill', 'command', 'command']);
+		expect(buildPaletteItems(REGISTRY, catalog, 'skills').map((item) => item.kind))
+			.toEqual(['command', 'skill']);
 	});
 });
 

@@ -54,12 +54,14 @@ export interface SlashHost {
   setModel(selection: string, reasoning: string | null): Promise<string | null>
   /** Effort choice when no conversation is open. */
   setEffort(profile: string | null): Promise<string | null>
-  openPicker(picker: 'model' | 'effort'): void
+  openPicker(picker: 'model' | 'effort' | 'mcp'): void
   open(view: InspectorView, args?: InspectorState['args']): void
   /** Opens a sub-agent's inspector (its line in the thread is the same agent). */
   openAgent?(agentId: string): void
   /** Attachments of the draft as prompt blocks, or the reason they cannot be sent. */
   attachmentBlocks(): { blocks: PromptBlock[] } | { error: string }
+  /** Skills selected inline in the composer draft. */
+  draftSkills?: () => string[]
   resume(sessionId: string): Promise<string | null>
   showChanges(): void
   /** Opens the settings on `section` (`/mcp`: the MCP servers). */
@@ -141,7 +143,10 @@ async function runPresent(p: SlashPresent, host: SlashHost): Promise<SlashOutcom
       host.open('tools')
       return DONE
     case 'mcp':
-      host.openSettings('extensions')
+      host.openPicker('mcp')
+      return DONE
+    case 'usage_settings':
+      host.openSettings('usage')
       return DONE
     case 'config':
       host.open('config')
@@ -226,14 +231,23 @@ async function runEngine(command: Command, host: SlashHost, line: string): Promi
       if ('error' in parts) return refused(parts.error)
       const session = await host.ensureSession()
       if ('error' in session) return refused(session.error)
-      const skill = command.prompt.skills?.[0]
-      const prompt = { ...command.prompt, blocks: [...command.prompt.blocks, ...parts.blocks] }
+      const extraSkills = host.draftSkills?.() ?? []
+      const mergedSkills =
+        extraSkills.length > 0
+          ? [...new Set([...(command.prompt.skills ?? []), ...extraSkills])]
+          : command.prompt.skills
+      const skill = mergedSkills?.[0]
+      const isBrowser = /^\/browser(?:\s|$)/.test(line)
+      const prompt =
+        mergedSkills && mergedSkills.length > 0
+          ? { ...command.prompt, blocks: [...command.prompt.blocks, ...parts.blocks], skills: mergedSkills }
+          : { ...command.prompt, blocks: [...command.prompt.blocks, ...parts.blocks] }
       return sendTo(
         host,
         session.sessionId,
         { type: 'submit', prompt },
-        skill ? { kind: 'skill', name: skill } : { kind: 'submit' },
-        skill ? skillLabel(line) : null,
+        isBrowser ? { kind: 'submit' } : skill ? { kind: 'skill', name: skill } : { kind: 'submit' },
+        isBrowser ? line : skill ? skillLabel(line) : null,
       )
     }
     case 'cancel': {

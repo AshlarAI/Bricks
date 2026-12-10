@@ -51,6 +51,8 @@ async function answer(cmd: string, args: { request?: OpenSessionRequest } | unde
 			return [project];
 		case 'models_list':
 			return [{ selection: MODEL }];
+		case 'usage_stats':
+			return { rows: [] };
 		case 'session_open':
 			return openAnswer(args!.request!);
 		case 'sessions_list':
@@ -129,6 +131,18 @@ function reopen(overrides: Partial<OpenedSession>): Promise<Conversation | null>
 }
 
 // ─── Live: the label and the run, in either order ────────────────────────────
+
+it('records the actual model of each run for the recent model picker', async () => {
+	const otherModel = 'provider/other-model';
+	app.models = [...app.models, { ...app.models[0], selection: otherModel }];
+	await app.startConversation();
+	const feed = new EnvelopeFeed({ runId: 'run-a' });
+
+	emit(engine(feed.next(started('First request'))));
+	emit(engine(feed.next({ type: 'run_started', prompt: 'Second request', attachments: [], model: otherModel }, { runId: 'run-b' })));
+
+	expect(app.recentModels.map((model) => model.selection)).toEqual([otherModel, MODEL]);
+});
 
 describe('live run labels', () => {
 	it('a run_labeled that arrives before its run_started labels the one user message, once', async () => {

@@ -21,8 +21,8 @@ describe('usableSkills: only what the engine lets a message use', () => {
 		expect(
 			usableSkills([entry('pdf', 'available', 'Lit les PDF'), entry('tests', 'active'), entry('x', 'disabled')])
 		).toEqual([
-			{ name: 'pdf', description: 'Lit les PDF', active: false },
-			{ name: 'tests', description: null, active: true }
+			{ name: 'pdf', source: 'user', description: 'Lit les PDF', active: false },
+			{ name: 'tests', source: 'user', description: null, active: true }
 		]);
 	});
 
@@ -33,7 +33,7 @@ describe('usableSkills: only what the engine lets a message use', () => {
 
 	it('keeps one choice per name, the first the engine lists', () => {
 		const out = usableSkills([entry('dup', 'available', 'premier'), entry('dup', 'available', 'second')]);
-		expect(out).toEqual([{ name: 'dup', description: 'premier', active: false }]);
+		expect(out).toEqual([{ name: 'dup', source: 'user', description: 'premier', active: false }]);
 	});
 });
 

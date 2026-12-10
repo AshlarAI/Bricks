@@ -123,13 +123,22 @@ pub enum ToolPolicy {
     Deny(Vec<String>),
 }
 
+fn matches_tool_pattern(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
+
 impl ToolPolicy {
     /// Returns `true` when `name` is permitted by this tool policy.
+    ///
+    /// Supports exact tool names and trailing `*` prefix wildcards (e.g. `mcp__*`).
     pub fn allows_tool(&self, name: &str) -> bool {
         match self {
             Self::Inherit => true,
-            Self::Allow(allowed) => allowed.iter().any(|t| t == name),
-            Self::Deny(denied) => !denied.iter().any(|t| t == name),
+            Self::Allow(allowed) => allowed.iter().any(|p| matches_tool_pattern(p, name)),
+            Self::Deny(denied) => !denied.iter().any(|p| matches_tool_pattern(p, name)),
         }
     }
 
@@ -613,6 +622,29 @@ mod tests {
         assert!(deny.allows_tool("Read"));
         assert!(!deny.allows_tool("Write"));
         assert!(!deny.allows_tool("Edit"));
+    }
+
+    #[test]
+    fn tool_policy_supports_trailing_wildcard_patterns() {
+        let allow = parse_profile(
+            "---\nname: a\ndescription: d\ntools:\n  allow: [Read, mcp__*]\n---\n",
+            src(),
+        )
+        .unwrap();
+        assert!(allow.allows_tool("Read"));
+        assert!(allow.allows_tool("mcp__demo__read"));
+        assert!(allow.allows_tool("mcp__playwright__navigate"));
+        assert!(!allow.allows_tool("mcp_demo"));
+        assert!(!allow.allows_tool("Bash"));
+
+        let deny = parse_profile(
+            "---\nname: a\ndescription: d\ntools:\n  deny: [mcp__*]\n---\n",
+            src(),
+        )
+        .unwrap();
+        assert!(deny.allows_tool("Read"));
+        assert!(deny.allows_tool("mcp_demo"));
+        assert!(!deny.allows_tool("mcp__demo__read"));
     }
 
     #[test]

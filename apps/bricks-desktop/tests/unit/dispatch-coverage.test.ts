@@ -160,7 +160,8 @@ const PRESENT: Record<SlashPresent['view'], { present: SlashPresent; calls: Call
 	},
 	diff: { present: { view: 'diff' }, calls: [{ name: 'showChanges', args: [] }] },
 	tools: { present: { view: 'tools' }, calls: [open('tools')] },
-	mcp: { present: { view: 'mcp' }, calls: [{ name: 'openSettings', args: ['extensions'] }] },
+	mcp: { present: { view: 'mcp' }, calls: [{ name: 'openPicker', args: ['mcp'] }] },
+	usage_settings: { present: { view: 'usage_settings' }, calls: [{ name: 'openSettings', args: ['usage'] }] },
 	config: { present: { view: 'config' }, calls: [open('config')] },
 	help: { present: { view: 'help' }, calls: [open('help')] },
 	btw: {

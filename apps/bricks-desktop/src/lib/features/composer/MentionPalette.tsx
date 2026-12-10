@@ -44,7 +44,7 @@ export function MentionPalette({
   }, [id, activeIndex, items])
 
   return (
-    <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-float">
+    <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-float">
       {items.length > 0 ? (
         <ScrollArea viewportClass="max-h-64">
           <div className="p-1" role="listbox" id={id} aria-label={t('composer.projectFiles')}>

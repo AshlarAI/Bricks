@@ -36,6 +36,8 @@ pub enum Present {
     Cost,
     /// `/cost details`.
     CostDetails,
+    /// `/usage`: usage settings.
+    UsageSettings,
     Session,
     /// `/resume` without an id: the session picker.
     SessionPicker,
@@ -220,6 +222,27 @@ pub const COMMANDS: &[SlashCommand] = &[
         },
     },
     SlashCommand {
+        name: "browser",
+        aliases: &[],
+        args: "[task]",
+        description: "Invoke the browser agent for web tasks",
+        description_fr: "Invoquer l'agent navigateur pour des tâches web",
+        build: |arg| {
+            let task = arg.trim();
+            let directive = if task.is_empty() {
+                "Call the `Agent` tool immediately with `profile: \"browser\"` (keeping the inherited model and reasoning effort) and no specific URL or web task yet, so the Browser Steward spawns ready and asks the user what URL or web action they want."
+                    .to_string()
+            } else {
+                format!(
+                    "Call the `Agent` tool immediately with `profile: \"browser\"` (keeping the inherited model and reasoning effort) to carry out this exact web task, inspect its report, and reply concisely:\n\n{task}"
+                )
+            };
+            Ok(Action::Engine(Command::Submit {
+                prompt: Prompt::text(directive),
+            }))
+        },
+    },
+    SlashCommand {
         name: "skills",
         aliases: &[],
         args: "[search words] | reload | trust | deny",
@@ -371,7 +394,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "cost",
-        aliases: &["usage"],
+        aliases: &[],
         args: "",
         description: "tokens and cost of the session (`/cost details`: per response)",
         description_fr: "jetons et coût de la session (`/cost details` : par réponse)",
@@ -383,6 +406,14 @@ pub const COMMANDS: &[SlashCommand] = &[
                 format!("argument inconnu `{other}` : /cost ou /cost details"),
             )),
         },
+    },
+    SlashCommand {
+        name: "usage",
+        aliases: &[],
+        args: "",
+        description: "view usage in settings",
+        description_fr: "afficher l'usage dans les paramètres",
+        build: |_| present(Present::UsageSettings),
     },
     SlashCommand {
         name: "session",
@@ -539,10 +570,27 @@ pub fn parse(line: &str) -> Result<Action, SlashError> {
 
 /// Commands whose name or alias starts with `prefix`, in registry order.
 pub fn complete(prefix: &str) -> Vec<&'static SlashCommand> {
-    COMMANDS
-        .iter()
+    visible_commands()
         .filter(|c| c.name.starts_with(prefix) || c.aliases.iter().any(|a| a.starts_with(prefix)))
         .collect()
+}
+
+/// Commands offered in the slash menu and help.
+pub fn visible_commands() -> impl Iterator<Item = &'static SlashCommand> {
+    COMMANDS.iter().filter(|c| {
+        !matches!(
+            c.name,
+            "search"
+                | "file"
+                | "image"
+                | "changes"
+                | "context"
+                | "cost"
+                | "folder"
+                | "memory"
+                | "tools"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -648,11 +696,11 @@ mod tests {
         assert!(parse("/nope").unwrap_err().message().contains("/help"));
         assert_eq!(
             complete("co").iter().map(|c| c.name).collect::<Vec<_>>(),
-            vec!["context", "cost", "compact", "config"]
+            vec!["compact", "config"]
         );
         for required in [
             "model", "memory", "context", "cost", "session", "resume", "compact", "diff", "tools",
-            "mcp", "config", "help", "quit",
+            "usage", "mcp", "config", "help", "quit",
         ] {
             assert!(find(required).is_some(), "/{required}");
         }
@@ -676,7 +724,6 @@ mod tests {
             ("m", "model"),
             ("s", "search"),
             ("ctx", "context"),
-            ("usage", "cost"),
             ("sessions", "resume"),
             ("img", "image"),
             ("exit", "quit"),
@@ -703,7 +750,6 @@ mod tests {
             Action::Engine(Command::Search { .. })
         ));
         assert_eq!(parse("/ctx").unwrap(), Action::Present(Present::Context));
-        assert_eq!(parse("/usage").unwrap(), Action::Present(Present::Cost));
         assert_eq!(
             parse("/sessions").unwrap(),
             Action::Present(Present::SessionPicker)
@@ -715,6 +761,24 @@ mod tests {
         assert_eq!(parse("/exit").unwrap(), Action::Present(Present::Quit));
         assert_eq!(parse("/q").unwrap(), Action::Present(Present::Quit));
         assert_eq!(parse("/?").unwrap(), Action::Present(Present::Help));
+    }
+
+    #[test]
+    fn usage_replaces_legacy_commands_in_the_public_list() {
+        let visible: HashSet<_> = visible_commands().map(|command| command.name).collect();
+        for hidden in [
+            "search", "file", "image", "changes", "context", "cost", "folder", "memory", "tools",
+        ] {
+            assert!(!visible.contains(hidden), "/{hidden}");
+            assert!(find(hidden).is_some(), "/{hidden} remains callable");
+        }
+        assert!(visible.contains("usage"));
+        assert_eq!(
+            parse("/usage").unwrap(),
+            Action::Present(Present::UsageSettings)
+        );
+        assert!(complete("img").is_empty());
+        assert!(complete("ctx").is_empty());
     }
 
     #[test]
@@ -953,5 +1017,41 @@ mod tests {
             })
         );
         assert!(find("btw").is_some());
+    }
+
+    #[test]
+    fn browser_parses_optional_task_and_completes() {
+        use super::super::protocol::PromptBlock;
+
+        assert_eq!(
+            complete("bro").iter().map(|c| c.name).collect::<Vec<_>>(),
+            vec!["browser"]
+        );
+
+        match parse("/browser").unwrap() {
+            Action::Engine(Command::Submit { prompt }) => {
+                assert!(prompt.skills.is_empty());
+                let [PromptBlock::Text { text }] = prompt.blocks.as_slice() else {
+                    panic!("expected single text block: {prompt:?}");
+                };
+                assert!(text.contains("Agent"), "{text}");
+                assert!(text.contains("profile: \"browser\""), "{text}");
+                assert!(text.contains("inherited"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        match parse("/browser open https://example.com").unwrap() {
+            Action::Engine(Command::Submit { prompt }) => {
+                assert!(prompt.skills.is_empty());
+                let [PromptBlock::Text { text }] = prompt.blocks.as_slice() else {
+                    panic!("expected single text block: {prompt:?}");
+                };
+                assert!(text.contains("Agent"), "{text}");
+                assert!(text.contains("profile: \"browser\""), "{text}");
+                assert!(text.contains("open https://example.com"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -7,23 +7,24 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '$lib/components/ui/dropdown-menu'
 import { errorMessage } from '$lib/ipc/client'
-import { FileIcon, FolderIcon, PlusIcon, SparklesIcon } from 'lucide-react'
+import { FileIcon, FolderIcon, GlobeIcon, PlusIcon } from 'lucide-react'
 
 export interface AttachMenuProps {
   disabled?: boolean
   onPick: (paths: string[], kind: 'file' | 'folder') => void
   onError: (message: string) => void
-  /** Opens the skills choice of the composer (the menu entry is shown only when given). */
-  onSkills?: () => void
+  /** Inserts `/browser ` in the composer and focuses the editor. */
+  onBrowser?: () => void
 }
 
-export function AttachMenu({ disabled = false, onPick, onError, onSkills }: AttachMenuProps) {
+export function AttachMenu({ disabled = false, onPick, onError, onBrowser }: AttachMenuProps) {
   useLanguage()
-  /** Set when the skills choice was asked: the menu must not give the focus back to its trigger. */
-  const skillsAskedRef = useRef(false)
+  /** Set when Browser was chosen: the menu must not return focus to the `+` trigger. */
+  const browserAskedRef = useRef(false)
 
   /** Native picker (several items at once); the paths are real file-system paths. */
   async function pick(kind: 'file' | 'folder') {
@@ -41,9 +42,9 @@ export function AttachMenu({ disabled = false, onPick, onError, onSkills }: Atta
     }
   }
 
-  function askSkills() {
-    skillsAskedRef.current = true
-    onSkills?.()
+  function askBrowser() {
+    browserAskedRef.current = true
+    onBrowser?.()
   }
 
   return (
@@ -62,27 +63,36 @@ export function AttachMenu({ disabled = false, onPick, onError, onSkills }: Atta
       <DropdownMenuContent
         align="start"
         side="top"
+        sideOffset={8}
+        className="min-w-52 rounded-xl p-1.5 shadow-float"
         onCloseAutoFocus={(event) => {
-          if (!skillsAskedRef.current) return
-          // The skills choice takes the focus it opens with.
-          skillsAskedRef.current = false
+          if (!browserAskedRef.current) return
+          browserAskedRef.current = false
           event.preventDefault()
         }}
       >
-        <DropdownMenuItem onSelect={() => void pick('file')}>
-          <FileIcon aria-hidden="true" />
+        <DropdownMenuItem
+          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          onSelect={() => void pick('file')}
+        >
+          <FileIcon className="text-sky-500" aria-hidden="true" />
           {t('composer.files')}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => void pick('folder')}>
-          <FolderIcon aria-hidden="true" />
+        <DropdownMenuItem
+          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          onSelect={() => void pick('folder')}
+        >
+          <FolderIcon className="text-amber-500" aria-hidden="true" />
           {t('composer.folder')}
         </DropdownMenuItem>
-        {onSkills && (
-          <DropdownMenuItem onSelect={askSkills}>
-            <SparklesIcon aria-hidden="true" />
-            {t('composer.skills')}
-          </DropdownMenuItem>
-        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          onSelect={askBrowser}
+        >
+          <GlobeIcon className="text-emerald-500" aria-hidden="true" />
+          {t('common.browser')}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

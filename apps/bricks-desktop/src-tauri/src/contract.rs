@@ -855,6 +855,7 @@ pub enum SlashPresent {
     ContextDetails,
     Cost,
     CostDetails,
+    UsageSettings,
     Session,
     SessionPicker,
     Resume {

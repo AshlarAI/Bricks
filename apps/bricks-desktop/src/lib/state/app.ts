@@ -29,6 +29,7 @@ import { defaultDiagramSettings } from '$lib/features/diagrams/settings'
 import { ObservableStore, useStoreSelector, useStoreVersion } from './observable'
 import { browser } from './browser'
 import { reader } from './reader'
+import { RecentModels } from './recent-models'
 
 /** How many conversations can be pinned (the same cap as the preferences file). */
 const PINNED_MAX = 50
@@ -159,6 +160,7 @@ class AppStore extends ObservableStore {
   private prefsTimer: ReturnType<typeof setTimeout> | null = null
   private foldersCache: { version: number; list: Project[] } | null = null
   private pinnedCache: { version: number; list: SessionItem[] } | null = null
+  private readonly modelHistory = new RecentModels()
 
   get currentProject(): Project | null {
     return this.projects.find((p) => p.id === this.currentProjectId) ?? null
@@ -413,9 +415,24 @@ class AppStore extends ObservableStore {
     return this.models.find((m) => m.selection === selection)
   }
 
+  /** The three most recently used models that are still configured and enabled. */
+  get recentModels(): ModelChoice[] {
+    return this.modelHistory.choices(this.models)
+  }
+
+  private async restoreModelHistory() {
+    try {
+      this.modelHistory.restoreUsage((await ipc.usageStats()).rows)
+      this.emit()
+    } catch {
+      // The quick picker can still use the recorded runs or the current model.
+    }
+  }
+
   async init() {
     try {
       this.unsubscribe = await ipc.subscribeEvents((e) => this.onEvent(e))
+      void this.restoreModelHistory()
       const [info, prefs, projects, updateStatus] = await Promise.all([
         ipc.appInfo(),
         ipc.prefsGet().catch(() => ({ ...DEFAULT_PREFERENCES, language: currentLanguage() })),
@@ -1047,7 +1064,12 @@ class AppStore extends ObservableStore {
     switch (e.kind) {
       case 'engine': {
         const env = e.envelope as Envelope
-        this.conversations.get(env.session_id)?.apply(env)
+        const conversation = this.conversations.get(env.session_id)
+        conversation?.apply(env)
+        if (env.type === 'run_started') {
+          const selection = env.model.includes('/') ? env.model : conversation?.model
+          if (selection && this.modelHistory.recordRun(selection, env.at)) this.emit()
+        }
         if (env.type === 'run_finished' || env.type === 'run_started') {
           const pid = e.project_id ?? this.projectOf(env.session_id)
           if (pid) void this.refreshSessions(pid)

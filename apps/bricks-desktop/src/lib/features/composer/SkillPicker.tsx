@@ -122,7 +122,7 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
       role="group"
       aria-label={t('composer.skillsForTheNextMessage')}
       onKeyDown={onEscape}
-      className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-float"
+      className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-float"
     >
       <Command shouldFilter={false} className="bg-transparent p-0">
         <CommandInput

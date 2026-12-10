@@ -175,6 +175,25 @@ describe('submit from /skill', () => {
 		expect(r.calls.find((c) => c.name === 'send')?.args[2]).toBe('/skill review');
 	});
 
+	it('passes the typed /browser line as display so the bubble renders /browser instead of the directive', async () => {
+		const browserSubmit: Command = {
+			type: 'submit',
+			prompt: { blocks: [{ kind: 'text', text: 'Call the `Agent` tool immediately with `profile: "browser"`...' }] },
+		};
+		const bare = await run({ action: engine(browserSubmit), session: 'sess-1' }, '/browser');
+		expect(bare.calls.find((c) => c.name === 'send')?.args[2]).toBe('/browser');
+		expect(bare.outcome).toEqual({
+			kind: 'sent',
+			sessionId: 'sess-1',
+			sentAt: 1000,
+			runsBefore: 2,
+			watch: { kind: 'submit' },
+		});
+
+		const withTask = await run({ action: engine(browserSubmit), session: 'sess-1' }, '/browser check flights');
+		expect(withTask.calls.find((c) => c.name === 'send')?.args[2]).toBe('/browser check flights');
+	});
+
 	it('appends the draft attachments to the prompt blocks', async () => {
 		const attached: PromptBlock[] = [{ kind: 'file', path: '/p/a b.txt' }];
 		const r = await run({ action: engine(submit), session: 'sess-1', attachment: { blocks: attached } });
