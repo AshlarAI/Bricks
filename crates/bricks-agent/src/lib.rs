@@ -9,6 +9,7 @@ pub mod control;
 pub mod deferred;
 pub mod events;
 pub mod instruction_files;
+pub mod memory_files;
 mod native_web_search;
 pub mod permission;
 pub mod reporters;
@@ -270,6 +271,8 @@ pub struct Agent {
     read_file_state: Arc<bricks_tools::ReadFileState>,
     /// Differential `AGENTS.md` instruction tracker for this session.
     instruction_files: parking_lot::Mutex<crate::instruction_files::InstructionFilesState>,
+    /// Differential `MEMORY.md` tracker for this session.
+    pub(crate) memory_files: parking_lot::Mutex<crate::memory_files::MemoryFilesState>,
     /// The system of the last request built (what was measured and sent).
     last_system: parking_lot::Mutex<Option<String>>,
     append_system_prompt: Option<String>,
@@ -295,7 +298,13 @@ pub struct Agent {
     /// Whether this agent records finished/progressed turns into long-term
     /// memory (`false` for sub-agents).
     pub(crate) capture_memory: bool,
-    /// Set during a run when turns or `memory_write` were recorded and need
+    /// Memory read/write access for this agent (`ReadWrite` for root agents,
+    /// resolved `MemoryAccess` for sub-agents).
+    pub(crate) memory_access: agents::MemoryAccess,
+    /// Additional memory paths protected when `memory_access` forbids writes
+    /// (e.g. parent memory paths passed to `memory: off` sub-agents).
+    pub(crate) protected_memory_paths: bricks_memory::MemoryPaths,
+    /// Set during a run when turns or memory writes were recorded and need
     /// post-run maintenance even if the run ended incomplete or cancelled.
     pub(crate) needs_memory_maintenance: std::sync::atomic::AtomicBool,
     /// The block recalled for the current run, appended to the system prompt.
@@ -691,9 +700,64 @@ impl Agent {
 
     /// Replace the long-term memory (`None`: off), without rebuilding the
     /// agent. A run reads it once, at its start: the run in progress keeps
-    /// its own, recall, tools, capture and maintenance included.
+    /// its own recall, capture and maintenance.
     pub fn set_long_term_memory(&self, memory: Option<Arc<dyn bricks_memory::LongTermMemory>>) {
+        let prev_paths = self.long_term_memory.read().as_ref().map(|m| m.paths());
+        let next_paths = memory.as_ref().map(|m| m.paths());
         *self.long_term_memory.write() = memory;
+        if prev_paths != next_paths {
+            self.memory_files.lock().mark_compacted();
+            *self.last_system.lock() = None;
+            self.context
+                .lock()
+                .invalidate("long-term memory configuration changed");
+        }
+    }
+
+    pub(crate) fn effective_memory_paths(&self) -> bricks_memory::MemoryPaths {
+        let own = self
+            .long_term_memory()
+            .map(|m| m.paths())
+            .unwrap_or_default();
+        crate::memory_files::merge_memory_paths(own, &self.protected_memory_paths)
+    }
+
+    pub(crate) fn memory_write_guard(&self) -> crate::memory_files::MemoryWriteGuard {
+        crate::memory_files::MemoryWriteGuard {
+            access: self.memory_access,
+            paths: self.effective_memory_paths(),
+        }
+    }
+
+    pub(crate) fn memory_prompt_config(
+        &self,
+        tools: &[String],
+    ) -> Option<system_prompt::MemoryPromptConfig> {
+        if self.memory_access == agents::MemoryAccess::Off {
+            return None;
+        }
+        let ltm = self.long_term_memory()?;
+        let paths = ltm.paths();
+        let has = |name: &str| tools.iter().any(|t| t == name);
+        let can_write_tool = |name: &str| {
+            has(name)
+                && self.policy_cell().is_none_or(|cell| {
+                    cell.verdict(
+                        name,
+                        bricks_tools::PermissionLevel::Write,
+                        bricks_tools::ToolCategory::FileSystem,
+                    )
+                    .effect
+                        != permission::PermissionEffect::Deny
+                })
+        };
+        let writable = self.memory_access == agents::MemoryAccess::ReadWrite
+            && (can_write_tool("Edit") || can_write_tool("Write"));
+        Some(system_prompt::MemoryPromptConfig {
+            project_path: paths.project.map(|p| p.display().to_string()),
+            global_path: paths.global.map(|p| p.display().to_string()),
+            writable,
+        })
     }
 
     pub(crate) fn mark_needs_memory_maintenance(&self) {
@@ -922,6 +986,9 @@ impl Agent {
             Some(o) => {
                 let mut o = o.clone();
                 o.tools_available = names;
+                if o.memory_prompt.is_none() {
+                    o.memory_prompt = self.memory_prompt_config(&o.tools_available);
+                }
                 o.mcp_instructions = merge_mcp_instructions(
                     std::mem::take(&mut o.mcp_instructions),
                     self.cached_mcp_instructions(),
@@ -978,6 +1045,9 @@ impl Agent {
                     .unwrap_or_default();
                 let replace = o.replace_system_prompt && o.custom_system_prompt.is_some();
                 if !replace {
+                    if o.memory_prompt.is_none() {
+                        o.memory_prompt = self.memory_prompt_config(&o.tools_available);
+                    }
                     o.mcp_instructions = merge_mcp_instructions(
                         std::mem::take(&mut o.mcp_instructions),
                         self.mcp_instructions().await,
@@ -1032,18 +1102,20 @@ impl Agent {
         system
     }
 
-    /// The workspace may have changed: the git state and instruction files of
-    /// the next request are checked again.
+    /// The workspace may have changed: the git state, instruction files, and
+    /// memory files of the next request are checked again.
     pub(crate) fn workspace_may_have_changed(&self) {
         self.request_env.mark_git_stale();
         self.instruction_files.lock().mark_stale();
+        self.memory_files.lock().mark_stale();
     }
 
-    /// A user request starts: its first request checks git state and
-    /// instruction files again.
+    /// A user request starts: its first request checks git state, instruction
+    /// files, and memory files again.
     pub(crate) fn request_started(&self) {
         self.request_env.mark_git_stale();
         self.instruction_files.lock().mark_stale();
+        self.memory_files.lock().mark_stale();
     }
 
     /// The plan TodoWrite writes to (`None`: this agent has no TodoWrite and
@@ -1275,6 +1347,8 @@ pub struct AgentBuilder {
     long_term_memory: Option<Arc<dyn bricks_memory::LongTermMemory>>,
     memory_recall_tokens: usize,
     capture_memory: bool,
+    memory_access: agents::MemoryAccess,
+    protected_memory_paths: bricks_memory::MemoryPaths,
     session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_servers: Vec<McpServerConfig>,
@@ -1325,6 +1399,8 @@ impl Default for AgentBuilder {
             long_term_memory: None,
             memory_recall_tokens: 1200,
             capture_memory: true,
+            memory_access: agents::MemoryAccess::ReadWrite,
+            protected_memory_paths: bricks_memory::MemoryPaths::default(),
             session_id: None,
             hooks: Vec::new(),
             mcp_servers: Vec::new(),
@@ -1494,6 +1570,18 @@ impl AgentBuilder {
     /// long-term memory (default `true`; sub-agents set `false`).
     pub fn capture_memory(mut self, capture: bool) -> Self {
         self.capture_memory = capture;
+        self
+    }
+
+    /// Control read/write access to file-backed long-term memory (default `ReadWrite`).
+    pub fn memory_access(mut self, access: agents::MemoryAccess) -> Self {
+        self.memory_access = access;
+        self
+    }
+
+    /// Register memory store paths to protect when `memory_access` is `Off` or `ReadOnly`.
+    pub(crate) fn protected_memory_paths(mut self, paths: bricks_memory::MemoryPaths) -> Self {
+        self.protected_memory_paths = paths;
         self
     }
 
@@ -1842,6 +1930,7 @@ impl AgentBuilder {
             instruction_files: parking_lot::Mutex::new(
                 crate::instruction_files::InstructionFilesState::new(),
             ),
+            memory_files: parking_lot::Mutex::new(crate::memory_files::MemoryFilesState::new()),
             last_system: parking_lot::Mutex::new(None),
             append_system_prompt: self.append_system_prompt,
             max_tokens: self.max_tokens,
@@ -1853,6 +1942,8 @@ impl AgentBuilder {
             long_term_memory: parking_lot::RwLock::new(self.long_term_memory),
             memory_recall_tokens: self.memory_recall_tokens,
             capture_memory: self.capture_memory,
+            memory_access: self.memory_access,
+            protected_memory_paths: self.protected_memory_paths,
             needs_memory_maintenance: std::sync::atomic::AtomicBool::new(false),
             recalled: parking_lot::Mutex::new(None),
             session_id: self.session_id,

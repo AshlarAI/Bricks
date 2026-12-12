@@ -574,7 +574,7 @@ mod tests {
         assert!(explore.allows_tool("PowerShell"));
         assert!(explore.allows_tool("Read"));
         assert!(explore.allows_tool("CodeStats"));
-        assert!(explore.allows_tool("memory_read"));
+        assert_eq!(explore.memory, Some(MemoryAccess::ReadOnly));
         // Mutating and delegation tools MUST be denied in explore.
         for denied in [
             "Write",
@@ -584,9 +584,6 @@ mod tests {
             "Agent",
             "Managent",
             "Messagent",
-            "memory_write",
-            "memory_update",
-            "memory_delete",
         ] {
             assert!(!explore.allows_tool(denied), "explore must deny `{denied}`");
         }
@@ -631,7 +628,6 @@ mod tests {
             "DocBuild",
             "Agent",
             "Managent",
-            "memory_write",
         ] {
             assert!(!browser.allows_tool(denied), "browser must deny `{denied}`");
         }

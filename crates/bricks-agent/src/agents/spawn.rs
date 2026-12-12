@@ -66,7 +66,7 @@ pub struct DelegationSettings {
     /// Bytes of profile skills preloaded into a child, in total. A profile
     /// whose skills exceed it is refused (nothing is cut).
     pub skills_max_bytes: usize,
-    /// Allow sub-agents to use `memory_write` by default (profiles can
+    /// Allow sub-agents to write to long-term memory by default (profiles can
     /// explicitly set `memory: off | read_only | read_write`).
     pub subagent_memory_write: bool,
 }
@@ -928,7 +928,7 @@ fn parent_ctx(ctx: &ToolContext, depth: u32) -> ParentCtx {
             .map(|c| (*c).clone()),
         long_term_memory: ctx
             .extensions
-            .get::<bricks_tools::memory_tools::RunMemory>()
+            .get::<crate::memory_files::RunLongTermMemory>()
             .and_then(|m| m.0.clone()),
     }
 }
@@ -1542,14 +1542,9 @@ impl AgentSpawner {
             }
             p
         };
-        // The same tools (including resolved memory access tools): a tool gone
-        // since launch is a refusal, never a silent change of what the agent can do.
-        let parent_memory = ctx
-            .extensions
-            .get::<bricks_tools::memory_tools::RunMemory>()
-            .and_then(|m| m.0.clone());
-        let (child_tools, _) =
-            self.build_child_tools(&profile, rec.info.depth, parent_memory.as_ref());
+        // The same tools: a tool gone since launch is a refusal, never a
+        // silent change of what the agent can do.
+        let child_tools = self.build_child_tools(&profile, rec.info.depth);
         let available: Vec<String> = child_tools.iter().map(|t| t.name().to_string()).collect();
         if let Some(missing) = launch.tools.iter().find(|t| !available.contains(t)) {
             return Err(SpawnError::Refused(format!(
@@ -2038,11 +2033,16 @@ impl AgentSpawner {
         lease: Arc<super::runtime::ActivityLease>,
         history: Option<Vec<bricks_types::Message>>,
     ) -> Result<(Arc<Agent>, Vec<SkillLoad>, Vec<String>), String> {
-        // The parent's tools (rebuilt), delegation tools of this runtime, and
-        // memory tools resolved uniformly with `resume`.
+        // The parent's tools (rebuilt) and delegation tools of this runtime.
         let child_depth = info.depth;
-        let (tools, child_memory) =
-            self.build_child_tools(profile, child_depth, pc.long_term_memory.as_ref());
+        let tools = self.build_child_tools(profile, child_depth);
+        let (memory_access, child_memory) =
+            self.resolve_child_memory(profile, pc.long_term_memory.as_ref());
+        let parent_memory_paths = pc
+            .long_term_memory
+            .as_ref()
+            .map(|m| m.paths())
+            .unwrap_or_default();
         let names: Vec<String> = tools.iter().map(|t| t.name().to_string()).collect();
         let ext = subagent::child_extensions(pc.depth);
         // Services: the web context. The shell is the child's.
@@ -2104,6 +2104,8 @@ impl AgentSpawner {
             .extensions(ext)
             .system_prompt_options(prompt)
             .capture_memory(false)
+            .memory_access(memory_access)
+            .protected_memory_paths(parent_memory_paths)
             .cancel_token(cancel.child_token());
         if let Some(ltm) = child_memory {
             b = b.long_term_memory(ltm);
@@ -2385,46 +2387,6 @@ pub fn render_result(r: &AgentResult) -> String {
     out
 }
 
-type ChildMemoryTools = (
-    Vec<Box<dyn bricks_tools::Tool>>,
-    Option<Arc<dyn bricks_memory::LongTermMemory>>,
-);
-
-/// Filter or attach memory tools on a child tool list so neither leaks from
-/// inherited parent tools when disallowed, nor stays missing when the parent's
-/// memory was attached dynamically.
-fn apply_child_memory_tools(
-    tools: &mut Vec<Box<dyn bricks_tools::Tool>>,
-    has_memory: bool,
-    access: super::profile::MemoryAccess,
-) {
-    let allow_read = has_memory && access != super::profile::MemoryAccess::Off;
-    let allow_write = allow_read && access == super::profile::MemoryAccess::ReadWrite;
-    tools.retain(|t| {
-        if bricks_tools::memory_tools::MEMORY_READ_TOOLS.contains(&t.name()) {
-            allow_read
-        } else if bricks_tools::memory_tools::MEMORY_WRITE_TOOLS.contains(&t.name()) {
-            allow_write
-        } else {
-            true
-        }
-    });
-    if allow_read {
-        for tool in bricks_tools::memory_tools::memory_read_tools() {
-            if !tools.iter().any(|t| t.name() == tool.name()) {
-                tools.push(tool);
-            }
-        }
-    }
-    if allow_write {
-        for tool in bricks_tools::memory_tools::memory_write_tools() {
-            if !tools.iter().any(|t| t.name() == tool.name()) {
-                tools.push(tool);
-            }
-        }
-    }
-}
-
 impl AgentSpawner {
     fn resolve_child_memory(
         &self,
@@ -2454,8 +2416,7 @@ impl AgentSpawner {
         self: &Arc<Self>,
         profile: &AgentProfile,
         child_depth: u32,
-        parent_memory: Option<&Arc<dyn bricks_memory::LongTermMemory>>,
-    ) -> ChildMemoryTools {
+    ) -> Vec<Box<dyn bricks_tools::Tool>> {
         let mut tools = subagent::child_tools((self.tools)(), &[]);
         if child_depth < self.settings.max_depth {
             if profile.allows_tool("Agent") {
@@ -2470,10 +2431,8 @@ impl AgentSpawner {
                 tools.push(Box::new(super::messagent::MessagentTool));
             }
         }
-        let (memory_access, child_memory) = self.resolve_child_memory(profile, parent_memory);
-        apply_child_memory_tools(&mut tools, child_memory.is_some(), memory_access);
         tools.retain(|t| profile.allows_tool(t.name()));
-        (tools, child_memory)
+        tools
     }
 }
 
@@ -2923,59 +2882,90 @@ mod tests {
     }
 
     #[test]
-    fn child_memory_tools_filter_inherited_and_missing_tools_by_access() {
-        use super::super::profile::MemoryAccess;
+    fn resolve_child_memory_respects_profile_and_setting() {
+        use super::super::profile::{
+            AgentProfile, Isolation, MemoryAccess, ModelPref, ProfilePermissions, ProfileScope,
+            ProfileSource, ToolPolicy,
+        };
+        use bricks_memory::{LongTermMemory, MemoryPaths, RecalledContext};
 
-        let names = |tools: &[Box<dyn bricks_tools::Tool>]| -> Vec<String> {
-            tools.iter().map(|t| t.name().to_string()).collect()
+        struct StubMem(MemoryPaths);
+        #[async_trait::async_trait]
+        impl LongTermMemory for StubMem {
+            async fn recall_context(
+                &self,
+                _: &str,
+                _: usize,
+            ) -> bricks_types::Result<Option<RecalledContext>> {
+                Ok(None)
+            }
+            fn paths(&self) -> MemoryPaths {
+                self.0.clone()
+            }
+        }
+
+        let make_profile = |memory: Option<MemoryAccess>| AgentProfile {
+            name: "p".into(),
+            description: "d".into(),
+            tools: ToolPolicy::Inherit,
+            permissions: ProfilePermissions::Inherit,
+            model: ModelPref::Inherit,
+            effort: None,
+            isolation: Isolation::Shared,
+            memory,
+            skills: Vec::new(),
+            instructions: String::new(),
+            source: ProfileSource {
+                scope: ProfileScope::BuiltIn,
+                path: None,
+                label: "builtin:p.md".into(),
+                revision: "0".into(),
+            },
         };
 
-        // Inherited memory tools from `(self.tools)()` must be stripped when
-        // ReadOnly (removes memory_write) or Off / !has_memory (removes both).
-        let inherited = bricks_tools::memory_tools::memory_tools;
-
-        let mut t = inherited();
-        apply_child_memory_tools(&mut t, true, MemoryAccess::ReadOnly);
-        assert_eq!(names(&t), vec!["memory_search", "memory_list"]);
-
-        let mut t = inherited();
-        apply_child_memory_tools(&mut t, true, MemoryAccess::Off);
-        assert!(t.is_empty(), "{:?}", names(&t));
-
-        let mut t = inherited();
-        apply_child_memory_tools(&mut t, false, MemoryAccess::ReadWrite);
-        assert!(t.is_empty(), "{:?}", names(&t));
-
-        let mut t = inherited();
-        apply_child_memory_tools(&mut t, true, MemoryAccess::ReadWrite);
-        assert_eq!(
-            names(&t),
-            vec![
-                "memory_search",
-                "memory_list",
-                "memory_write",
-                "memory_update",
-                "memory_delete",
-            ]
+        let catalog: Arc<dyn ModelCatalog> = crate::control::scripted::ScriptedCatalog::new(
+            &["a"],
+            crate::control::scripted::Script::new(vec![]),
         );
+        let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources::default()));
+        let parent_mem: Arc<dyn LongTermMemory> = Arc::new(StubMem(MemoryPaths {
+            project: Some(PathBuf::from("/p/MEMORY.md")),
+            global: Some(PathBuf::from("/g/MEMORY.md")),
+        }));
 
-        // Empty parent tool set still adds the allowed memory tools.
-        let mut t = Vec::new();
-        apply_child_memory_tools(&mut t, true, MemoryAccess::ReadOnly);
-        assert_eq!(names(&t), vec!["memory_search", "memory_list"]);
-
-        let mut t = Vec::new();
-        apply_child_memory_tools(&mut t, true, MemoryAccess::ReadWrite);
-        assert_eq!(
-            names(&t),
-            vec![
-                "memory_search",
-                "memory_list",
-                "memory_write",
-                "memory_update",
-                "memory_delete",
-            ]
+        // Default subagent_memory_write = false -> ReadOnly, keeps parent_memory.
+        let spawner_ro = AgentSpawner::new(
+            catalog.clone(),
+            profiles.clone(),
+            Arc::new(Vec::new),
+            BricksConfig::default(),
         );
+        let (acc, mem) = spawner_ro.resolve_child_memory(&make_profile(None), Some(&parent_mem));
+        assert_eq!(acc, MemoryAccess::ReadOnly);
+        assert!(mem.is_some());
+
+        // Profile Off drops memory handle even when parent has memory.
+        let (acc, mem) = spawner_ro
+            .resolve_child_memory(&make_profile(Some(MemoryAccess::Off)), Some(&parent_mem));
+        assert_eq!(acc, MemoryAccess::Off);
+        assert!(mem.is_none());
+
+        // Profile ReadWrite overrides default.
+        let (acc, mem) = spawner_ro.resolve_child_memory(
+            &make_profile(Some(MemoryAccess::ReadWrite)),
+            Some(&parent_mem),
+        );
+        assert_eq!(acc, MemoryAccess::ReadWrite);
+        assert!(mem.is_some());
+
+        // subagent_memory_write = true -> ReadWrite by default.
+        let mut cfg_rw = BricksConfig::default();
+        cfg_rw.agents.subagent_memory_write = true;
+        let spawner_rw =
+            AgentSpawner::new(catalog, profiles, Arc::new(Vec::new), cfg_rw);
+        let (acc, mem) = spawner_rw.resolve_child_memory(&make_profile(None), Some(&parent_mem));
+        assert_eq!(acc, MemoryAccess::ReadWrite);
+        assert!(mem.is_some());
     }
 
     #[tokio::test]

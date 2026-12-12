@@ -121,12 +121,10 @@ pub fn run() {
             commands::projects::project_remove,
             commands::projects::project_rename,
             commands::projects::project_relocate,
-            // Memory: counts, entries, editing, clearing
+            // Memory: overview, reading, saving, clearing
             commands::memory::memory_overview,
-            commands::memory::memory_counts,
-            commands::memory::memory_entries,
-            commands::memory::memory_update_note,
-            commands::memory::memory_delete_entry,
+            commands::memory::memory_read,
+            commands::memory::memory_save,
             commands::memory::memory_delete,
             commands::memory::memory_delete_retired,
             // Conversations (Haiku 1)

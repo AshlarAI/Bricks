@@ -15,12 +15,10 @@ import type { GitArea } from './bindings/GitArea'
 import type { GitCommit } from './bindings/GitCommit'
 import type { GitStatus } from './bindings/GitStatus'
 import type { IpcErrorCode } from './bindings/IpcErrorCode'
-import type { MemoryCounts } from './bindings/MemoryCounts'
-import type { MemoryEntryFilter } from './bindings/MemoryEntryFilter'
-import type { MemoryEntryKind } from './bindings/MemoryEntryKind'
-import type { MemoryEntryPage } from './bindings/MemoryEntryPage'
+import type { MemoryDocument } from './bindings/MemoryDocument'
 import type { MemoryOverview } from './bindings/MemoryOverview'
 import type { MemoryScope } from './bindings/MemoryScope'
+import type { MemoryStats } from './bindings/MemoryStats'
 import type { OpenedSession } from './bindings/OpenedSession'
 import type { OpenSessionRequest } from './bindings/OpenSessionRequest'
 import type { Preferences } from './bindings/Preferences'
@@ -69,13 +67,10 @@ export type * from './bindings/HistoryBlock'
 export type * from './bindings/HistoryMessage'
 export type * from './bindings/HistoryRole'
 export type * from './bindings/IpcErrorCode'
-export type * from './bindings/MemoryCounts'
-export type * from './bindings/MemoryEntry'
-export type * from './bindings/MemoryEntryFilter'
-export type * from './bindings/MemoryEntryKind'
-export type * from './bindings/MemoryEntryPage'
+export type * from './bindings/MemoryDocument'
 export type * from './bindings/MemoryOverview'
 export type * from './bindings/MemoryScope'
+export type * from './bindings/MemoryStats'
 export type * from './bindings/RetiredMemory'
 export type * from './bindings/OpenedSession'
 export type * from './bindings/OpenSessionRequest'
@@ -190,35 +185,16 @@ export const projectRelocate = (projectId: string, path: string) =>
 
 // ─── Memory ──────────────────────────────────────────────────────────────────
 
-/** Counts of both memories, notices and the stores of removed projects. */
+/** Stats of both memories and the stores of removed projects. */
 export const memoryOverview = (projectId: string | null) =>
   call<MemoryOverview>('memory_overview', { projectId })
-export const memoryCounts = (scope: MemoryScope, projectId: string | null) =>
-  call<MemoryCounts>('memory_counts', { scope, projectId })
-/** A page of entries (`limit` 1–50), newest first. */
-export const memoryEntries = (
-  scope: MemoryScope,
-  projectId: string | null,
-  filter: MemoryEntryFilter,
-  query: string,
-  offset: number,
-  limit: number,
-) => call<MemoryEntryPage>('memory_entries', { scope, projectId, filter, query, offset, limit })
-/** Updates a single stored note in place. */
-export const memoryUpdateNote = (
-  scope: MemoryScope,
-  projectId: string | null,
-  id: string,
-  text: string,
-) => call<boolean>('memory_update_note', { scope, projectId, id, text })
-/** Deletes a single entry (`note`) from a memory store. */
-export const memoryDeleteEntry = (
-  scope: MemoryScope,
-  projectId: string | null,
-  kind: MemoryEntryKind,
-  id: string,
-) => call<boolean>('memory_delete_entry', { scope, projectId, kind, id })
-/** Clears all notes in a memory scope. */
+/** Reads the Markdown document of a memory scope. */
+export const memoryRead = (scope: MemoryScope, projectId: string | null) =>
+  call<MemoryDocument>('memory_read', { scope, projectId })
+/** Saves the Markdown document of a memory scope (empty clears). */
+export const memorySave = (scope: MemoryScope, projectId: string | null, content: string) =>
+  call<MemoryDocument>('memory_save', { scope, projectId, content })
+/** Clears a memory scope. */
 export const memoryDelete = (scope: MemoryScope, projectId: string | null) =>
   call<void>('memory_delete', { scope, projectId })
 export const memoryDeleteRetired = (projectId: string) =>

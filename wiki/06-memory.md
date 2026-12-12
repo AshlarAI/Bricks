@@ -2,11 +2,11 @@
 
 This page is a summary. The full reference is [Memory API](/docs/api-memory) on the documentation site. `docs/memory.md` in the repository covers the file layout and the desktop settings.
 
-Bricks separates short-term session history from long-term notes:
+Bricks separates short-term session history from long-term Markdown memory:
 
 - **Session history (`Memory` trait):** Saves and reloads conversation messages by `session_id` (for example with `JsonlMemory` in `bricks-memory`). Attach it with `Agent::builder().memory(...)` and `.session_id(...)`.
-- **Long-term notes (`LongTermMemory` trait):** Short Markdown notes, one file per note, with a generated `MEMORY.md` index. `ScopedFileMemory` combines a project store and a global store. Its index of notes is added to the system prompt of each run, within a token budget.
-- **Note limit:** Each note holds at most `NOTE_MAX_CHARS` (280 characters). Writing text that is already stored returns the existing note.
-- **Agent tools:** `memory_list`, `memory_search`, `memory_write`, `memory_update`, and `memory_delete`. Each takes a `scope` (`project` by default, or `global`).
-- **No automatic capture:** Conversations are not recorded into the note store. Notes come from the agent's `memory_write` calls or from the application.
-- **Sub-agents:** Read-only by default. Set `memory: read_write` in a profile, or `subagent_memory_write = true` in `[agents]`.
+- **Long-term memory (`LongTermMemory` trait):** One `MEMORY.md` file per scope (`project` and `global`), managed by `MarkdownMemoryStore` and `ScopedMarkdownMemory`. At run start and after compaction, a bounded snapshot (up to `DEFAULT_MAX_INDEX_LINES` = 200 lines per scope and `DEFAULT_MAX_INDEX_TOKENS` = 1,500 tokens) and the scope file paths are injected into the system prompt.
+- **Reactive updates:** During a run, `MemoryFilesState` detects changes to `MEMORY.md` by SHA-256 hash and injects a `<memory_update scope="...">` system message only when content changes, preserving prefix prompt caching.
+- **Agent tools:** There are no dedicated `memory_*` tools. The agent reads and edits `MEMORY.md` directly with `Read`, `Edit`, and `Write`.
+- **No automatic capture:** Conversations are not recorded into `MEMORY.md` (`record_turns` is a no-op). Updates come from the agent's file edits or from the application.
+- **Sub-agents:** `MemoryAccess::ReadOnly` by default (writes to memory paths are denied). Set `memory: read_write` in a profile, `subagent_memory_write = true` in config, or `memory: off` to disable memory access.

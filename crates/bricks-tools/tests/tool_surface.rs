@@ -26,9 +26,10 @@ fn every_tool_has_a_substantive_description() {
 
 /// The native tools removed so far: fifteen in 14.8.1, the three
 /// background-task tools when `Job` took over (and `Job` itself when merged
-/// into `Bash`), four unused system tools, CodeScout/CodeSearch, and
-/// Glob/Grep (replaced by ripgrep via Bash/PowerShell).
-const REMOVED: [&str; 27] = [
+/// into `Bash`), four unused system tools, CodeScout/CodeSearch, Glob/Grep
+/// (replaced by ripgrep via Bash/PowerShell), and the five dedicated memory
+/// tools (replaced by direct `Read`/`Edit`/`Write` on `MEMORY.md`).
+const REMOVED: [&str; 32] = [
     "EnterPlanMode",
     "ExitPlanMode",
     "CronCreate",
@@ -56,6 +57,11 @@ const REMOVED: [&str; 27] = [
     "CodeSearch",
     "Glob",
     "Grep",
+    "memory_search",
+    "memory_list",
+    "memory_write",
+    "memory_update",
+    "memory_delete",
 ];
 
 fn names(tools: &[Box<dyn bricks_tools::Tool>]) -> Vec<String> {

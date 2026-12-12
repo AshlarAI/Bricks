@@ -1,62 +1,53 @@
 ---
-title: "Cookbook: Note Memory"
-description: Keep durable notes as Markdown files with bricks-memory, put them in an agent's prompt as an index, and let the agent search and edit them.
+title: "Cookbook: Markdown Memory"
+description: Keep durable long-term memory as MEMORY.md files with bricks-memory, inject a bounded snapshot into an agent's prompt, and let the agent read and edit them directly.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
 
-# Cookbook: Note Memory
+# Cookbook: Markdown Memory
 
-`bricks-memory` keeps long-term memory as short notes. Each note is a Markdown file, and a generated `MEMORY.md` lists them. There is no database and no feature flag.
+`bricks-memory` stores long-term memory in one `MEMORY.md` file per scope (`project` and `global`). There is no database, no feature flag, and no dedicated `memory_*` tools.
 
 <Callout type="info">
-The Grafeo graph store, `StructuredMemory` and the `structured` feature were removed. Nothing is extracted from conversations: a note is saved when the agent or the application writes it.
+The Grafeo graph store (`StructuredMemory`), per-note stores (`FileNoteStore` / `ScopedFileMemory`), and dedicated `memory_*` tools were removed. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
 </Callout>
 
 ## Opening the stores
 
-A scope is one directory with one store. Use one store for the project and one for the global memory:
+A scope is one directory containing `MEMORY.md`. Use one store for the project and one for global memory:
 
 ```rust
 use std::sync::Arc;
-use bricks_memory::{FileNoteStore, ScopedFileMemory};
+use bricks_memory::{MarkdownMemoryStore, ScopedMarkdownMemory};
 
-let project = Arc::new(FileNoteStore::new("./.bricks/memory"));
-let global = Arc::new(FileNoteStore::new(home.join(".bricks/memory/global")));
+let project = Arc::new(MarkdownMemoryStore::new("./.bricks/memory"));
+let global = Arc::new(MarkdownMemoryStore::new(home.join(".bricks/memory/global")));
 
-let memory = ScopedFileMemory::new(Some(project), Some(global), Some("my-project".into()));
+let memory = ScopedMarkdownMemory::new(Some(project), Some(global));
 ```
 
-`FileNoteStore::new` does not create the directory. The first write does.
+`MarkdownMemoryStore::new` does not create the directory. The first write does.
 
-## Writing and reading notes
+## Writing and reading `MEMORY.md`
 
-`LongTermMemory` takes a `MemoryScope` (`Project` or `Global`) for each call:
+Each `MarkdownMemoryStore` reads, writes atomically, and clears its `MEMORY.md`:
 
 ```rust
-use bricks_memory::{LongTermMemory, MemoryScope};
+use bricks_memory::MemoryScope;
 
-let id = memory
-    .write_note(MemoryScope::Project, None, "Auth uses RS256 JWTs stored in HttpOnly cookies.")
-    .await?;
-
-memory
-    .update_note(MemoryScope::Project, &id, "Auth uses RS256 JWTs in HttpOnly cookies, rotated daily.")
-    .await?;
-
-let page = memory.list_notes(MemoryScope::Project, Some("jwt"), 0, 20).await?;
-for note in page.notes {
-    println!("[{}] {}", note.id, note.text);
+if let Some(store) = memory.store(MemoryScope::Project) {
+    store.write("- Auth uses RS256 JWTs in HttpOnly cookies, rotated daily.")?;
+    let doc = store.read()?;
+    println!("{} bytes, {} lines:\n{}", doc.bytes, doc.lines, doc.content);
 }
-
-memory.delete_note(MemoryScope::Project, &id).await?;
 ```
 
-A note holds at most 280 characters. Writing the same text twice returns the existing note.
+Writing empty or whitespace-only content removes `MEMORY.md`.
 
-## Giving the notes to an agent
+## Giving the memory to an agent
 
-Attach the memory to the agent. Each run then adds the index of both scopes to the system prompt, within the token budget:
+Attach `ScopedMarkdownMemory` to the agent. At run start and after compaction, a bounded snapshot and both scope paths are placed in the system prompt:
 
 ```rust
 use std::sync::Arc;
@@ -70,15 +61,15 @@ let agent = Agent::builder()
     .build()?;
 ```
 
-The agent then has `memory_list`, `memory_search`, `memory_write`, `memory_update` and `memory_delete`. Each takes a `scope` argument, `project` by default.
+The agent inspects and updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. During the run, `MemoryFilesState` checks SHA-256 hashes and injects a `<memory_update scope="...">` system message only when content changes, keeping the prompt prefix cacheable.
 
-## Limits on the index
+## Snapshot limits
 
-The index lists the notes that fit in `with_index_limits(max_notes, max_tokens)`, which defaults to 200 notes and 1500 estimated tokens. The notes that do not fit stay on disk. The agent finds them with `memory_search`.
+Snapshots default to `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens). Override them with `with_limits(max_lines, max_tokens)`:
 
 ```rust
-let memory = ScopedFileMemory::new(Some(project), Some(global), Some("my-project".into()))
-    .with_index_limits(100, 800);
+let memory = ScopedMarkdownMemory::new(Some(project), Some(global))
+    .with_limits(100, 800);
 ```
 
-For the `bricks` command and the desktop app, see the [Memory](/docs/api-memory) reference and the `[memory]` section of `bricks.toml`.
+For Desktop settings and `.bricks/config.json` options (`max_index_lines`, `max_index_tokens`), see `docs/memory.md` and the [Memory](/docs/api-memory) reference.

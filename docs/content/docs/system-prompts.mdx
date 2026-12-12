@@ -64,7 +64,7 @@ its tools is left out:
 |--------|-----------|
 | Exploration, editing, documents, and shell (`Read`, `Edit`, `Write`, `DocBuild`, `Bash`, `PowerShell`) | any of those tools is announced; `Bash`/`PowerShell` steer file and content searches to bundled ripgrep (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`) |
 | Browser (`browser_*`) | any `browser_*` tool is announced |
-| Memory & `Ask` (`memory_search`, `memory_write`, `memory_update`, `memory_delete`, `Ask`) | any of those tools is announced |
+| `Ask` (`Ask`) | `Ask` is announced |
 | Verification and summary (`WebFetch`, `WebSearch`) | always (mentions official web sources when `WebFetch` or `WebSearch` is announced) |
 
 Delegation is not a bullet any more: it is a section of its own, see
@@ -111,7 +111,7 @@ the sub-agents rely on that catalog and do not announce `Skill` here.
 
 #### Memory Guidance
 
-**Included when:** the run has a long-term memory (its `memory_search` tool is offered). It says that recalled notes may be stale and that current code wins over them. The memory tools carry their own guidance: search before asking the user to repeat context, and save, update or delete only brief, durable notes.
+**Included when:** the run has persistent memory configured (`MemoryPromptConfig`). Lists the `project` and `global` `MEMORY.md` file paths, instructs the agent to use `Read`, `Edit`, and `Write` directly on those files when writable (or `Read` only when read-only), and reminds the agent to verify files and symbols against current code before trusting recalled notes.
 
 #### Context Management
 
@@ -231,7 +231,7 @@ Recent commits:
 
 #### Memory Content
 
-The notes index of the run's long-term memory (`ScopedFileMemory`): the project and global notes, each with its id, within the recall budget. It is added after the built prompt, when the run has a memory.
+The bounded snapshot of the run's long-term memory (`ScopedMarkdownMemory`): `project` and `global` `MEMORY.md` contents within `DEFAULT_MAX_INDEX_LINES` (200) and `DEFAULT_MAX_INDEX_TOKENS` (1500), captured at run start and after compaction inside `<memory>`. During a run, edits detected via SHA-256 (`MemoryFilesState`) are injected as `<memory_update scope="...">` system messages (`Role::System`) rather than mutating the top-level prompt.
 
 #### MCP Server Instructions
 

@@ -1,18 +1,17 @@
 # Long-term memory
 
-Bricks can remember short, durable notes between sessions. Memory is off by default.
-When enabled, Bricks injects a compact index of active notes into the system prompt at the start of each run and gives the agent tools to list, search, write, update, and delete notes.
+Bricks can remember durable context between sessions in `MEMORY.md` files. Memory is off by default.
+When enabled, Bricks injects a bounded snapshot of active project and global memory (along with their file paths) into the system prompt at the start of each run and after compaction, and the agent reads and updates those `MEMORY.md` files directly with `Read`, `Edit`, and `Write`.
 
-The implementation lives in `crates/bricks-memory/src/file_store.rs`. Conversation history (saved transcripts) is separate and stays in JSONL files (`session_storage.rs`).
+The implementation lives in `crates/bricks-memory/src/file_store.rs` (`MarkdownMemoryStore` and `ScopedMarkdownMemory`). Conversation history (saved transcripts) is separate and stays in JSONL files (`session_storage.rs`).
 
 ## How it works
 
-1. **Markdown files on disk.** Each note is stored as a `<id>.md` file with minimal YAML frontmatter (`id`, `created_at`, `updated_at`, and optional `project_id` / `session_id`) followed by the note text. Ids look like `note_3f9c1a2b4d5e`.
-2. **Generated index (`MEMORY.md`).** Every write, update, or delete atomically regenerates `MEMORY.md` in that scope directory so you can inspect your notes in any editor.
-3. **Prompt index.** At the start of each run, Bricks injects a compact list of active project and global notes (with their `id`s) within the configured token and note limits. Notes beyond those limits stay on disk and are reached with `memory_search` or `memory_list`.
-4. **In-place editing.** Updating a note keeps its `id` and `created_at` timestamp intact. Deleting a note removes its file and updates `MEMORY.md`.
-5. **Limits.** A note holds at most 280 characters. Writing text that already exists in the same scope returns the existing note instead of adding a copy.
-6. **No automatic capture.** Conversations are not recorded into memory. Notes are saved by the agent (`memory_write`) or by you, in the desktop app.
+1. **One `MEMORY.md` per scope.** Each configured scope stores a single freeform `MEMORY.md` file updated atomically (temp file + rename). Legacy `note_*.md` files from earlier versions are read-migrated into a bullet list if `MEMORY.md` does not exist yet.
+2. **Frozen prompt index.** At run start and after compaction, Bricks builds a bounded snapshot within `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens) and places it in the system prompt, keeping the prompt prefix stable for prompt caching.
+3. **Reactive mid-run updates.** During a run, `MemoryFilesState` tracks SHA-256 hashes of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) only when content actually changes, preserving prefix prompt caching.
+4. **Direct file tools.** There are no dedicated `memory_*` tools. When memory is writable, the agent uses `Read`, `Edit`, and `Write` directly on the scope's `MEMORY.md` path.
+5. **No automatic capture.** Conversations are not automatically extracted into `MEMORY.md` (`record_turns` is a no-op). Updates come from the agent's file edits or from you in the desktop app.
 
 ## Scopes
 
@@ -20,37 +19,30 @@ Bricks Desktop keeps two scope directories under the Bricks home folder (`~/.bri
 
 | Scope | Path |
 |---|---|
-| Global (shared across all projects) | `~/.bricks/memory/global/` |
-| Project | `~/.bricks/memory/projects/<project_id>/` |
+| Global (shared across all projects) | `~/.bricks/memory/global/MEMORY.md` |
+| Project | `~/.bricks/memory/projects/<project_id>/MEMORY.md` |
 
-Outside Desktop (in SDK or controller sessions), enabling `[memory]` in `bricks.toml` stores project notes in `<workspace>/.bricks/memory/` and shares `~/.bricks/memory/global/`.
+Outside Desktop (in SDK or controller sessions), enabling `memory` in `.bricks/config.json` stores project memory in `<workspace>/.bricks/memory/MEMORY.md` and shares `~/.bricks/memory/global/MEMORY.md`.
 
-## Agent tools
+## Sub-agents
 
-When memory is enabled for a run, the agent receives five dedicated tools:
-
-- `memory_list` (read-only): lists saved notes (newest first) with their `id`s, with optional substring filtering and pagination (20 notes by default, 50 at most).
-- `memory_search` (read-only): finds notes that contain any of the query's words (case and accents ignored), best matches first, up to 20 results.
-- `memory_write` (write): saves a concise atomic note (max 280 characters) and returns its `id`.
-- `memory_update` (write): updates an existing note in place by `id`.
-- `memory_delete` (write): deletes an obsolete note by `id`.
-
-Each tool takes a `scope` (`project`, the default, or `global`).
-
-Sub-agents follow their profile's `memory` setting. By default (`[agents] subagent_memory_write = false`), a sub-agent only gets `memory_search` and `memory_list`. Set `subagent_memory_write = true` to let sub-agents write by default, or set `memory: read_write` in a profile. A profile with `memory: off` gets no memory tools.
+Sub-agents resolve a `MemoryAccess` mode (`Off`, `ReadOnly`, or `ReadWrite`) from their profile's `memory` field (`off`, `read_only`, or `read_write`). By default (`subagent_memory_write = false`), sub-agents get `ReadOnly` access and writes to memory paths are denied. Set `subagent_memory_write = true` or set `memory: read_write` in a profile to allow writes. A profile with `memory: off` receives neither memory snapshots nor memory paths.
 
 ## Settings
 
-Memory can be configured in the `[memory]` section of `bricks.toml`:
+Memory can be configured under `memory` in `.bricks/config.json` (`MemoryConfig`):
 
-```toml
-[memory]
-enabled = false
-max_index_notes = 200
-max_index_tokens = 1500
+```json
+{
+  "memory": {
+    "enabled": false,
+    "max_index_lines": 200,
+    "max_index_tokens": 1500
+  }
+}
 ```
 
 * `enabled` turns memory on or off for SDK and controller sessions. The desktop app has its own switch, so `enabled` does not affect it.
-* `max_index_notes` and `max_index_tokens` limit the index injected into the prompt. The desktop app reads these two limits from `bricks.toml` too.
+* `max_index_lines` (`max_index_notes` is accepted as an alias) and `max_index_tokens` bound the snapshot injected into the prompt. The desktop app reads these two limits from `.bricks/config.json` too.
 
-In Bricks Desktop, turn memory on or off in **Settings > Memory**. Its **View** buttons open the memory view, where you can search notes, edit them in place, and delete them, for either scope. Clearing a scope deletes its notes.
+In Bricks Desktop, turn memory on or off in **Settings / Memory**. You can open the direct Markdown editor for either scope (`Project` or `Global`) with Save (`Cmd/Ctrl+S`), Reload, and Clear, and clean up stores from retired projects.

@@ -11,8 +11,9 @@ use std::sync::Arc;
 pub struct MemoryConfig {
     /// Whether long-term memory is active for the project. Defaults to `false`.
     pub enabled: bool,
-    /// Maximum number of notes included in the memory index.
-    pub max_index_notes: usize,
+    /// Maximum number of lines included from each memory index.
+    #[serde(alias = "max_index_notes")]
+    pub max_index_lines: usize,
     /// Maximum estimated tokens for the memory index.
     pub max_index_tokens: usize,
 }
@@ -21,8 +22,8 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            max_index_notes: 200,
-            max_index_tokens: 1500,
+            max_index_lines: bricks_memory::DEFAULT_MAX_INDEX_LINES,
+            max_index_tokens: bricks_memory::DEFAULT_MAX_INDEX_TOKENS,
         }
     }
 }
@@ -58,12 +59,15 @@ pub(crate) fn long_term_memory(wd: &Path) -> Result<Option<MemoryAndLabel>, Stri
     }
     let project_dir = wd.join(".bricks").join("memory");
     let global_dir = crate::bricks_home().join("memory").join("global");
-    let mem = bricks_memory::ScopedFileMemory::new(
-        Some(Arc::new(bricks_memory::FileNoteStore::new(&project_dir))),
-        Some(Arc::new(bricks_memory::FileNoteStore::new(global_dir))),
-        wd.file_name().map(|n| n.to_string_lossy().into_owned()),
+    let mem = bricks_memory::ScopedMarkdownMemory::new(
+        Some(Arc::new(bricks_memory::MarkdownMemoryStore::new(
+            &project_dir,
+        ))),
+        Some(Arc::new(bricks_memory::MarkdownMemoryStore::new(
+            global_dir,
+        ))),
     )
-    .with_index_limits(cfg.max_index_notes, cfg.max_index_tokens);
+    .with_limits(cfg.max_index_lines, cfg.max_index_tokens);
     let label = format!("file memory ({})", project_dir.display());
     Ok(Some((Arc::new(mem), label)))
 }
@@ -76,7 +80,7 @@ mod tests {
     fn defaults_are_disabled_with_index_limits() {
         let cfg = MemoryConfig::default();
         assert!(!cfg.enabled);
-        assert_eq!(cfg.max_index_notes, 200);
+        assert_eq!(cfg.max_index_lines, 200);
         assert_eq!(cfg.max_index_tokens, 1500);
     }
 
@@ -86,12 +90,20 @@ mod tests {
         assert_eq!(absent, MemoryConfig::default());
 
         let configured = MemoryConfig::from_config_json(
-            r#"{"memory":{"enabled":true,"max_index_notes":50,"max_index_tokens":800}}"#,
+            r#"{"memory":{"enabled":true,"max_index_lines":75,"max_index_tokens":900}}"#,
         )
         .unwrap();
         assert!(configured.enabled);
-        assert_eq!(configured.max_index_notes, 50);
-        assert_eq!(configured.max_index_tokens, 800);
+        assert_eq!(configured.max_index_lines, 75);
+        assert_eq!(configured.max_index_tokens, 900);
+
+        let legacy_alias = MemoryConfig::from_config_json(
+            r#"{"memory":{"enabled":true,"max_index_notes":50,"max_index_tokens":800}}"#,
+        )
+        .unwrap();
+        assert!(legacy_alias.enabled);
+        assert_eq!(legacy_alias.max_index_lines, 50);
+        assert_eq!(legacy_alias.max_index_tokens, 800);
 
         assert!(MemoryConfig::from_config_json(r#"{"memory":{"enabled":"oui"}}"#).is_err());
         assert!(

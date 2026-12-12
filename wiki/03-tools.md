@@ -27,7 +27,7 @@ Background job management is built directly into `Bash` (there is no standalone 
 - `list`, `status`, `output`, `wait`: inspect or wait on background jobs. These actions are `ReadOnly` and concurrent-safe.
 - `stop`: terminate a background job. This action has permission level `Execute`.
 
-The desktop app (`apps/bricks-desktop`) starts a session with `coding()` and adds `TodoWrite` on its own. It also adds the memory tools (`memory_list`, `memory_search`, `memory_write`, `memory_update`, `memory_delete`) when long-term memory is enabled, and the sub-agent tools (`Agent`, `Managent`, `Messagent`) when `[agents] enabled` is true, which is the default. `Agent::builder()` does not add those automatically. VM tools from `bricks-tools` (feature `vms`) are also added separately.
+The desktop app (`apps/bricks-desktop`) starts a session with `coding()` and adds `TodoWrite` on its own. It also adds the sub-agent tools (`Agent`, `Managent`, `Messagent`) when `[agents] enabled` is true, which is the default. `Agent::builder()` does not add those automatically. When long-term memory is enabled, the agent reads and updates `MEMORY.md` directly with `Read`, `Edit`, and `Write` rather than dedicated `memory_*` tools. VM tools from `bricks-tools` (feature `vms`) are also added separately.
 
 ## Permission levels
 

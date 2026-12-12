@@ -1,15 +1,17 @@
-//! Differential instruction file loader (`AGENTS.md`) using SHA-256 hashes.
+//! Differential instruction file loader (`AGENTS.md`, with `CLAUDE.md` fallback)
+//! using SHA-256 hashes.
 
 use crate::system_prompt::{escape_data, neutralize_boundary};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const INSTRUCTION_FILE_NAME: &str = "AGENTS.md";
+const FALLBACK_INSTRUCTION_FILE_NAME: &str = "CLAUDE.md";
 const MAX_WALK_DEPTH: usize = 4;
 const MAX_WALK_ENTRIES: usize = 2_000;
 
-/// Result of inspecting workspace instruction files (`AGENTS.md`) for changes.
+/// Result of inspecting workspace instruction files (`AGENTS.md` / `CLAUDE.md`) for changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstructionUpdate {
     /// No instruction files exist, or none changed since the previous check.
@@ -20,8 +22,9 @@ pub enum InstructionUpdate {
     Delta(String),
 }
 
-/// Tracks SHA-256 digests of workspace `AGENTS.md` files across turns so only
-/// initial snapshots, post-compaction refreshes, or changed files consume tokens.
+/// Tracks SHA-256 digests of workspace instruction files (`AGENTS.md`, falling
+/// back to `CLAUDE.md` per directory) across turns so only initial snapshots,
+/// post-compaction refreshes, or changed files consume tokens.
 #[derive(Debug, Clone)]
 pub struct InstructionFilesState {
     hashes: BTreeMap<PathBuf, [u8; 32]>,
@@ -64,8 +67,9 @@ impl InstructionFilesState {
         self.stale || self.needs_full
     }
 
-    /// Discover `AGENTS.md` files for `working_dir`, compare SHA-256 hashes
-    /// against the last seen snapshot, and emit only what needs to be sent.
+    /// Discover `AGENTS.md` (with `CLAUDE.md` fallback per directory) for
+    /// `working_dir`, compare SHA-256 hashes against the last seen snapshot, and
+    /// emit only what needs to be sent.
     pub fn collect(&mut self, working_dir: &Path) -> InstructionUpdate {
         let discovered = discover(working_dir);
         self.apply_discovered(working_dir, discovered)
@@ -118,6 +122,7 @@ impl InstructionFilesState {
 
 fn discover(working_dir: &Path) -> BTreeMap<PathBuf, ([u8; 32], String)> {
     let mut files = BTreeMap::new();
+    let mut seen_dirs = HashSet::new();
     if !working_dir.is_dir() {
         return files;
     }
@@ -131,10 +136,10 @@ fn discover(working_dir: &Path) -> BTreeMap<PathBuf, ([u8; 32], String)> {
         chain.push(repo_root);
         chain.reverse();
         for dir in chain {
-            insert_if_present(&dir.join(INSTRUCTION_FILE_NAME), &mut files);
+            insert_dir_instruction(dir, &mut seen_dirs, &mut files);
         }
     } else {
-        insert_if_present(&working_dir.join(INSTRUCTION_FILE_NAME), &mut files);
+        insert_dir_instruction(working_dir, &mut seen_dirs, &mut files);
     }
 
     // Walk nested subdirectories under `working_dir` respecting `.gitignore`.
@@ -147,25 +152,41 @@ fn discover(working_dir: &Path) -> BTreeMap<PathBuf, ([u8; 32], String)> {
             break;
         }
         if entry.file_type().is_some_and(|ft| ft.is_file())
-            && entry.file_name() == INSTRUCTION_FILE_NAME
+            && (entry.file_name() == INSTRUCTION_FILE_NAME
+                || entry.file_name() == FALLBACK_INSTRUCTION_FILE_NAME)
+            && let Some(dir) = entry.path().parent()
         {
-            insert_if_present(entry.path(), &mut files);
+            insert_dir_instruction(dir, &mut seen_dirs, &mut files);
         }
     }
 
     files
 }
 
-fn insert_if_present(path: &Path, out: &mut BTreeMap<PathBuf, ([u8; 32], String)>) {
-    if out.contains_key(path) {
+fn insert_dir_instruction(
+    dir: &Path,
+    seen_dirs: &mut HashSet<PathBuf>,
+    out: &mut BTreeMap<PathBuf, ([u8; 32], String)>,
+) {
+    if !seen_dirs.insert(dir.to_path_buf()) {
         return;
     }
+    if !insert_if_present(&dir.join(INSTRUCTION_FILE_NAME), out) {
+        insert_if_present(&dir.join(FALLBACK_INSTRUCTION_FILE_NAME), out);
+    }
+}
+
+fn insert_if_present(path: &Path, out: &mut BTreeMap<PathBuf, ([u8; 32], String)>) -> bool {
+    if out.contains_key(path) {
+        return true;
+    }
     let Ok(bytes) = std::fs::read(path) else {
-        return;
+        return false;
     };
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     let content = String::from_utf8_lossy(&bytes).into_owned();
     out.insert(path.to_path_buf(), (digest, content));
+    true
 }
 
 fn display_path(path: &Path, working_dir: &Path) -> String {
@@ -293,5 +314,74 @@ mod tests {
         };
         assert!(text.contains("Repo root rule"));
         assert!(text.contains("App rule"));
+    }
+
+    #[test]
+    fn falls_back_to_claude_md_when_agents_md_absent() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::write(repo.path().join("CLAUDE.md"), "Root claude rule").unwrap();
+        let app_dir = repo.path().join("packages/app");
+        let sub_dir = app_dir.join("nested");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(app_dir.join("CLAUDE.md"), "App claude rule").unwrap();
+        std::fs::write(sub_dir.join("CLAUDE.md"), "Nested claude rule").unwrap();
+
+        let mut state = InstructionFilesState::new();
+        let InstructionUpdate::Full(text) = state.collect(&app_dir) else {
+            panic!("expected Full");
+        };
+        assert!(text.contains("Root claude rule"));
+        assert!(text.contains("path=\"CLAUDE.md\""));
+        assert!(text.contains("App claude rule"));
+        assert!(text.contains("path=\"nested/CLAUDE.md\""));
+        assert!(text.contains("Nested claude rule"));
+    }
+
+    #[test]
+    fn agents_md_takes_precedence_over_claude_md_in_same_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "Root agents rule").unwrap();
+        std::fs::write(dir.path().join("CLAUDE.md"), "Root claude ignored").unwrap();
+
+        let nested_both = dir.path().join("crates/both");
+        let nested_claude_only = dir.path().join("crates/claude_only");
+        std::fs::create_dir_all(&nested_both).unwrap();
+        std::fs::create_dir_all(&nested_claude_only).unwrap();
+
+        std::fs::write(nested_both.join("AGENTS.md"), "Nested agents rule").unwrap();
+        std::fs::write(nested_both.join("CLAUDE.md"), "Nested claude ignored").unwrap();
+        std::fs::write(nested_claude_only.join("CLAUDE.md"), "Sibling claude rule").unwrap();
+
+        let mut state = InstructionFilesState::new();
+        let InstructionUpdate::Full(text) = state.collect(dir.path()) else {
+            panic!("expected Full");
+        };
+        assert!(text.contains("Root agents rule"));
+        assert!(!text.contains("Root claude ignored"));
+        assert!(text.contains("Nested agents rule"));
+        assert!(!text.contains("Nested claude ignored"));
+        assert!(text.contains("Sibling claude rule"));
+        assert!(text.contains("path=\"crates/claude_only/CLAUDE.md\""));
+    }
+
+    #[test]
+    fn creating_agents_md_replaces_tracked_claude_md_in_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("CLAUDE.md"), "Old claude rule").unwrap();
+
+        let mut state = InstructionFilesState::new();
+        let InstructionUpdate::Full(full_text) = state.collect(dir.path()) else {
+            panic!("expected Full");
+        };
+        assert!(full_text.contains("Old claude rule"));
+
+        std::fs::write(dir.path().join("AGENTS.md"), "New agents rule").unwrap();
+        let InstructionUpdate::Delta(delta_text) = state.collect(dir.path()) else {
+            panic!("expected Delta");
+        };
+        assert!(delta_text.contains("path=\"CLAUDE.md\" status=\"removed\""));
+        assert!(delta_text.contains("path=\"AGENTS.md\" status=\"updated\""));
+        assert!(delta_text.contains("New agents rule"));
     }
 }

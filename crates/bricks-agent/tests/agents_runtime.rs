@@ -2746,7 +2746,6 @@ async fn explore_profile_allows_bash_and_denies_write_edit_and_delegation() {
         "Agent",
         "Managent",
         "Messagent",
-        "memory_write",
     ] {
         assert!(
             !names.contains(&denied),

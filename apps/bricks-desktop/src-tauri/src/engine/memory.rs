@@ -1,4 +1,4 @@
-//! The long-term memory of the desktop: each run's file-backed note memory,
+//! The long-term memory of the desktop: each run's `MEMORY.md` store,
 //! from the preference and configured projects. Reading, editing and clearing
 //! work whatever the preference.
 
@@ -23,6 +23,10 @@ fn to_backend_scope(s: MemoryScope) -> BackendScope {
 
 fn memory_err(e: impl std::fmt::Display) -> IpcError {
     error(IpcErrorCode::Invalid, e.to_string())
+}
+
+fn clamp_u32(n: usize) -> u32 {
+    n.min(u32::MAX as usize) as u32
 }
 
 /// The memory of each run of one session of `project_id`.
@@ -78,13 +82,34 @@ impl AppState {
         Ok(project)
     }
 
-    fn note_counts(&self, s: MemoryScope, project_id: Option<&str>) -> IpcResult<MemoryCounts> {
-        let notes = self
+    fn scope_stats(&self, s: MemoryScope, project_id: Option<&str>) -> IpcResult<MemoryStats> {
+        let stats = self
             .memory
-            .count(to_backend_scope(s), project_id)
+            .stats(to_backend_scope(s), project_id)
             .map_err(memory_err)?;
-        Ok(MemoryCounts {
-            notes: notes.min(u32::MAX as usize) as u32,
+        Ok(MemoryStats {
+            bytes: clamp_u32(stats.bytes),
+            lines: clamp_u32(stats.lines),
+            updated_at: stats.updated_at,
+        })
+    }
+
+    fn to_contract_doc(
+        &self,
+        s: MemoryScope,
+        project_id: Option<&str>,
+        doc: bricks_memory::MemoryDocument,
+    ) -> IpcResult<MemoryDocument> {
+        let path = self
+            .memory
+            .path(to_backend_scope(s), project_id)
+            .map_err(memory_err)?;
+        Ok(MemoryDocument {
+            content: doc.content,
+            bytes: clamp_u32(doc.bytes),
+            lines: clamp_u32(doc.lines),
+            updated_at: doc.updated_at,
+            path: path.display().to_string(),
         })
     }
 
@@ -100,117 +125,45 @@ impl AppState {
                 name: r.name,
             })
             .collect();
-        let global = self.note_counts(MemoryScope::Global, None)?;
-        let project_counts = match project.as_deref() {
-            Some(pid) => Some(self.note_counts(MemoryScope::Project, Some(pid))?),
+        let global = self.scope_stats(MemoryScope::Global, None)?;
+        let project_stats = match project.as_deref() {
+            Some(pid) => Some(self.scope_stats(MemoryScope::Project, Some(pid))?),
             None => None,
         };
         Ok(MemoryOverview {
             global,
-            project: project_counts,
+            project: project_stats,
             retired,
         })
     }
 
-    pub async fn memory_counts(
+    /// Reads the `MEMORY.md` document of a scope.
+    pub async fn memory_read(
         &self,
         s: MemoryScope,
         project_id: Option<String>,
-    ) -> IpcResult<MemoryCounts> {
+    ) -> IpcResult<MemoryDocument> {
         let project = self.scoped_project(s, project_id.as_deref())?;
-        self.note_counts(s, project.as_deref())
-    }
-
-    pub async fn memory_entries(
-        &self,
-        s: MemoryScope,
-        project_id: Option<String>,
-        f: MemoryEntryFilter,
-        query: String,
-        offset: u32,
-        limit: u32,
-    ) -> IpcResult<MemoryEntryPage> {
-        if !(1..=50).contains(&limit) {
-            return Err(error(IpcErrorCode::Invalid, tr!(msg::A_PAGE_HOLDS_1_TO_50)));
-        }
-        let project = self.scoped_project(s, project_id.as_deref())?;
-        if !matches!(f, MemoryEntryFilter::All | MemoryEntryFilter::Notes) {
-            return Ok(MemoryEntryPage {
-                entries: Vec::new(),
-                total: 0,
-            });
-        }
-        let q = query.trim();
-        let page = self
+        let doc = self
             .memory
-            .list_notes(
-                to_backend_scope(s),
-                project.as_deref(),
-                (!q.is_empty()).then_some(q),
-                offset as usize,
-                limit as usize,
-            )
+            .read(to_backend_scope(s), project.as_deref())
             .map_err(memory_err)?;
-        let entries = page
-            .notes
-            .into_iter()
-            .map(|n| {
-                let project_name = n.project_id.as_deref().and_then(|pid| {
-                    self.projects
-                        .get(pid)
-                        .ok()
-                        .map(|p| p.name)
-                        .or_else(|| self.memory.known_name(pid))
-                });
-                MemoryEntry {
-                    id: n.id,
-                    kind: MemoryEntryKind::Note,
-                    text: n.text,
-                    at: n.updated_at,
-                    role: Some("note".to_string()),
-                    project_id: n.project_id,
-                    project_name,
-                    session_id: n.session_id,
-                }
-            })
-            .collect();
-        Ok(MemoryEntryPage {
-            entries,
-            total: page.total.min(u32::MAX as usize) as u32,
-        })
+        self.to_contract_doc(s, project.as_deref(), doc)
     }
 
-    /// Updates a single stored note in place.
-    pub async fn memory_update_note(
+    /// Saves `MEMORY.md` in a scope (empty clears the store).
+    pub async fn memory_save(
         &self,
         s: MemoryScope,
         project_id: Option<String>,
-        id: String,
-        text: String,
-    ) -> IpcResult<bool> {
+        content: String,
+    ) -> IpcResult<MemoryDocument> {
         let project = self.scoped_project(s, project_id.as_deref())?;
-        let updated = self
+        let doc = self
             .memory
-            .update_note(to_backend_scope(s), project.as_deref(), &id, &text)
+            .write(to_backend_scope(s), project.as_deref(), &content)
             .map_err(memory_err)?;
-        Ok(updated.is_some())
-    }
-
-    /// Deletes a single stored note entry.
-    pub async fn memory_delete_entry(
-        &self,
-        s: MemoryScope,
-        project_id: Option<String>,
-        kind: MemoryEntryKind,
-        id: String,
-    ) -> IpcResult<bool> {
-        let project = self.scoped_project(s, project_id.as_deref())?;
-        if kind != MemoryEntryKind::Note {
-            return Ok(false);
-        }
-        self.memory
-            .delete_note(to_backend_scope(s), project.as_deref(), &id)
-            .map_err(memory_err)
+        self.to_contract_doc(s, project.as_deref(), doc)
     }
 
     /// Clears a scope's store.
@@ -234,5 +187,130 @@ impl AppState {
             .delete_retired(&project_id)
             .map_err(memory_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state(home: &Path, project_dir: &Path) -> (AppState, String) {
+        let state = AppState::assemble(home.to_path_buf(), Err("no registry in test".into()));
+        let project = state
+            .projects
+            .add(project_dir.to_str().unwrap())
+            .expect("add project");
+        (state, project.id)
+    }
+
+    #[tokio::test]
+    async fn read_save_delete_and_overview_work_across_scopes() {
+        let home = tempfile::tempdir().unwrap();
+        let proj_dir = tempfile::tempdir().unwrap();
+        let wd = std::fs::canonicalize(proj_dir.path()).unwrap();
+        let (state, pid) = test_state(home.path(), &wd);
+
+        // Reading empty global and project scopes returns empty documents with paths.
+        let empty_global = state.memory_read(MemoryScope::Global, None).await.unwrap();
+        assert_eq!(empty_global.content, "");
+        assert_eq!(empty_global.bytes, 0);
+        assert_eq!(empty_global.lines, 0);
+        assert_eq!(empty_global.updated_at, None);
+        assert!(empty_global.path.ends_with("MEMORY.md"));
+
+        // Project scope without a project (or on the built-in chats project) is rejected.
+        let err = state
+            .memory_read(MemoryScope::Project, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Invalid);
+
+        // Save project and global documents even when memory_enabled is false.
+        assert!(!state.prefs.get().memory_enabled);
+        let saved_proj = state
+            .memory_save(
+                MemoryScope::Project,
+                Some(pid.clone()),
+                "- Uses Rust.\n- Uses React.  ".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved_proj.content, "- Uses Rust.\n- Uses React.");
+        assert_eq!(saved_proj.lines, 2);
+        assert!(saved_proj.bytes > 0);
+        assert!(saved_proj.updated_at.is_some());
+
+        let saved_global = state
+            .memory_save(MemoryScope::Global, None, "- Concise answers.".into())
+            .await
+            .unwrap();
+        assert_eq!(saved_global.lines, 1);
+
+        let overview = state.memory_overview(Some(pid.clone())).await.unwrap();
+        assert_eq!(overview.global.lines, 1);
+        assert_eq!(overview.global.bytes, saved_global.bytes);
+        let proj_stats = overview.project.expect("project stats");
+        assert_eq!(proj_stats.lines, 2);
+        assert_eq!(proj_stats.bytes, saved_proj.bytes);
+        assert!(overview.retired.is_empty());
+
+        // Saving whitespace/empty clears the store.
+        let cleared_global = state
+            .memory_save(MemoryScope::Global, None, "   \n ".into())
+            .await
+            .unwrap();
+        assert_eq!(cleared_global.content, "");
+        assert_eq!(cleared_global.lines, 0);
+        assert_eq!(cleared_global.updated_at, None);
+
+        // Delete clears project store.
+        state
+            .memory_delete(MemoryScope::Project, Some(pid.clone()))
+            .await
+            .unwrap();
+        let after = state
+            .memory_read(MemoryScope::Project, Some(pid.clone()))
+            .await
+            .unwrap();
+        assert_eq!(after.content, "");
+        assert_eq!(after.lines, 0);
+    }
+
+    #[tokio::test]
+    async fn retired_project_stores_are_listed_and_removable() {
+        let home = tempfile::tempdir().unwrap();
+        let proj_dir = tempfile::tempdir().unwrap();
+        let wd = std::fs::canonicalize(proj_dir.path()).unwrap();
+        let (state, pid) = test_state(home.path(), &wd);
+
+        state
+            .memory_save(MemoryScope::Project, Some(pid.clone()), "- Keep me".into())
+            .await
+            .unwrap();
+        // Record project name via resolver (as a run does) and verify active project cannot be deleted as retired.
+        let resolver = DesktopMemory {
+            service: Arc::clone(&state.memory),
+            prefs: Arc::clone(&state.prefs),
+            projects: Arc::clone(&state.projects),
+            project_id: pid.clone(),
+        };
+        assert!(resolver.resolve("s1").memory.is_none());
+        let mut p = state.prefs.get();
+        p.memory_enabled = true;
+        state.prefs.set(p).unwrap();
+        assert!(resolver.resolve("s1").memory.is_some());
+
+        let active_err = state.memory_delete_retired(pid.clone()).await.unwrap_err();
+        assert_eq!(active_err.code, IpcErrorCode::Invalid);
+
+        // Remove project from list -> shows up as retired, then delete_retired removes it.
+        state.projects.remove(&pid).unwrap();
+        let overview = state.memory_overview(None).await.unwrap();
+        assert_eq!(overview.retired.len(), 1);
+        assert_eq!(overview.retired[0].project_id, pid);
+
+        state.memory_delete_retired(pid.clone()).await.unwrap();
+        let after = state.memory_overview(None).await.unwrap();
+        assert!(after.retired.is_empty());
     }
 }

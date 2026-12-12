@@ -5,18 +5,15 @@
 //!
 //! ## Modules
 //! - `session_storage` — JSONL transcript persistence
-//! - `file_store` — Markdown file-based long-term note memory (`MEMORY.md` + per-note `.md` files)
+//! - `file_store` — Markdown file-based long-term memory (`MEMORY.md`)
 
 pub mod file_store;
 pub mod session_storage;
 
 pub use file_store::{
-    DEFAULT_MAX_INDEX_NOTES, DEFAULT_MAX_INDEX_TOKENS, FileNoteStore, PAGE_MAX, ScopedFileMemory,
+    DEFAULT_MAX_INDEX_LINES, DEFAULT_MAX_INDEX_TOKENS, MarkdownMemoryStore, MemoryDocument,
+    MemoryStats, ScopedMarkdownMemory, TruncatedContent, truncate_markdown,
 };
-
-/// Maximum length in characters for an explicit memory note, keeping notes
-/// concise and atomic.
-pub const NOTE_MAX_CHARS: usize = 280;
 
 use async_trait::async_trait;
 use bricks_types::*;
@@ -133,7 +130,7 @@ pub enum HistoriesSaved {
 // ─── Long-term memory (recall into prompts) ──────────────────────────────────
 
 /// A recalled context block, ready to append to a system prompt.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecalledContext {
     pub text: String,
     /// Estimated tokens of `text`.
@@ -144,6 +141,23 @@ pub struct RecalledContext {
     /// Problems that left part of the memory out (a scope unavailable):
     /// reported, never fatal.
     pub warnings: Vec<String>,
+}
+
+/// Filesystem paths to each scope's `MEMORY.md` file, when configured.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryPaths {
+    pub project: Option<PathBuf>,
+    pub global: Option<PathBuf>,
+}
+
+/// Point-in-time snapshot of scoped long-term memory for recall and delta detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemorySnapshot {
+    pub project_hash: Option<[u8; 32]>,
+    pub global_hash: Option<[u8; 32]>,
+    pub project_content: Option<String>,
+    pub global_content: Option<String>,
+    pub recalled: Option<RecalledContext>,
 }
 
 /// The two memories a person sees: the current project's, and the global
@@ -195,30 +209,8 @@ pub struct MaintenanceReport {
     pub errors: Vec<String>,
 }
 
-/// One durable note stored in long-term memory.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MemoryNote {
-    pub id: String,
-    pub text: String,
-    /// Milliseconds since the Unix epoch when the note was created.
-    pub created_at: i64,
-    /// Milliseconds since the Unix epoch when the note was last updated.
-    pub updated_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-}
-
-/// A page of stored memory notes, newest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MemoryNotePage {
-    pub notes: Vec<MemoryNote>,
-    pub total: usize,
-}
-
-/// What an agent needs from a long-term memory: injecting the memory index,
-/// searching/listing notes, and creating/updating/deleting notes.
+/// What an agent needs from a long-term memory: injecting bounded Markdown
+/// memory into prompts and exposing `MEMORY.md` paths and snapshots.
 #[async_trait]
 pub trait LongTermMemory: Send + Sync {
     /// Context for `query`, within `max_tokens`; `None` when nothing is
@@ -229,79 +221,28 @@ pub trait LongTermMemory: Send + Sync {
         max_tokens: usize,
     ) -> Result<Option<RecalledContext>>;
 
-    /// Store the turns of a session durably. Default is a no-op for note-only
+    /// Filesystem paths to the underlying `MEMORY.md` files, if file-backed.
+    fn paths(&self) -> MemoryPaths {
+        MemoryPaths::default()
+    }
+
+    /// Snapshot of per-scope hashes, bounded contents, and rendered context.
+    async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot> {
+        Ok(MemorySnapshot {
+            recalled: self.recall_context("", max_tokens).await?,
+            ..MemorySnapshot::default()
+        })
+    }
+
+    /// Store the turns of a session durably. Default is a no-op for Markdown-only
     /// backends.
     async fn record_turns(&self, session_id: Option<&str>, turns: &[MemoryTurn]) -> Result<()> {
         let _ = (session_id, turns);
         Ok(())
     }
 
-    /// Search one scope for `query`: at most `limit` items, rendered as a
-    /// context block; `None` when nothing matches. Memories without that
-    /// scope refuse.
-    async fn search(
-        &self,
-        scope: MemoryScope,
-        query: &str,
-        limit: usize,
-    ) -> Result<Option<RecalledContext>> {
-        let _ = (query, limit);
-        Err(BricksError::Config(format!(
-            "the {} memory is not available here",
-            scope.as_str()
-        )))
-    }
-
-    /// List notes in `scope`, optionally filtered by a case/accent-insensitive
-    /// substring `query`.
-    async fn list_notes(
-        &self,
-        scope: MemoryScope,
-        query: Option<&str>,
-        offset: usize,
-        limit: usize,
-    ) -> Result<MemoryNotePage> {
-        let _ = (scope, query, offset, limit);
-        Err(BricksError::Config(
-            "listing memory notes is not supported by this backend".into(),
-        ))
-    }
-
-    /// Write a note of the model in `scope`, indexed before this returns
-    /// (found by the next search, in the same run). Returns its id.
-    async fn write_note(
-        &self,
-        scope: MemoryScope,
-        session_id: Option<&str>,
-        text: &str,
-    ) -> Result<String> {
-        let _ = (session_id, text);
-        Err(BricksError::Config(format!(
-            "the {} memory is not available here",
-            scope.as_str()
-        )))
-    }
-
-    /// Update an existing note in place in `scope`, keeping its `id`.
-    /// Returns `true` when the note existed.
-    async fn update_note(&self, scope: MemoryScope, id: &str, text: &str) -> Result<bool> {
-        let _ = (scope, id, text);
-        Err(BricksError::Config(
-            "updating memory notes is not supported by this backend".into(),
-        ))
-    }
-
-    /// Delete an existing note by `id` in `scope`. Returns `true` when the
-    /// note existed.
-    async fn delete_note(&self, scope: MemoryScope, id: &str) -> Result<bool> {
-        let _ = (scope, id);
-        Err(BricksError::Config(
-            "deleting memory notes is not supported by this backend".into(),
-        ))
-    }
-
     /// Process any deferred maintenance work. Default is a no-op for
-    /// immediately indexed backends.
+    /// immediately persisted backends.
     async fn maintain(
         &self,
         cancel: &tokio_util::sync::CancellationToken,

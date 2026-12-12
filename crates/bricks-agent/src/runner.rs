@@ -393,75 +393,22 @@ fn compact_snippet(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Build a contextualized recall query from the current prompt and compact
-/// recent session messages (prioritizing user/assistant dialogue without
-/// trailing duplicate of `prompt`).
-pub(crate) fn build_recall_query(prompt: &str, history: &[Message]) -> String {
-    let prompt_trimmed = prompt.trim();
-    let mut skipped_trailing_prompt = false;
-    let mut context_lines = Vec::new();
-    let mut total_chars = 0usize;
-
-    for msg in history.iter().rev() {
-        if msg.role != Role::User && msg.role != Role::Assistant {
-            continue;
-        }
-        let Some(text) = msg.get_text() else {
-            continue;
-        };
-        let t = text.trim();
-        if t.is_empty() || t.starts_with("[system]") {
-            continue;
-        }
-        if !skipped_trailing_prompt && msg.role == Role::User && t == prompt_trimmed {
-            skipped_trailing_prompt = true;
-            continue;
-        }
-        let role_label = if msg.role == Role::User {
-            "user"
-        } else {
-            "assistant"
-        };
-        let snippet = compact_snippet(t, 160);
-        if snippet.is_empty() {
-            continue;
-        }
-        let line = format!("- {role_label}: {snippet}");
-        if total_chars + line.len() > 600 && !context_lines.is_empty() {
-            break;
-        }
-        total_chars += line.len();
-        context_lines.push(line);
-        if context_lines.len() >= 4 {
-            break;
-        }
-    }
-
-    if context_lines.is_empty() {
-        return prompt.to_string();
-    }
-    context_lines.reverse();
-    if prompt_trimmed.is_empty() {
-        return context_lines.join("\n");
-    }
-    format!("{prompt_trimmed}\nContext:\n{}", context_lines.join("\n"))
+fn memory_recall_budget(agent: &Agent) -> usize {
+    (agent.memory_recall_tokens as u64)
+        .min(context_status(agent).input_limit / 10)
+        .max(1) as usize
 }
 
-pub(crate) async fn recall_memory_for_run(
+async fn emit_recalled_snapshot(
     agent: &Agent,
-    query: &str,
+    recalled: Option<bricks_memory::RecalledContext>,
+    budget: usize,
     event_tx: Option<&mpsc::Sender<AgentEvent>>,
     notes: &mut Vec<String>,
+    set_initial_recalled: bool,
 ) {
-    *agent.recalled.lock() = None;
-    let Some(ltm) = agent.long_term_memory() else {
-        return;
-    };
-    let budget = (agent.memory_recall_tokens as u64)
-        .min(context_status(agent).input_limit / 10)
-        .max(1) as usize;
-    match ltm.recall_context(query, budget).await {
-        Ok(Some(r)) if r.items == 0 => {
+    match recalled {
+        Some(r) if r.items == 0 => {
             notes.extend(r.warnings);
             send(
                 agent,
@@ -475,7 +422,7 @@ pub(crate) async fn recall_memory_for_run(
             )
             .await;
         }
-        Ok(Some(r)) => {
+        Some(r) => {
             notes.extend(r.warnings);
             send(
                 agent,
@@ -488,9 +435,11 @@ pub(crate) async fn recall_memory_for_run(
                 },
             )
             .await;
-            *agent.recalled.lock() = Some(r.text);
+            if set_initial_recalled {
+                *agent.recalled.lock() = Some(r.text);
+            }
         }
-        Ok(None) => {
+        None => {
             send(
                 agent,
                 event_tx,
@@ -503,6 +452,35 @@ pub(crate) async fn recall_memory_for_run(
             )
             .await;
         }
+    }
+}
+
+pub(crate) async fn recall_memory_for_run(
+    agent: &Agent,
+    event_tx: Option<&mpsc::Sender<AgentEvent>>,
+    notes: &mut Vec<String>,
+) {
+    if agent.memory_access == crate::agents::MemoryAccess::Off {
+        *agent.recalled.lock() = None;
+        agent.memory_files.lock().mark_compacted();
+        return;
+    }
+    let Some(ltm) = agent.long_term_memory() else {
+        *agent.recalled.lock() = None;
+        agent.memory_files.lock().mark_compacted();
+        return;
+    };
+    if !agent.memory_files.lock().needs_full() {
+        agent.memory_files.lock().mark_stale();
+        return;
+    }
+    *agent.recalled.lock() = None;
+    let budget = memory_recall_budget(agent);
+    match ltm.snapshot(budget).await {
+        Ok(snap) => {
+            agent.memory_files.lock().record_snapshot(&snap);
+            emit_recalled_snapshot(agent, snap.recalled, budget, event_tx, notes, true).await;
+        }
         Err(e) => notes.push(format!("long-term memory unavailable for this run: {e}")),
     }
 }
@@ -511,29 +489,14 @@ pub(crate) async fn refresh_memory_after_compaction(
     agent: &Agent,
     event_tx: Option<&mpsc::Sender<AgentEvent>>,
 ) {
-    if agent.long_term_memory().is_none() {
+    if agent.memory_access == crate::agents::MemoryAccess::Off
+        || agent.long_term_memory().is_none()
+    {
         return;
     }
-    let msgs = agent.messages.lock().clone();
-    let anchor = msgs
-        .iter()
-        .rev()
-        .find_map(|m| {
-            if m.role != Role::User {
-                return None;
-            }
-            m.get_text()
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && !t.starts_with("[system]"))
-                .map(str::to_string)
-        })
-        .unwrap_or_default();
-    let query = build_recall_query(&anchor, &msgs);
-    if query.trim().is_empty() {
-        return;
-    }
+    agent.memory_files.lock().mark_compacted();
     let mut notes = Vec::new();
-    recall_memory_for_run(agent, &query, event_tx, &mut notes).await;
+    recall_memory_for_run(agent, event_tx, &mut notes).await;
     for note in notes {
         send(
             agent,
@@ -541,6 +504,53 @@ pub(crate) async fn refresh_memory_after_compaction(
             AgentEvent::Status(format!("Configuration: {note}")),
         )
         .await;
+    }
+}
+
+async fn sync_memory_updates(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>) {
+    if agent.memory_access == crate::agents::MemoryAccess::Off {
+        return;
+    }
+    if !agent.memory_files.lock().is_dirty() {
+        return;
+    }
+    let Some(ltm) = agent.long_term_memory() else {
+        return;
+    };
+    let budget = memory_recall_budget(agent);
+    match ltm.snapshot(budget).await {
+        Ok(snap) => {
+            let delta = agent.memory_files.lock().collect_delta(&snap);
+            if let Some(update_text) = delta {
+                agent.messages.lock().push(Message::system(update_text));
+                agent
+                    .context
+                    .lock()
+                    .invalidate("long-term memory updated");
+                let mut notes = Vec::new();
+                emit_recalled_snapshot(
+                    agent,
+                    snap.recalled,
+                    budget,
+                    Some(event_tx),
+                    &mut notes,
+                    false,
+                )
+                .await;
+                for note in notes {
+                    send(
+                        agent,
+                        Some(event_tx),
+                        AgentEvent::Status(format!("Configuration: {note}")),
+                    )
+                    .await;
+                }
+            }
+        }
+        Err(e) => {
+            agent.memory_files.lock().clear_stale();
+            tracing::warn!("failed to refresh long-term memory snapshot: {e}");
+        }
     }
 }
 
@@ -558,19 +568,15 @@ fn summarize_tool_input(input: &serde_json::Value) -> String {
 /// Compact summary of qualifying tool calls so structured memory captures
 /// `Origin::ToolOutput` facts/decisions without inflating store size.
 pub(crate) fn summarize_tool_outputs(tool_calls: &[ToolCallRecord]) -> Option<String> {
-    let qualifying: Vec<&ToolCallRecord> = tool_calls
-        .iter()
-        .filter(|tc| !bricks_tools::memory_tools::MEMORY_TOOLS.contains(&tc.name.as_str()))
-        .collect();
-    if qualifying.is_empty() {
+    if tool_calls.is_empty() {
         return None;
     }
-    let total = qualifying.len();
+    let total = tool_calls.len();
     let start = total.saturating_sub(8);
     let mut lines = Vec::new();
     lines.push(format!("Tool execution summary ({total} calls):"));
     let mut len = lines[0].len();
-    for tc in &qualifying[start..] {
+    for tc in &tool_calls[start..] {
         let arg = summarize_tool_input(&tc.input);
         let status = if tc.is_error { "error" } else { "ok" };
         let out = compact_snippet(&tc.result, 140);
@@ -686,12 +692,13 @@ async fn run_loop(
         ));
     }
     let event_tx = event_tx.clone();
-    // The long-term memory of this run, read once: recall, the memory
-    // tools and the capture below use it, whatever changes meanwhile.
+    // The long-term memory of this run, read once: recall, sub-agent access,
+    // write guards, and capture below use it, whatever changes meanwhile.
     let long_term = agent.long_term_memory();
     agent
         .extensions
-        .insert(bricks_tools::memory_tools::RunMemory(long_term.clone()));
+        .insert(crate::memory_files::RunLongTermMemory(long_term.clone()));
+    agent.extensions.insert(agent.memory_write_guard());
     // Load session history (skip if messages were pre-populated via
     // with_messages), or announce the one restored when the session opened.
     let loaded = if agent.messages.lock().is_empty() {
@@ -721,13 +728,9 @@ async fn run_loop(
     let mut notes = std::mem::take(&mut *agent.config_notes.lock());
     notes.extend(agent.connect_mcp().await);
     agent.refresh_lent_tools();
-    // Long-term memory: recall for this prompt enriched with recent session
-    // context, within its budget (at most a tenth of the prompt budget).
-    let recall_query = {
-        let msgs = agent.messages.lock();
-        build_recall_query(prompt, &msgs)
-    };
-    recall_memory_for_run(agent, &recall_query, Some(&event_tx), &mut notes).await;
+    // Long-term memory: snapshot the scoped markdown memory into `agent.recalled`
+    // once (kept frozen in the top-level system prompt across turns).
+    recall_memory_for_run(agent, Some(&event_tx), &mut notes).await;
     for note in notes {
         send(
             agent,
@@ -988,6 +991,7 @@ async fn run_loop(
                 append_user_context_note(agent, git_delta, "git status changed");
             }
         }
+        sync_memory_updates(agent, &event_tx).await;
 
         // Build completion request
         let messages = agent.messages.lock().clone();
@@ -1620,11 +1624,6 @@ async fn run_loop(
                     p.result.is_error,
                     p.own_output.clone(),
                 ));
-                if bricks_tools::memory_tools::MEMORY_WRITE_TOOLS.contains(&p.name.as_str())
-                    && !p.result.is_error
-                {
-                    agent.mark_needs_memory_maintenance();
-                }
                 capture.tool_calls.push(ToolCallRecord {
                     name: p.name,
                     id: p.id.clone(),
@@ -1685,6 +1684,11 @@ async fn run_loop(
                 .messages
                 .lock()
                 .push(Message::user_blocks(result_blocks));
+            if agent.memory_access != crate::agents::MemoryAccess::Off
+                && agent.long_term_memory().is_some()
+            {
+                agent.memory_files.lock().mark_stale();
+            }
             if repeats >= NO_PROGRESS_STOP {
                 termination = crate::Termination::NoProgress { repeats };
                 break;
@@ -2507,33 +2511,8 @@ mod compaction_cancel_tests {
     }
 
     #[test]
-    fn build_recall_query_enriches_prompt_with_recent_context_without_duplicating_prompt() {
-        let history = vec![
-            Message::user("We run Acme Gateway on port 8443"),
-            Message::assistant("Understood, Acme Gateway uses TLS on 8443."),
-            Message::user("What about the timeout?"),
-        ];
-        let q = build_recall_query("What about the timeout?", &history);
-        assert!(q.starts_with("What about the timeout?\nContext:\n"), "{q}");
-        assert!(q.contains("Acme Gateway on port 8443"), "{q}");
-        assert!(!q.contains("- user: What about the timeout?"), "{q}");
-
-        // Empty history stays verbatim.
-        assert_eq!(build_recall_query("hello", &[]), "hello");
-    }
-
-    #[test]
-    fn summarize_tool_outputs_skips_memory_tools_and_bounds_output() {
+    fn summarize_tool_outputs_formats_and_bounds_output() {
         assert!(summarize_tool_outputs(&[]).is_none());
-        let mem_only = vec![ToolCallRecord {
-            name: "memory_search".into(),
-            id: "1".into(),
-            input: serde_json::json!({"query": "x"}),
-            result: "ok".into(),
-            is_error: false,
-            duration: std::time::Duration::from_millis(1),
-        }];
-        assert!(summarize_tool_outputs(&mem_only).is_none());
 
         let calls = vec![ToolCallRecord {
             name: "Edit".into(),
@@ -2549,46 +2528,41 @@ mod compaction_cancel_tests {
     }
 
     #[tokio::test]
-    async fn refresh_memory_after_compaction_updates_recalled_block_from_compacted_history() {
-        use bricks_memory::{LongTermMemory, MaintenanceReport, MemoryTurn, RecalledContext};
+    async fn refresh_memory_after_compaction_updates_recalled_block_from_snapshot() {
+        use bricks_memory::{LongTermMemory, MemorySnapshot, RecalledContext};
 
         struct SpyLtm {
-            seen_queries: parking_lot::Mutex<Vec<String>>,
+            snapshot_calls: parking_lot::Mutex<Vec<usize>>,
         }
         #[async_trait::async_trait]
         impl LongTermMemory for SpyLtm {
             async fn recall_context(
                 &self,
-                query: &str,
+                _query: &str,
                 _max_tokens: usize,
             ) -> Result<Option<RecalledContext>> {
-                self.seen_queries.lock().push(query.to_string());
-                Ok(Some(RecalledContext {
-                    text: "<long_term_memory>\nRefreshed: failover uses 9443\n</long_term_memory>"
-                        .into(),
-                    tokens: 12,
-                    items: 1,
-                    omitted: 0,
-                    warnings: Vec::new(),
-                }))
+                Ok(None)
             }
-            async fn record_turns(
-                &self,
-                _session_id: Option<&str>,
-                _turns: &[MemoryTurn],
-            ) -> Result<()> {
-                Ok(())
-            }
-            async fn maintain(
-                &self,
-                _cancel: &tokio_util::sync::CancellationToken,
-            ) -> Result<MaintenanceReport> {
-                Ok(MaintenanceReport::default())
+            async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot> {
+                self.snapshot_calls.lock().push(max_tokens);
+                Ok(MemorySnapshot {
+                    project_hash: Some([9u8; 32]),
+                    project_content: Some("Refreshed: failover uses 9443".into()),
+                    recalled: Some(RecalledContext {
+                        text: "<long_term_memory>\nRefreshed: failover uses 9443\n</long_term_memory>"
+                            .into(),
+                        tokens: 12,
+                        items: 1,
+                        omitted: 0,
+                        warnings: Vec::new(),
+                    }),
+                    ..MemorySnapshot::default()
+                })
             }
         }
 
         let spy = Arc::new(SpyLtm {
-            seen_queries: parking_lot::Mutex::new(Vec::new()),
+            snapshot_calls: parking_lot::Mutex::new(Vec::new()),
         });
         let agent = Agent::builder()
             .provider(crate::control::scripted::ScriptedProvider::new(
@@ -2608,10 +2582,8 @@ mod compaction_cancel_tests {
         let (tx, mut rx) = mpsc::channel(8);
         refresh_memory_after_compaction(&agent, Some(&tx)).await;
 
-        let queries = spy.seen_queries.lock().clone();
-        assert_eq!(queries.len(), 1);
-        assert!(queries[0].contains("Continue verification"), "{queries:?}");
-        assert!(queries[0].contains("failover port 9443"), "{queries:?}");
+        let calls = spy.snapshot_calls.lock().clone();
+        assert_eq!(calls.len(), 1);
         assert!(
             agent
                 .recalled
@@ -2619,6 +2591,7 @@ mod compaction_cancel_tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("failover uses 9443"))
         );
+        assert!(!agent.memory_files.lock().is_dirty());
         match rx.recv().await {
             Some(AgentEvent::MemoryRecalled { items: 1, .. }) => {}
             other => panic!("expected MemoryRecalled(items: 1), got {other:?}"),

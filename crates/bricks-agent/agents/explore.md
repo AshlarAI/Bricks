@@ -13,9 +13,6 @@ tools:
     - Agent
     - Managent
     - Messagent
-    - memory_write
-    - memory_update
-    - memory_delete
 isolation: shared
 memory: read_only
 ---

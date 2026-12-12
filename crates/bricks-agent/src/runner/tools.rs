@@ -353,6 +353,24 @@ pub(super) async fn publish_call(
     {
         agent.workspace_may_have_changed();
     }
+    if !result.is_error
+        && agent.long_term_memory().is_some_and(|ltm| {
+            let mem_paths = ltm.paths();
+            crate::memory_files::input_touches_memory_path(&input, &agent.working_dir, &mem_paths)
+                || change.as_ref().is_some_and(|c| {
+                    c.files.iter().any(|f| {
+                        crate::memory_files::matching_memory_path(
+                            &f.absolute,
+                            &agent.working_dir,
+                            &mem_paths,
+                        )
+                        .is_some()
+                    })
+                })
+        })
+    {
+        agent.mark_needs_memory_maintenance();
+    }
     let own_output = result.content.clone();
     if let Some(change) = change.filter(|c| !result.is_error && !c.files.is_empty()) {
         send(

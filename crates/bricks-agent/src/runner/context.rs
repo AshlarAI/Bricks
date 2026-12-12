@@ -691,9 +691,9 @@ pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
         .collect()
 }
 
-/// Whether a tool is offered to the model now. The memory tools only when
-/// the run started with a memory; `memory_write` (like any memory tool) not
-/// when the session's policy denies it: its guidance follows.
+/// Whether a tool is offered to the model now. `ReadSessionHistory` is only
+/// offered once the conversation has compaction snapshots, trimmed history, or
+/// a compaction summary, and not when the session's policy denies it.
 fn offered(
     agent: &Agent,
     name: &str,
@@ -718,19 +718,7 @@ fn offered(
             cell.verdict(name, level, category).effect != crate::permission::PermissionEffect::Deny
         });
     }
-    if !bricks_tools::memory_tools::MEMORY_TOOLS.contains(&name) {
-        return true;
-    }
-    let on = agent
-        .extensions
-        .get::<bricks_tools::memory_tools::RunMemory>()
-        .is_some_and(|m| m.0.is_some());
-    if !on {
-        return false;
-    }
-    agent.policy_cell().is_none_or(|cell| {
-        cell.verdict(name, level, category).effect != crate::permission::PermissionEffect::Deny
-    })
+    true
 }
 
 pub(super) fn model_view(agent: &Agent) -> ModelView {
@@ -1168,6 +1156,7 @@ pub(super) async fn run_compaction(
                     .record(&rec.path, rec.offset, rec.limit, rec.stamp);
             }
             agent.instruction_files.lock().mark_compacted();
+            agent.memory_files.lock().mark_compacted();
             agent.request_env.mark_full_git();
             agent
                 .context

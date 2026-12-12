@@ -516,10 +516,11 @@ fn shorten(text: &str, head: usize, tail: usize) -> String {
 }
 
 fn is_engine_nudge(m: &Message) -> bool {
-    m.role == Role::User
+    (m.role == Role::User
         && m.get_text().is_some_and(|t| {
             t.starts_with("[system]") || t.starts_with("Continue from exactly where you stopped")
-        })
+        }))
+        || crate::memory_files::is_memory_update_message(m)
 }
 
 /// Text of one message for the summary transcript, at a detail `level`
@@ -896,8 +897,13 @@ pub async fn compact_history_configured(
     let verbatim = user_messages_section(old, verbatim_budget, est);
     let summary = build_context_summary_message(old.len(), &summary_text, &verbatim, options);
 
-    let mut new_messages = Vec::with_capacity(recent.len() + 1);
-    match recent.first() {
+    let kept_recent: Vec<Message> = recent
+        .iter()
+        .filter(|m| !crate::memory_files::is_memory_update_message(m))
+        .cloned()
+        .collect();
+    let mut new_messages = Vec::with_capacity(kept_recent.len() + 1);
+    match kept_recent.first() {
         // A tail that opens with the user's own message: one user turn
         // carrying the summary first, so roles still alternate.
         Some(first) if first.role == Role::User => {
@@ -906,11 +912,11 @@ pub async fn compact_history_configured(
             let mut merged = first.clone();
             merged.content = MessageContent::Blocks(blocks);
             new_messages.push(merged);
-            new_messages.extend_from_slice(&recent[1..]);
+            new_messages.extend_from_slice(&kept_recent[1..]);
         }
         _ => {
             new_messages.push(Message::user(summary));
-            new_messages.extend_from_slice(recent);
+            new_messages.extend_from_slice(&kept_recent);
         }
     }
 
@@ -1371,5 +1377,46 @@ mod tests {
         assert!(summary2.contains("/tmp/raw/00001-transcript.txt"));
         assert!(summary2.contains("`Read`"));
         assert!(!summary2.contains(SUPPRESS_FOLLOWUP_NOTICE));
+    }
+
+    #[tokio::test]
+    async fn memory_update_system_messages_are_excluded_from_summary_and_post_compaction_tail() {
+        let mut msgs = session();
+        // Put a <memory_update> inside the old part and one inside the kept recent tail.
+        msgs.insert(
+            2,
+            Message::system("<memory_update scope=\"project\">\nOLD_MEM_MARKER\n</memory_update>"),
+        );
+        let tail_pos = msgs.len() - 1;
+        msgs.insert(
+            tail_pos,
+            Message::system("<memory_update scope=\"global\">\nRECENT_MEM_MARKER\n</memory_update>"),
+        );
+
+        let summary_input = render_for_summary(&msgs, 50_000, &est());
+        assert!(!summary_input.contains("OLD_MEM_MARKER"));
+        assert!(!summary_input.contains("RECENT_MEM_MARKER"));
+        assert!(!summary_input.contains("<memory_update"));
+
+        let verbatim = user_messages_section(&msgs, 50_000, &est());
+        assert!(!verbatim.contains("OLD_MEM_MARKER"));
+        assert!(!verbatim.contains("<memory_update"));
+
+        let (p, seen) = scripted(Ok("<summary>- Compacted ok</summary>"));
+        let run = compact_history(&p, &msgs, &est(), &plan()).await;
+        assert!(run.outcome.is_compacted(), "{:?}", run.outcome);
+
+        // The summary call sent to the model never received <memory_update>.
+        let prompt_sent = seen.lock().unwrap()[0].messages[0].get_all_text();
+        assert!(!prompt_sent.contains("OLD_MEM_MARKER"));
+
+        // Post-compaction history drops stale <memory_update> from the recent tail too.
+        let new_msgs = run.messages.unwrap();
+        assert!(
+            !new_msgs
+                .iter()
+                .any(crate::memory_files::is_memory_update_message),
+            "stale <memory_update> should not remain after compaction"
+        );
     }
 }

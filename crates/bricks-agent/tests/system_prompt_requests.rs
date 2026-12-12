@@ -13,10 +13,10 @@ use bricks_agent::control::*;
 use bricks_agent::system_prompt::{
     SYSTEM_PROMPT_DYNAMIC_BOUNDARY, SystemPromptOptions, build_system_prompt,
 };
-use bricks_memory::{LongTermMemory, MaintenanceReport, MemoryTurn, RecalledContext};
+use bricks_memory::{LongTermMemory, MaintenanceReport, MemoryPaths, MemoryTurn, RecalledContext};
 use bricks_provider::{CompletionRequest, Provider};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -65,6 +65,12 @@ impl LongTermMemory for Recall {
             omitted: 0,
             warnings: Vec::new(),
         }))
+    }
+    fn paths(&self) -> MemoryPaths {
+        MemoryPaths {
+            project: Some(PathBuf::from("/recall/project/MEMORY.md")),
+            global: None,
+        }
     }
     async fn record_turns(&self, _: Option<&str>, _: &[MemoryTurn]) -> bricks_types::Result<()> {
         Ok(())
@@ -255,7 +261,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
     assert_eq!(p.matches("## Skills").count(), 1);
 
     // The child: the same foundation, decided by its own tools (it has the
-    // delegation tools of the runtime and inherits read-only memory_search
+    // delegation tools of the runtime and inherits read-only memory access
     // from the parent's long_term_memory), its role once, its profile once,
     // nothing of the parent's custom sections.
     let c = system(child);
@@ -264,7 +270,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
         names.contains(&"Agent")
             && names.contains(&"Read")
             && !names.contains(&"CodeScout")
-            && names.contains(&"memory_search"),
+            && !names.contains(&"memory_search"),
         "{names:?}"
     );
     let child_tool_names: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
@@ -275,9 +281,12 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
         "{c}"
     );
     assert!(
-        c.contains("- Use memory_search to recall prior context."),
+        c.contains("## Persistent memory")
+            && c.contains("- Project memory: /recall/project/MEMORY.md")
+            && c.contains("Memory is read-only in this context"),
         "{c}"
     );
+    assert!(c.contains("MARK-RECALL"), "{c}");
     assert_eq!(c.matches(INTRO).count(), 1);
     assert_eq!(c.matches("## Your role").count(), 1);
     assert_eq!(c.matches("MARK-PROFILE").count(), 1);

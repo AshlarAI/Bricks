@@ -1,6 +1,6 @@
 ---
 title: "Cookbook: Agent Deployment"
-description: Deploy Bricks ADK agents as a command-line tool, an HTTP API, a background job, and a process with persisted sessions and graph memory.
+description: Deploy Bricks ADK agents as a command-line tool, an HTTP API, a background job, and a process with persisted sessions and Markdown memory.
 ---
 
 # Cookbook: Agent Deployment
@@ -119,24 +119,24 @@ let agent = Agent::builder()
 
 ## With file-based memory
 
-`ScopedFileMemory` keeps notes as Markdown files: one `<id>.md` file per note, and a `MEMORY.md` index that is rebuilt on every change. There are two scopes, a project folder and a global folder. The index is part of the agent's prompt, and `memory_search` finds notes in later sessions. No database is needed. Each note is capped at 280 characters.
+`ScopedMarkdownMemory` keeps one `MEMORY.md` file per scope (`project` and `global`). At run start and after compaction, a bounded snapshot and both scope paths are placed in the agent's system prompt, and the agent reads or updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. No database is needed.
 
 ```rust
-use bricks::memory::{FileNoteStore, LongTermMemory, MemoryScope, ScopedFileMemory};
+use bricks::memory::{MarkdownMemoryStore, MemoryScope, ScopedMarkdownMemory};
 use std::sync::Arc;
 
-let memory = ScopedFileMemory::new(
-    Some(Arc::new(FileNoteStore::new("./.bricks/memory"))),   // project notes
-    Some(Arc::new(FileNoteStore::new("./global-memory"))),    // notes shared by every project
-    Some("my-project".into()),
+let memory = ScopedMarkdownMemory::new(
+    Some(Arc::new(MarkdownMemoryStore::new("./.bricks/memory"))),   // project MEMORY.md
+    Some(Arc::new(MarkdownMemoryStore::new("./global-memory"))),    // global MEMORY.md
 );
 
-memory
-    .write_note(MemoryScope::Global, Some("session-1"), "User prefers functional patterns.")
-    .await?;
+if let Some(global) = memory.store(MemoryScope::Global) {
+    global.write("- User prefers functional patterns.")?;
+}
 
 let agent = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)
+    .tools(bricks::tools::coding())
     .long_term_memory(Arc::new(memory))
     .build()?;
 ```

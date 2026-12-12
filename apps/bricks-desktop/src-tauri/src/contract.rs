@@ -94,48 +94,26 @@ pub enum MemoryScope {
     Global,
 }
 
-/// Which entries a page lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryEntryFilter {
-    All,
-    Notes,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryEntryKind {
-    Note,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct MemoryEntry {
-    pub id: String,
-    pub kind: MemoryEntryKind,
-    pub text: String,
-    /// When the note was last updated (milliseconds since Unix epoch).
-    #[ts(type = "number")]
-    pub at: i64,
-    /// `note`.
-    pub role: Option<String>,
-    /// The project that wrote it, and its name when known.
-    pub project_id: Option<String>,
-    pub project_name: Option<String>,
-    pub session_id: Option<String>,
-}
-
-/// A page of entries, newest first.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct MemoryEntryPage {
-    pub entries: Vec<MemoryEntry>,
-    /// Entries matching in all.
-    pub total: u32,
-}
-
-/// What a store holds.
+/// Summary statistics for one `MEMORY.md` store.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
-pub struct MemoryCounts {
-    pub notes: u32,
+pub struct MemoryStats {
+    pub bytes: u32,
+    pub lines: u32,
+    /// When the file was last updated (milliseconds since Unix epoch).
+    #[ts(type = "number | null")]
+    pub updated_at: Option<i64>,
+}
+
+/// Contents and metadata of one `MEMORY.md` store.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct MemoryDocument {
+    pub content: String,
+    pub bytes: u32,
+    pub lines: u32,
+    /// When the file was last updated (milliseconds since Unix epoch).
+    #[ts(type = "number | null")]
+    pub updated_at: Option<i64>,
+    pub path: String,
 }
 
 /// The store of a project no longer in the list.
@@ -148,9 +126,9 @@ pub struct RetiredMemory {
 /// The Mémoire section of the settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct MemoryOverview {
-    pub global: MemoryCounts,
+    pub global: MemoryStats,
     /// The current project's (`None` without a project).
-    pub project: Option<MemoryCounts>,
+    pub project: Option<MemoryStats>,
     pub retired: Vec<RetiredMemory>,
 }
 

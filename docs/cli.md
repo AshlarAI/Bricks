@@ -42,7 +42,7 @@ A session of Bricks Desktop or `Controller` has these tools:
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
 * **When `[agents] enabled` is true (the default)**: `Agent`, `Managent`, and `Messagent`.
-* **With `[memory] enabled = true`**: the memory tools, `memory_search`, `memory_list`, `memory_write`, `memory_update` and `memory_delete`.
+* **With `memory` enabled**: no separate `memory_*` tools are registered; the agent reads and edits `MEMORY.md` directly with `Read`, `Edit`, and `Write` (when writable).
 * **MCP tools**, named `mcp__server__tool`.
 
 Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is one of four classes (read, write, execute, network), and the policy allows it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
@@ -62,7 +62,7 @@ A run ends when the model gives a final answer with no tool call left. Having to
 
 Old keys such as `[agent] max_turns`, `[agents] default_max_turns`, `max_turns_cap`, `max_batch` and `max_total_per_run` no longer exist. They are ignored and reported as a diagnostic when the session opens. Nothing is rewritten in your files.
 
-When a run stops at a limit, the history, the partial answer and the tool results are kept, every tool call has a result, and no tool is started afterwards. The memory maintenance that follows never restarts the task.
+When a run stops at a limit, the history, the partial answer and the tool results are kept, every tool call has a result, and no tool is started afterwards. Any post-run maintenance hook never restarts the task.
 
 If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (`60000` by default), the run does not wait. It fails at once with an error that names the setting. Shorter waits are taken, each shown by a `Retrying in ...` notice.
 
@@ -359,7 +359,7 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Work bar.** While a run works, the work bar shows its elapsed time.
 * **Usage.** Settings › Usage shows the token totals, the daily use as stacked bars, and each model's share as a donut.
 * **Plan.** A block under the conversation shows the plan (`TodoWrite`): done out of total, and the steps.
-* **Memory view.** `/memory` shows the stored notes. You can delete an entry (see `docs/memory.md`).
+* **Memory view.** `/memory` opens the direct `MEMORY.md` Markdown editor for the `Project` or `Global` scope (see `docs/memory.md`).
 * **Context breakdown.** `/context` shows how the context window is used (see below).
 * **Search.** The magnifier in the sidebar searches the titles and messages of every project. It is not the `/search` command, which searches the text of the workspace.
 * **Editing a sent message.** You can edit a message you sent and run again from it (not for typed commands such as `/skill ...`, and not while a run works). This sends a `revise` command. The replaced run records are moved to `.revised.jsonl` files, not deleted.
@@ -436,14 +436,7 @@ folder, which holds the plan (`plan.json`).
 
 ## Long-term memory
 
-With `[memory] enabled = true` (see `docs/memory.md`), each run's prompt
-recalls stored notes (`memory_recalled`). After the answer, the exchange
-is processed as a separate, cancellable phase
-(`memory_maintenance_started` / `_finished`). That phase is durable and
-resumable: an interrupted pass leaves its work pending, and a successful
-extraction is never repeated. A maintenance failure is reported on its
-own; it never turns into a "memory success", and the delivered answer is
-unaffected.
+With `memory` enabled (see `docs/memory.md`), each run injects a bounded snapshot of `project` and `global` `MEMORY.md` files into the system prompt at run start and after compaction (`memory_recalled`), and tracks SHA-256 changes during the run via `<memory_update scope="...">` system messages. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
 
 ## Tested platforms
 

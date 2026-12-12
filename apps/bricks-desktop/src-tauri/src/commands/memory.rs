@@ -1,4 +1,4 @@
-//! The Mémoire section of the settings: counts, entries, clearing.
+//! The Mémoire section of the settings and memory editor: overview, reading, saving, clearing.
 
 use crate::contract::*;
 use crate::engine::AppState;
@@ -13,51 +13,22 @@ pub async fn memory_overview(
 }
 
 #[tauri::command]
-pub async fn memory_counts(
+pub async fn memory_read(
     state: State<'_, AppState>,
     scope: MemoryScope,
     project_id: Option<String>,
-) -> IpcResult<MemoryCounts> {
-    state.memory_counts(scope, project_id).await
-}
-
-/// A page of entries (`limit` 1–50), newest first.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn memory_entries(
-    state: State<'_, AppState>,
-    scope: MemoryScope,
-    project_id: Option<String>,
-    filter: MemoryEntryFilter,
-    query: String,
-    offset: u32,
-    limit: u32,
-) -> IpcResult<MemoryEntryPage> {
-    state
-        .memory_entries(scope, project_id, filter, query, offset, limit)
-        .await
+) -> IpcResult<MemoryDocument> {
+    state.memory_read(scope, project_id).await
 }
 
 #[tauri::command]
-pub async fn memory_update_note(
+pub async fn memory_save(
     state: State<'_, AppState>,
     scope: MemoryScope,
     project_id: Option<String>,
-    id: String,
-    text: String,
-) -> IpcResult<bool> {
-    state.memory_update_note(scope, project_id, id, text).await
-}
-
-#[tauri::command]
-pub async fn memory_delete_entry(
-    state: State<'_, AppState>,
-    scope: MemoryScope,
-    project_id: Option<String>,
-    kind: MemoryEntryKind,
-    id: String,
-) -> IpcResult<bool> {
-    state.memory_delete_entry(scope, project_id, kind, id).await
+    content: String,
+) -> IpcResult<MemoryDocument> {
+    state.memory_save(scope, project_id, content).await
 }
 
 #[tauri::command]

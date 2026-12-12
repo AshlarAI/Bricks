@@ -1,18 +1,77 @@
-// Static checks of the memory settings (sources read, not rendered): the section is in the
-// settings, the toggle only changes the switch, every deletion asks first and keeps the
-// conversations, the retired memories are listed and removable, and the counts read in French.
-// Same approach as context-card-structure.test.ts.
+// @vitest-environment happy-dom
+// Memory settings (MemorySettings.tsx): switch state, concise stats from MemoryStats,
+// View navigation, confirmed deletions keeping conversation history, and retired stores.
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { t } from '../../src/lib/i18n/i18n';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushReact, mountReact, tickReact, type MountedComponent } from './react-test-utils';
 import { bound, call, tkey } from './french-keys';
 
-const src = (path: string) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
+vi.mock('@tauri-apps/api/core', () => {
+	class Channel {
+		onmessage: ((event: unknown) => void) | null = null;
+	}
+	return { Channel, invoke: vi.fn() };
+});
+
+vi.mock('$lib/ipc/client', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../src/lib/ipc/client')>()),
+	memoryOverview: vi.fn(),
+	memoryDelete: vi.fn(),
+	memoryDeleteRetired: vi.fn(),
+	prefsSet: vi.fn(),
+}));
+
+import MemorySettings from '../../src/lib/features/settings/MemorySettings';
+import * as ipc from '../../src/lib/ipc/client';
+import type { MemoryOverview, Project } from '../../src/lib/ipc/client';
+import { DEFAULT_PREFERENCES, app } from '../../src/lib/state/app';
+import { ui } from '../../src/lib/state/ui';
+
+const src = (path: string) => readFileSync(resolve(import.meta.dirname, '../../src', path), 'utf8');
 
 const SETTINGS = 'lib/features/settings/MemorySettings.tsx';
 const PAGE = 'lib/features/settings/SettingsPage.tsx';
-
 const KEPT = 'L’historique des conversations est conservé.';
+
+const PROJECT: Project = {
+	id: 'p-alpha',
+	name: 'Alpha',
+	path: '/work/alpha',
+	added_at: 0,
+	last_opened_at: 0,
+	missing: false,
+	chats: false,
+};
+
+let target: HTMLDivElement;
+let component: MountedComponent<object> | null = null;
+
+async function settle(turns = 4) {
+	for (let i = 0; i < turns; i++) {
+		await tickReact();
+	}
+}
+
+beforeEach(() => {
+	target = document.createElement('div');
+	document.body.appendChild(target);
+	app.prefs = { ...DEFAULT_PREFERENCES, memory_enabled: false };
+	app.projects = [PROJECT];
+	app.currentProjectId = PROJECT.id;
+	ui.close();
+	vi.mocked(ipc.memoryOverview).mockReset();
+	vi.mocked(ipc.memoryDelete).mockReset();
+	vi.mocked(ipc.memoryDeleteRetired).mockReset();
+	vi.mocked(ipc.prefsSet).mockReset();
+});
+
+afterEach(() => {
+	component?.unmount();
+	component = null;
+	target.remove();
+	ui.close();
+});
 
 describe('the settings section', () => {
 	const page = src(PAGE);
@@ -45,12 +104,10 @@ describe('the switch', () => {
 			/\{t\('common\.memory'\)\}\s*<Switch\s+checked=\{memoryEnabled\}\s+onCheckedChange=\{\(on\) => void toggle\(on\)\}\s+disabled=\{toggling\}/,
 		);
 		expect(settings).not.toContain('<Badge');
-		expect(settings).not.toContain('Désactiver');
-		expect(settings).not.toContain('Activer la mémoire');
 	});
 
 	it('only saves the preference: turning it off deletes nothing', () => {
-		const toggle = settings.slice(settings.indexOf('async function toggle('), settings.indexOf('function total('));
+		const toggle = settings.slice(settings.indexOf('async function toggle('), settings.indexOf('function formatStats('));
 		expect(toggle).toContain('app.setMemoryEnabled(on)');
 		expect(toggle).not.toContain('memoryDelete');
 	});
@@ -61,114 +118,154 @@ describe('the switch', () => {
 	});
 });
 
-describe('the counts', () => {
-	it('names the note count in French with its singular and plural', () => {
-		expect(t('settings.noteCount', { count: 1 })).toBe('1 note');
-		expect(t('settings.noteCount', { count: 0 })).toBe('0 note');
-		expect(t('settings.noteCount', { count: 2 })).toBe('2 notes');
-	});
-
-	it('renders note counts only', () => {
-		const settings = src(SETTINGS);
-		const body = settings.slice(settings.indexOf('function total('), settings.indexOf('function view('));
-		expect(body).toContain("t('settings.noteCount', { count: c.notes })");
-		expect(body).not.toContain('exchangeCount');
-		expect(body).not.toContain('factCount');
-	});
-});
-
-describe('the global and project memories', () => {
+describe('stats, view actions, and confirmations', () => {
 	const settings = src(SETTINGS);
 
-	it('shows each memory under its title, with a dash until its counts are read', () => {
+	it('shows each memory under its title, with a dash until stats load', () => {
 		expect(settings).toContain(bound('title', 'Mémoire globale'));
 		expect(settings).toContain(bound('title', 'Mémoire par projet'));
-		expect(settings).toContain("{overview ? total(overview.global) : '—'}");
-		expect(settings).toContain("{overview?.project ? total(overview.project) : '—'}");
+		expect(settings).toContain("{overview ? formatStats(overview.global) : '—'}");
+		expect(settings).toContain("{overview?.project ? formatStats(overview.project) : '—'}");
 	});
 
-	it('names the missing project, and disables the project actions without one', () => {
-		expect(settings).toContain(call('Aucun projet ouvert'));
-		expect(settings).toMatch(/disabled=\{!project\}\s+onClick=\{\(\) => view\('project'\)\}/);
-		expect(settings).toContain('disabled={!project || !overview?.project}');
-	});
-
-	it('opens the memory view for the scope chosen', () => {
-		expect(settings).toContain("ui.open('memory', { scope })");
-		expect(settings).toContain("onClick={() => view('global')}");
-	});
-});
-
-describe('deletions ask first', () => {
-	const settings = src(SETTINGS);
-
-	it('gives each deletion its title and says the conversations are kept', () => {
+	it('keeps conversation history sentences in delete confirmations', () => {
 		expect(settings).toContain(`title: ${call('Supprimer la mémoire globale')}`);
 		expect(settings).toContain(`title: ${call('Supprimer la mémoire de ce projet')}`);
 		expect(settings).toContain(`title: ${call('Supprimer la mémoire de ce projet retiré')}`);
-		// The sentence that the conversations are kept lives in the three texts of the catalogue.
 		for (const text of [
 			'{c}. Tous les projets perdent l’accès à cette mémoire partagée. L’historique des conversations est conservé.',
 			'{name} : {c}. L’historique des conversations est conservé.',
-			'{id}. L’historique des conversations est conservé.'
+			'{id}. L’historique des conversations est conservé.',
 		]) {
 			expect(settings).toContain(tkey(text));
 		}
 		expect(KEPT).toBe('L’historique des conversations est conservé.');
 	});
 
-	it('says the global memory is shared by every project', () => {
-		expect(settings).toContain(tkey('{c}. Tous les projets perdent l’accès à cette mémoire partagée. L’historique des conversations est conservé.'));
+	it('renders Empty for 0 lines, disables empty deletes, and enables populated deletes', async () => {
+		const overview: MemoryOverview = {
+			global: { bytes: 0, lines: 0, updated_at: null },
+			project: { bytes: 420, lines: 12, updated_at: Date.UTC(2026, 11, 12) },
+			retired: [{ project_id: 'p-old', name: 'OldRepo' }],
+		};
+		vi.mocked(ipc.memoryOverview).mockResolvedValue(overview);
+
+		component = mountReact(MemorySettings, { target });
+		await settle();
+
+		expect(target.textContent).toContain('Vide');
+		expect(target.textContent).toContain('Alpha');
+		expect(target.textContent).toContain('12 lignes · 420 o');
+		expect(target.textContent).toContain('OldRepo');
+		expect(target.textContent).toContain('p-old');
+
+		const sections = [...target.querySelectorAll('section')];
+		const globalDelete = [...sections[1].querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+		const globalView = [...sections[1].querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Voir'),
+		) as HTMLButtonElement;
+		const projectDelete = [...sections[2].querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+
+		expect(globalView.disabled).toBe(false);
+		expect(globalDelete.disabled).toBe(true);
+		expect(projectDelete.disabled).toBe(false);
+
+		flushReact(() => globalView.click());
+		expect(ui.inspector).toEqual({ view: 'memory', args: { scope: 'global' } });
 	});
 
-	it('runs the matching deletion, and never runs one before confirmation', () => {
-		expect(settings).toContain("run: () => ipc.memoryDelete('global', null)");
-		expect(settings).toContain("run: () => ipc.memoryDelete('project', id)");
-		expect(settings).toContain('run: () => ipc.memoryDeleteRetired(id)');
-		// The asks only set the pending deletion: the call happens in confirmed(), from the dialog.
-		const asksStart = settings.indexOf('function askGlobal(');
-		const asks = settings.slice(asksStart, settings.indexOf('return (', asksStart));
-		expect(asks).not.toMatch(/await ipc\.memoryDelete/);
-		expect(settings).toContain('onConfirm={() => confirmed(pending.run)}');
+	it('confirms retired project deletion via DeleteDialog and reloads overview', async () => {
+		const first: MemoryOverview = {
+			global: { bytes: 0, lines: 0, updated_at: null },
+			project: { bytes: 0, lines: 0, updated_at: null },
+			retired: [{ project_id: 'p-old', name: null }],
+		};
+		const after: MemoryOverview = {
+			global: { bytes: 0, lines: 0, updated_at: null },
+			project: { bytes: 0, lines: 0, updated_at: null },
+			retired: [],
+		};
+		vi.mocked(ipc.memoryOverview).mockResolvedValueOnce(first).mockResolvedValueOnce(after);
+		vi.mocked(ipc.memoryDeleteRetired).mockResolvedValue(undefined);
+
+		component = mountReact(MemorySettings, { target });
+		await settle();
+
+		expect(target.textContent).toContain('Projet sans nom');
+		const sections = [...target.querySelectorAll('section')];
+		const retiredDelete = [...sections[3].querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+		flushReact(() => retiredDelete.click());
+		await settle(2);
+
+		expect(ipc.memoryDeleteRetired).not.toHaveBeenCalled();
+		const dialog = document.body.querySelector('[role="alertdialog"]')!;
+		const confirmBtn = [...dialog.querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+		flushReact(() => confirmBtn.click());
+		await settle();
+
+		expect(ipc.memoryDeleteRetired).toHaveBeenCalledWith('p-old');
+		expect(ipc.memoryOverview).toHaveBeenCalledTimes(2);
 	});
 
-	it('reloads after a deletion, and reports a refused one without closing as success', () => {
-		const confirmedFn = settings.slice(settings.indexOf('async function confirmed('), settings.indexOf('function askGlobal('));
-		expect(confirmedFn).toContain('await run()');
-		expect(confirmedFn).toContain('await load()');
-		expect(confirmedFn).toContain('return { ok: false, message: ipc.errorMessage(e), conflict: false }');
+	it('confirms project deletion via DeleteDialog and reloads overview', async () => {
+		const first: MemoryOverview = {
+			global: { bytes: 64, lines: 2, updated_at: 100 },
+			project: { bytes: 420, lines: 12, updated_at: 200 },
+			retired: [],
+		};
+		const after: MemoryOverview = {
+			global: { bytes: 64, lines: 2, updated_at: 100 },
+			project: { bytes: 0, lines: 0, updated_at: null },
+			retired: [],
+		};
+		vi.mocked(ipc.memoryOverview).mockResolvedValueOnce(first).mockResolvedValueOnce(after);
+		vi.mocked(ipc.memoryDelete).mockResolvedValue(undefined);
+
+		component = mountReact(MemorySettings, { target });
+		await settle();
+
+		const sections = [...target.querySelectorAll('section')];
+		const projectDelete = [...sections[2].querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+		flushReact(() => projectDelete.click());
+		await settle(2);
+
+		expect(ipc.memoryDelete).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain('Supprimer la mémoire de ce projet');
+		expect(document.body.textContent).toContain(KEPT);
+
+		const dialog = document.body.querySelector('[role="alertdialog"]')!;
+		const confirmBtn = [...dialog.querySelectorAll('button')].find((b) =>
+			b.textContent?.includes('Supprimer'),
+		) as HTMLButtonElement;
+		flushReact(() => confirmBtn.click());
+		await settle();
+
+		expect(ipc.memoryDelete).toHaveBeenCalledWith('project', PROJECT.id);
+		expect(ipc.memoryOverview).toHaveBeenCalledTimes(2);
+		expect(document.body.querySelector('[role="alertdialog"]')).toBeNull();
 	});
 
-	it('closes the pending deletion on close', () => {
-		expect(settings).toContain('onClose={() => setPending(null)}');
-	});
-});
+	it('disables project actions without an open project and shows read errors as an alert', async () => {
+		app.currentProjectId = null;
+		vi.mocked(ipc.memoryOverview).mockRejectedValue(new Error('unreadable store'));
 
-describe('the retired memories', () => {
-	const settings = src(SETTINGS);
+		component = mountReact(MemorySettings, { target });
+		await settle();
 
-	it('lists them only when there are some', () => {
-		expect(settings).toContain('{overview && overview.retired.length > 0 && (');
-		expect(settings).toContain(bound('title', 'Mémoires de projets retirés'));
-	});
-
-	it('names a retired project without a name, and keys each row by its id', () => {
-		expect(settings).toContain(`{r.name ?? ${call('Projet sans nom')}}`);
-		expect(settings).toContain('{overview.retired.map((r) => (');
-		expect(settings).toContain('<div key={r.project_id}');
-	});
-
-	it('does not show the former store note any more, and reads no former store', () => {
-		expect(settings).not.toContain('L’ancienne mémoire (memory.grafeo) est conservée telle quelle, sans migration.');
-		expect(settings).not.toContain('memory.grafeo');
-		expect(settings).not.toContain('legacy_store');
-	});
-});
-
-describe('read errors', () => {
-	it('shows a failed read as an alert, and keeps the empty dashes', () => {
-		const settings = src(SETTINGS);
-		expect(settings).toContain(`${tkey('Lecture impossible : {loadError}')}, { loadError })`);
-		expect(settings).toMatch(/role="alert"[^>]*>\s*\{t\('settings\.couldNotRead'/);
+		expect(target.textContent).toContain('Aucun projet ouvert');
+		expect(target.querySelector('[role="alert"]')?.textContent).toContain('unreadable store');
+		const sections = [...target.querySelectorAll('section')];
+		const projectButtons = [...sections[2].querySelectorAll('button')] as HTMLButtonElement[];
+		expect(projectButtons.every((b) => b.disabled)).toBe(true);
 	});
 });

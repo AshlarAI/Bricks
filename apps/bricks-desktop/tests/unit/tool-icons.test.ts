@@ -55,6 +55,14 @@ describe('toolIcon: the icon says what the tool does', () => {
 		expect(toolIcon('Grep')).toBe(WrenchIcon);
 	});
 
+	it('the removed memory_* tools have no icon of their own', () => {
+		expect(toolIcon('memory_search')).toBe(WrenchIcon);
+		expect(toolIcon('memory_list')).toBe(WrenchIcon);
+		expect(toolIcon('memory_write')).toBe(WrenchIcon);
+		expect(toolIcon('memory_update')).toBe(WrenchIcon);
+		expect(toolIcon('memory_delete')).toBe(WrenchIcon);
+	});
+
 	it('the shell tools share the chevron, whatever their spelling', () => {
 		expect(toolIcon('bash')).toBe(TerminalIcon);
 		expect(toolIcon('PowerShell')).toBe(TerminalIcon);

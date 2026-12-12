@@ -1,6 +1,6 @@
 ---
 title: Memory (bricks-memory)
-description: Session transcript persistence and file-based long-term note memory across sessions.
+description: Session transcript persistence and Markdown file-based long-term memory across sessions.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
@@ -10,10 +10,10 @@ import { Callout } from 'fumadocs-ui/components/callout';
 `bricks-memory` provides two kinds of storage:
 
 1. **Session storage** (`Memory` trait): saves and loads conversation transcripts (`JsonlMemory` for disk files, `InMemory` for tests).
-2. **Long-term memory** (`LongTermMemory` trait): short notes kept as Markdown files, indexed in a generated `MEMORY.md`, with a `project` and a `global` scope (`FileNoteStore` and `ScopedFileMemory`).
+2. **Long-term memory** (`LongTermMemory` trait): one freeform `MEMORY.md` file per scope (`project` and `global`), managed by `MarkdownMemoryStore` and `ScopedMarkdownMemory`.
 
 <Callout type="info">
-Long-term memory has no feature flag and no database. The Grafeo graph store and the `structured` feature were removed. See `docs/memory.md` in the repository for the file layout.
+Long-term memory has no feature flag and no database. The Grafeo graph store, the `structured` feature, and per-note files (`FileNoteStore`) were removed. See `docs/memory.md` in the repository for the file layout.
 </Callout>
 
 ---
@@ -23,7 +23,7 @@ Long-term memory has no feature flag and no database. The Grafeo graph store and
 ```rust
 use bricks_types::{MemoryEntry, SessionInfo};
 use bricks_memory::{
-    LongTermMemory, MaintenanceReport, MemoryNote, MemoryNotePage, MemoryScope, MemoryTurn,
+    LongTermMemory, MaintenanceReport, MemoryPaths, MemorySnapshot, MemoryTurn,
     RecalledContext,
 };
 use tokio_util::sync::CancellationToken;
@@ -43,28 +43,22 @@ pub trait Memory: Send + Sync {
 
 #[async_trait]
 pub trait LongTermMemory: Send + Sync {
-    /// Index of the notes for the prompt, within `max_tokens`. `None` when there are none.
+    /// Bounded Markdown memory context for the prompt, within `max_tokens`.
     async fn recall_context(&self, query: &str, max_tokens: usize) -> Result<Option<RecalledContext>>;
-    /// Keyword search in one scope, as a context block. Its default refuses.
-    async fn search(&self, scope: MemoryScope, query: &str, limit: usize) -> Result<Option<RecalledContext>>;
-    /// Notes of one scope, newest first, optionally filtered by a substring.
-    async fn list_notes(&self, scope: MemoryScope, query: Option<&str>, offset: usize, limit: usize) -> Result<MemoryNotePage>;
-    /// Saves a note and returns its id.
-    async fn write_note(&self, scope: MemoryScope, session_id: Option<&str>, text: &str) -> Result<String>;
-    /// Replaces the text of a note, keeping its id. `false` when the note does not exist.
-    async fn update_note(&self, scope: MemoryScope, id: &str, text: &str) -> Result<bool>;
-    /// Removes a note. `false` when the note does not exist.
-    async fn delete_note(&self, scope: MemoryScope, id: &str) -> Result<bool>;
-    /// Deferred work. A no-op for the note store.
-    async fn maintain(&self, cancel: &CancellationToken) -> Result<MaintenanceReport>;
-    /// Records the turns of a session. A no-op for the note store.
+    /// Filesystem paths to the `project` and `global` `MEMORY.md` files, when file-backed.
+    fn paths(&self) -> MemoryPaths { MemoryPaths::default() }
+    /// Point-in-time snapshot with SHA-256 hashes, bounded per-scope contents, and rendered context.
+    async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot>;
+    /// Default is a no-op for Markdown-only backends.
     async fn record_turns(&self, session_id: Option<&str>, turns: &[MemoryTurn]) -> Result<()>;
+    /// Default is a no-op for immediately persisted backends.
+    async fn maintain(&self, cancel: &CancellationToken) -> Result<MaintenanceReport>;
 }
 ```
 
 - `JsonlMemory::new(dir)` persists each session as JSONL files on disk. Each save of the active and raw histories is one checkpoint file, so a load returns a complete pair.
 - `InMemory::new()` keeps sessions in memory for tests.
-- Every `LongTermMemory` method has a default that refuses or does nothing, so a backend implements only what it supports.
+- `LongTermMemory::record_turns` and `maintain` default to no-ops; Markdown memory is updated directly on disk.
 
 ---
 
@@ -86,85 +80,70 @@ Each file part is at most 50 MB, and a session's parts total at most 200 MB. Mal
 
 ---
 
-## Long-Term Note Memory
+## Markdown Long-Term Memory
 
-Long-term memory is a set of short notes. Each note is a Markdown file. A generated index lists the notes so that the prompt and the person can read them.
-
-### Layout
-
-Each scope is one directory:
+Each scope is one directory holding a single `MEMORY.md` file:
 
 ```text
 <scope dir>/
-  note_3f9c1a2b4d5e.md   one note: YAML frontmatter, then the text
-  MEMORY.md              index, regenerated on every write, update and delete
+  MEMORY.md   freeform Markdown memory, updated atomically on write
 ```
 
-A note file holds `id`, `created_at`, `updated_at` (milliseconds since the Unix epoch) and, when known, `project_id` and `session_id`. Ids are `note_` followed by 12 hexadecimal characters. Writes go to a temporary file that is then renamed over the target, so a reader sees the old file or the new one. Reading never creates a directory.
+Writes go to a temporary file that is then renamed over `MEMORY.md`, serialized per store. Reading never creates directories or files on disk. If `MEMORY.md` does not exist yet and legacy `note_*.md` files are present, reading synthesizes them as a bullet list; once `MEMORY.md` is written, `MEMORY.md` is authoritative. Writing empty or whitespace-only content deletes `MEMORY.md` (and any legacy `note_*.md` files).
 
-Limits: a note holds at most `NOTE_MAX_CHARS` (280) characters and must not be empty. Writing text that already exists in the same scope returns the existing note. `PAGE_MAX` (200) notes are read per page. The prompt index holds at most `DEFAULT_MAX_INDEX_NOTES` (200) notes and `DEFAULT_MAX_INDEX_TOKENS` (1500) estimated tokens, unless `with_index_limits` changes them.
+Default prompt snapshot limits: `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens), configurable via `ScopedMarkdownMemory::with_limits(max_lines, max_tokens)` or `MemoryConfig` (`max_index_lines`, with `max_index_notes` accepted as a serde alias, and `max_index_tokens`).
 
-### FileNoteStore
+### MarkdownMemoryStore
 
 One store per scope directory:
 
 ```rust
-use bricks_memory::FileNoteStore;
+use bricks_memory::MarkdownMemoryStore;
 
-let store = FileNoteStore::new("./.bricks/memory");   // created on the first write
-let note = store.write(Some("my-project"), None, "The API uses RS256 JWTs in HttpOnly cookies.")?;
-let page = store.list(None, 0, 20)?;                   // MemoryNotePage { notes, total }
-let hits = store.search("jwt cookie", 5)?;             // Vec<MemoryNote>
-store.update(&note.id, "The API uses RS256 JWTs in HttpOnly cookies, rotated daily.")?;
-store.delete(&note.id)?;
+let store = MarkdownMemoryStore::new("./.bricks/memory"); // created on the first write
+let doc = store.write("- The API uses RS256 JWTs in HttpOnly cookies.")?; // MemoryDocument
+let current = store.read()?;
+let stats = store.stats()?;                                // MemoryStats { bytes, lines, updated_at, exists }
+store.clear()?;
 ```
 
-A search returns the notes that contain any word of the query, as substrings, ignoring case and accents. Notes that match more words come first, then notes with the whole phrase, then the most recent.
+### ScopedMarkdownMemory
 
-### ScopedFileMemory
+`ScopedMarkdownMemory` puts a `project` store and a `global` store behind `LongTermMemory`:
 
-`ScopedFileMemory` puts a project store and a global store behind `LongTermMemory`:
-
-- **Prompt index** (`recall_context`): lists the notes of both scopes, project first, within the index limits. The text it returns is appended to the system prompt of each run.
-- **Tools**: `LongTermMemory::search`, `list_notes`, `write_note`, `update_note` and `delete_note` take a `MemoryScope` (`Project` or `Global`). A scope that is not configured is refused with an explicit error.
-- **No automatic capture**: `record_turns` does nothing. A note is written by the agent (the `memory_write` tool) or by an application.
+- **Prompt snapshot** (`recall_context` / `snapshot`): reads both scopes, truncates each to the configured line and token limits, and computes SHA-256 digests (`MemorySnapshot`).
+- **Scope paths** (`paths`): exposes `MemoryPaths { project, global }` pointing to each scope's `MEMORY.md` file.
+- **No automatic capture**: `record_turns` is a no-op.
 
 ```rust
 use std::sync::Arc;
-use bricks_memory::{FileNoteStore, MemoryScope, ScopedFileMemory};
+use bricks_memory::{MarkdownMemoryStore, ScopedMarkdownMemory};
 
-let project = Arc::new(FileNoteStore::new(workdir.join(".bricks/memory")));
-let global = Arc::new(FileNoteStore::new(home.join(".bricks/memory/global")));
-let memory = ScopedFileMemory::new(Some(project), Some(global), Some("my-project".into()))
-    .with_index_limits(200, 1500);
+let project = Arc::new(MarkdownMemoryStore::new(workdir.join(".bricks/memory")));
+let global = Arc::new(MarkdownMemoryStore::new(home.join(".bricks/memory/global")));
+let memory = ScopedMarkdownMemory::new(Some(project), Some(global))
+    .with_limits(200, 1500);
 
 let agent = Agent::builder()
     .provider(provider)
-    .long_term_memory(Arc::new(memory))   // the prompt index is added to each run
-    .memory_recall_tokens(1200)           // budget of the index per run
+    .long_term_memory(Arc::new(memory))   // snapshot + scope paths injected per run
+    .memory_recall_tokens(1200)           // token budget per run
     .build()?;
 ```
 
-### Agent tools
+### Agent usage and reactive updates
 
-When a run has a long-term memory, the agent has five tools. Each one takes an optional `scope` (`project`, the default, or `global`):
+There are no dedicated `memory_*` tools. When memory is enabled and writable, the agent reads and updates `MEMORY.md` directly using `Read`, `Edit`, and `Write`.
 
-| Tool | Permission | What it does |
-|------|-----------|--------------|
-| `memory_list` | ReadOnly | Lists notes, newest first, with an optional substring `query`, `offset` and `limit` (50 at most). |
-| `memory_search` | ReadOnly | Keyword search, up to 20 results. |
-| `memory_write` | Write | Saves a note and returns its id. |
-| `memory_update` | Write | Replaces the text of a note by id. The id stays the same. |
-| `memory_delete` | Write | Deletes a note by id. |
-
-The tools are in `bricks_tools::memory_tools`. A run without a memory refuses them with `memory_disabled`.
+- **Prompt cache stability**: the initial memory snapshot and scope paths are captured into the system prompt at run start and refreshed after compaction.
+- **Mid-run updates**: `MemoryFilesState` tracks SHA-256 digests of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) during the run only when content changes, keeping the prompt prefix cacheable.
 
 ### Sub-agents
 
-A sub-agent gets the memory of its parent, with the access its profile sets: `memory: off`, `read_only` or `read_write`. Without a profile setting, it gets read-only access unless `[agents] subagent_memory_write` is `true`.
+A sub-agent inherits the parent's memory with `MemoryAccess` (`Off`, `ReadOnly`, or `ReadWrite`). By default, sub-agents receive `ReadOnly` access (writes to memory paths are denied) unless `subagent_memory_write = true` is set or the profile specifies `memory: read_write`. Setting `memory: off` disables memory access completely.
 
 ---
 
-## Structured Long-Term Memory (removed)
+## Removed Memory APIs
 
-The earlier graph-backed memory (`StructuredMemory`, `ScopedMemory`, `EntryKind`, `delete_entry`, the `structured` feature and `MemoryConfig` in `bricks_memory::structured`) was removed. Notes are not migrated: the old `memory.grafeo` database is not read. Export what you need with `memory_list`, then save it again with `memory_write`. See [Migration](/docs/migration).
+The earlier graph-backed store (`StructuredMemory`, `ScopedMemory`, `EntryKind`, `delete_entry`, the `structured` feature) and per-note store (`FileNoteStore`, `ScopedFileMemory`, `MemoryNote`, `MemoryNotePage`, `NOTE_MAX_CHARS`, `PAGE_MAX`, and `memory_*` tools) were removed. See [Migration](/docs/migration).

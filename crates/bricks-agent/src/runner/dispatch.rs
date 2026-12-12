@@ -174,6 +174,9 @@ async fn decide(
     tool_name: &str,
     input: &serde_json::Value,
 ) -> Decided {
+    if let Some(reason) = memory_write_denial(tool, input, site.tool_ctx, None) {
+        return Decided::Denied(reason);
+    }
     let mut description = format!("Execute tool '{}'", tool_name);
     if let Some(details) = tool.permission_details(input, site.tool_ctx).await {
         description.push('\n');
@@ -186,6 +189,9 @@ async fn decide(
             // The tool would refuse it: nothing to approve, and nothing the
             // policy refused.
             return Decided::NotRun(format!("{reason}\nNothing was written."));
+        }
+        if let Some(reason) = memory_write_denial(tool, input, site.tool_ctx, preview.as_ref()) {
+            return Decided::Denied(reason);
         }
         let request = PermissionRequest {
             tool_name: tool_name.to_string(),
@@ -249,7 +255,51 @@ async fn execute_admitted(
             other_path(&input, ctx).unwrap_or_default()
         ));
     }
+    if let Some(reason) = memory_write_denial(tool, &input, ctx, None) {
+        return ToolResult::error(format!("Permission denied: {reason}"));
+    }
     tool.execute(input, ctx).await
+}
+
+fn memory_write_denial(
+    tool: &dyn bricks_tools::Tool,
+    input: &serde_json::Value,
+    ctx: &ToolContext,
+    preview: Option<&ChangePreview>,
+) -> Option<String> {
+    use bricks_tools::PermissionLevel as L;
+    let writes = matches!(
+        tool.permission_level_for_ctx(input, ctx),
+        L::Write | L::Execute | L::Dangerous | L::Forbidden
+    ) && !crate::subagent::DELEGATION_TOOLS.contains(&tool.name());
+    if !writes {
+        return None;
+    }
+    let guard = ctx.extensions.get::<crate::memory_files::MemoryWriteGuard>()?;
+    if guard.access == crate::agents::MemoryAccess::ReadWrite {
+        return None;
+    }
+    if guard.paths.project.is_none() && guard.paths.global.is_none() {
+        return None;
+    }
+    let mut targets = named_paths(input, ctx);
+    if let Some(p) = preview {
+        for f in &p.files {
+            targets.push(resolved(&f.absolute));
+        }
+    }
+    for target in targets {
+        if let Some(matched) =
+            crate::memory_files::matching_memory_path(&target, &ctx.working_dir, &guard.paths)
+        {
+            return Some(format!(
+                "long-term memory is {} for this agent: cannot modify `{}`",
+                guard.access.as_str(),
+                matched.display()
+            ));
+        }
+    }
+    None
 }
 
 /// The paths a writing call names (`file_path`, `path`).
@@ -265,34 +315,7 @@ fn named_paths(input: &serde_json::Value, ctx: &ToolContext) -> Vec<std::path::P
 /// `path` with its `.` and `..` folded and its existing part's links
 /// resolved: `../other/x` names the folder it reaches.
 fn resolved(path: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut folded = std::path::PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::ParentDir => {
-                folded.pop();
-            }
-            Component::CurDir => {}
-            other => folded.push(other),
-        }
-    }
-    // The deepest existing ancestor, through its links; the rest as written.
-    let mut existing = folded.clone();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        match existing.file_name() {
-            Some(name) => rest.push(name.to_os_string()),
-            None => break,
-        }
-        if !existing.pop() {
-            break;
-        }
-    }
-    let mut out = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for name in rest.into_iter().rev() {
-        out.push(name);
-    }
-    out
+    crate::memory_files::resolved_path(path)
 }
 
 /// The other sub-agent whose worktree a writing call targets, if any: those

@@ -619,13 +619,6 @@ fn build_agent(
     if cfg.interactive && !tools.iter().any(|t| t.name() == "Ask") {
         tools.push(Box::new(super::ask::AskTool::new(Arc::clone(ask))));
     }
-    // The memory tools, when the session can have a memory: offered to the
-    // model only in the runs that start with one.
-    if (cfg.memory_resolver.is_some() || project.long_term_memory.is_some())
-        && !tools.iter().any(|t| t.name() == "memory_search")
-    {
-        tools.extend(bricks_tools::memory_tools::memory_tools());
-    }
     let ext = bricks_tools::Extensions::default();
     // The session's background jobs (their logs kept with the session).
     let jobs = bricks_tools::jobs::JobRegistry::new(

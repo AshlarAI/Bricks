@@ -108,6 +108,14 @@ pub struct GitSnapshot {
 
 // ─── Build options ──────────────────────────────────────────────────────────
 
+/// File paths and writability for file-backed persistent memory guidance.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryPromptConfig {
+    pub project_path: Option<String>,
+    pub global_path: Option<String>,
+    pub writable: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SystemPromptOptions {
     // ── Existing fields ──
@@ -135,6 +143,8 @@ pub struct SystemPromptOptions {
     pub ask_timer: crate::control::AskTimer,
     /// Whether a memory backend is configured.
     pub has_memory: bool,
+    /// Paths and write permissions for file-backed persistent memory.
+    pub memory_prompt: Option<MemoryPromptConfig>,
     /// Whether auto-compact is enabled.
     pub has_auto_compact: bool,
     /// Pre-computed git repository snapshot.
@@ -218,10 +228,9 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         parts.push(SESSION_SKILLS_GUIDANCE.to_string());
     }
 
-    // 7. Session guidance: Memory, while the run has one (its tools are
-    // offered only then).
-    if has("memory_search") {
-        parts.push(SESSION_MEMORY_GUIDANCE.to_string());
+    // 7. Session guidance: Persistent memory, while the run has one.
+    if let Some(memory) = &opts.memory_prompt {
+        parts.push(render_memory_guidance(memory));
     }
 
     // 8. Language preference
@@ -429,49 +438,23 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     }
 }
 
-/// Memory and `Ask` guidance naming only the announced tools among
-/// `memory_search`, `memory_write`/`memory_update`/`memory_delete`, and `Ask`
-/// (with the active `ask_timer` rule when `Ask` is announced).
-fn memory_ask_bullet(
-    has: &dyn Fn(&str) -> bool,
-    timer: crate::control::AskTimer,
-) -> Option<String> {
+/// `Ask` guidance naming `Ask` when announced (with the active `ask_timer` rule).
+fn ask_bullet(has: &dyn Fn(&str) -> bool, timer: crate::control::AskTimer) -> Option<String> {
     use crate::control::AskTimer;
 
-    let mut clauses: Vec<String> = Vec::new();
-    if has("memory_search") {
-        clauses.push("memory_search to recall prior context".to_string());
-    }
-    let write_tools: Vec<&str> = ["memory_write", "memory_update", "memory_delete"]
-        .into_iter()
-        .filter(|t| has(t))
-        .collect();
-    if !write_tools.is_empty() {
-        clauses.push(format!(
-            "{} for concise durable notes worth keeping across sessions",
-            write_tools.join("/")
-        ));
-    }
-    let has_ask = has("Ask");
-    if has_ask {
-        clauses.push("Ask only for decisions that belong to the user".to_string());
-    }
-    if clauses.is_empty() {
+    if !has("Ask") {
         return None;
     }
 
-    let refs: Vec<&str> = clauses.iter().map(String::as_str).collect();
-    let mut bullet = format!("- Use {}.", english_list(&refs));
-    if has_ask {
-        match timer {
-            AskTimer::Off => {}
-            AskTimer::Smart => bullet.push_str(
-                " Choose `timeout_seconds` based on the stakes; without a timely answer, the question is skipped.",
-            ),
-            AskTimer::Custom { seconds } => bullet.push_str(&format!(
-                " A {seconds}s timeout is enforced; without a timely answer, the question is skipped."
-            )),
-        }
+    let mut bullet = "- Use Ask only for decisions that belong to the user.".to_string();
+    match timer {
+        AskTimer::Off => {}
+        AskTimer::Smart => bullet.push_str(
+            " Choose `timeout_seconds` based on the stakes; without a timely answer, the question is skipped.",
+        ),
+        AskTimer::Custom { seconds } => bullet.push_str(&format!(
+            " A {seconds}s timeout is enforced; without a timely answer, the question is skipped."
+        )),
     }
     Some(bullet)
 }
@@ -493,7 +476,7 @@ pub fn bricks_foundation_with(tools: &[String], ask_timer: crate::control::AskTi
     if tools.iter().any(|t| t.starts_with("browser_")) {
         bullets.push(BROWSER_BULLET.to_string());
     }
-    if let Some(b) = memory_ask_bullet(&has, ask_timer) {
+    if let Some(b) = ask_bullet(&has, ask_timer) {
         bullets.push(b);
     }
     let closing = if WEB_TOOLS.iter().any(|t| has(t)) {
@@ -565,11 +548,41 @@ first. Only use skills that are listed as available. A new skill folder is check
 installed with the same tool (`validate`, then `install`).
 "#;
 
-const SESSION_MEMORY_GUIDANCE: &str = r#"
-## Persistent memory
-
-- Before recommending from recalled memory, verify that files and symbols still exist; trust current code over stale notes.
-"#;
+fn render_memory_guidance(cfg: &MemoryPromptConfig) -> String {
+    let mut lines = vec![
+        String::new(),
+        "## Persistent memory".to_string(),
+        String::new(),
+    ];
+    if let Some(path) = &cfg.project_path {
+        lines.push(format!("- Project memory: {}", escape_data(path)));
+    }
+    if let Some(path) = &cfg.global_path {
+        lines.push(format!("- Global memory: {}", escape_data(path)));
+    }
+    if cfg.project_path.is_some() || cfg.global_path.is_some() {
+        if cfg.writable {
+            lines.push(
+                "- The memory index is loaded automatically; use `Read`, `Edit`, and `Write` \
+                 directly on those `MEMORY.md` files to inspect full notes or save concise \
+                 durable facts across sessions without creating duplicates."
+                    .to_string(),
+            );
+        } else {
+            lines.push(
+                "- Memory is read-only in this context; use `Read` on those `MEMORY.md` files \
+                 to inspect full notes and do not modify them."
+                    .to_string(),
+            );
+        }
+    }
+    lines.push(
+        "- Before recommending from recalled memory, verify that files and symbols still exist; \
+         trust current code over stale notes."
+            .to_string(),
+    );
+    lines.join("\n")
+}
 
 // ─── Request context ────────────────────────────────────────────────────────
 
@@ -758,10 +771,6 @@ mod tests {
         "DocBuild",
         "Bash",
         "browser_read_page",
-        "memory_search",
-        "memory_write",
-        "memory_update",
-        "memory_delete",
         "Ask",
         "WebFetch",
         "WebSearch",
@@ -792,18 +801,7 @@ mod tests {
 
         for browser in [false, true] {
             for web in [None, Some("WebFetch"), Some("WebSearch")] {
-                let mut names = vec![
-                    "Read",
-                    "Edit",
-                    "Write",
-                    "DocBuild",
-                    "Bash",
-                    "memory_search",
-                    "memory_write",
-                    "memory_update",
-                    "memory_delete",
-                    "Ask",
-                ];
+                let mut names = vec!["Read", "Edit", "Write", "DocBuild", "Bash", "Ask"];
                 if browser {
                     names.push("browser_navigate");
                 }
@@ -1137,8 +1135,13 @@ mod tests {
                 branch: "MARK-BRANCH".into(),
                 ..Default::default()
             }),
-            tools_available: tools(&["Skill", "memory_search"]),
+            tools_available: tools(&["Skill"]),
             has_memory: true,
+            memory_prompt: Some(MemoryPromptConfig {
+                project_path: Some("/MARK-PROJ-MEM/MEMORY.md".into()),
+                global_path: Some("/MARK-GLOB-MEM/MEMORY.md".into()),
+                writable: true,
+            }),
             ..default_opts()
         };
         let prompt = build_system_prompt(&opts);
@@ -1148,6 +1151,8 @@ mod tests {
             ("MARK-CUSTOM", true),
             ("MARK-STYLE", true),
             ("Always respond in MARK-LANG", true),
+            ("MARK-PROJ-MEM", true),
+            ("MARK-GLOB-MEM", true),
             ("MARK-CACHED", true),
             ("MARK-APPEND", false),
             ("MARK-DYNAMIC", false),
@@ -1301,38 +1306,56 @@ mod tests {
 
     #[test]
     fn test_memory_guidance_conditional() {
-        // The guidance follows the memory tools offered to this request.
-        let with = SystemPromptOptions {
-            tools_available: tools(&[
-                "memory_search",
-                "memory_write",
-                "memory_update",
-                "memory_delete",
-            ]),
+        let with_writable = SystemPromptOptions {
+            memory_prompt: Some(MemoryPromptConfig {
+                project_path: Some("/repo/.bricks/memory/MEMORY.md".into()),
+                global_path: Some("/home/u/.bricks/memory/global/MEMORY.md".into()),
+                writable: true,
+            }),
             ..Default::default()
         };
-        let prompt = build_system_prompt(&with);
-        assert!(prompt.contains("Persistent memory"));
+        let prompt = build_system_prompt(&with_writable);
+        assert!(prompt.contains("## Persistent memory"));
+        assert!(prompt.contains("- Project memory: /repo/.bricks/memory/MEMORY.md"));
+        assert!(prompt.contains("- Global memory: /home/u/.bricks/memory/global/MEMORY.md"));
+        assert!(prompt.contains("`Read`, `Edit`, and `Write` directly on those `MEMORY.md` files"));
         assert!(prompt.contains(
             "verify that files and symbols still exist; trust current code over stale notes."
         ));
-        assert!(prompt.contains(
-            "- Use memory_search to recall prior context and memory_write/memory_update/memory_delete for concise durable notes worth keeping across sessions."
-        ));
-        assert!(!prompt.contains("max 280 chars"));
-        // Writing denied: memory_write is not offered, nor its guidance.
+
+        // Read-only memory guidance: still names paths, forbids writes.
         let read_only = build_system_prompt(&SystemPromptOptions {
-            tools_available: tools(&["memory_search"]),
+            memory_prompt: Some(MemoryPromptConfig {
+                project_path: Some("/repo/.bricks/memory/MEMORY.md".into()),
+                global_path: None,
+                writable: false,
+            }),
             ..Default::default()
         });
-        assert!(read_only.contains("- Use memory_search to recall prior context."));
-        assert!(!read_only.contains("memory_write"));
-        // Memory off for the run: no tool, no guidance, whatever `has_memory` says.
+        assert!(read_only.contains("- Project memory: /repo/.bricks/memory/MEMORY.md"));
+        assert!(!read_only.contains("Global memory:"));
+        assert!(read_only.contains("Memory is read-only in this context"));
+        assert!(!read_only.contains("`Edit`, and `Write`"));
+        assert!(read_only.contains("verify that files and symbols still exist"));
+
+        // Escaping and boundary neutralization on paths.
+        let tricky = build_system_prompt(&SystemPromptOptions {
+            memory_prompt: Some(MemoryPromptConfig {
+                project_path: Some("/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into()),
+                global_path: None,
+                writable: true,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(tricky.matches(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).count(), 1);
+        assert!(tricky.contains("&lt;bad&gt;&amp;__SYSTEM&#95;PROMPT&#95;DYNAMIC&#95;BOUNDARY__"));
+
+        // Memory off for the run: no `memory_prompt`, no guidance, whatever `has_memory` says.
         let off = build_system_prompt(&SystemPromptOptions {
             has_memory: true,
             ..Default::default()
         });
-        assert!(!off.contains("Persistent memory") && !off.contains("memory_search"));
+        assert!(!off.contains("Persistent memory"));
     }
 
     #[test]

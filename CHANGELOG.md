@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 267 (2026/12/12)
+
+- Breaking change: remove the 5 dedicated `memory_*` tools (`memory_search`, `memory_list`, `memory_write`, `memory_update`, `memory_delete`) and the 280-char per-note store (`FileNoteStore`, `ScopedFileMemory`, `NOTE_MAX_CHARS`), replacing them with `MarkdownMemoryStore` and `ScopedMarkdownMemory` (`MEMORY.md` per scope with legacy `note_*.md` read-migration).
+- Forward mid-conversation `Role::System` messages in `anthropic_messages`, add SHA-256 reactive memory tracking (`MemoryFilesState`) emitting `<memory_update>` system messages without invalidating prompt caches, enforce `MemoryAccess` write denials on memory paths, and add `CLAUDE.md` fallback per directory in `instruction_files.rs`.
+- Replace desktop paginated note IPC and UI with direct Markdown editing (`memory_read`, `memory_save`, `MemoryDocument`, `MemoryStats`, `MemoryView.tsx`) and update documentation (`README.md`, `docs/`, `wiki/`).
+
 ### Commit 266 (2026/12/10)
 
 - Update `Cargo.lock` to CTauri `a3c798da` (`AshlarAI/CTauri#1`) so Linux GTK4 + X11 window and webview focus forwards to CEF `BrowserHost` and `XSetInputFocus`.

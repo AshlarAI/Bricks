@@ -1,15 +1,16 @@
 // The long-term memory: on or off (from the next run), the global memory and the open
 // project's, viewed and cleared, and the memories of projects removed from the list.
 // Turning it off deletes nothing; viewing and clearing work either way.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '$lib/components/ui/button'
 import { ButtonGroup } from '$lib/components/ui/button-group'
 import { Switch } from '$lib/components/ui/switch'
+import { formatBytes } from '$lib/features/conversation/format'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import * as ipc from '$lib/ipc/client'
-import type { MemoryCounts, MemoryOverview, MemoryScope } from '$lib/ipc/client'
+import type { MemoryOverview, MemoryScope, MemoryStats } from '$lib/ipc/client'
 import { app, useApp } from '$lib/state/app'
-import { ui } from '$lib/state/ui'
+import { ui, useUi } from '$lib/state/ui'
 import DeleteDialog from './DeleteDialog'
 import SettingsGroup from './SettingsGroup'
 import type { WriteOutcome } from './models'
@@ -18,6 +19,7 @@ export function MemorySettings() {
   useLanguage()
   const currentProject = useApp((s) => s.currentProject)
   const memoryEnabled = useApp((s) => s.prefs.memory_enabled)
+  const inspectorView = useUi((s) => s.inspector?.view ?? null)
   const project = currentProject && !currentProject.chats ? currentProject : null
 
   const [overview, setOverview] = useState<MemoryOverview | null>(null)
@@ -47,6 +49,15 @@ export function MemorySettings() {
     void load()
   }, [load])
 
+  const prevInspectorRef = useRef<string | null>(null)
+  useEffect(() => {
+    const prev = prevInspectorRef.current
+    prevInspectorRef.current = inspectorView
+    if (prev === 'memory' && inspectorView !== 'memory') {
+      void load()
+    }
+  }, [inspectorView, load])
+
   async function toggle(on: boolean) {
     setToggling(true)
     const err = await app.setMemoryEnabled(on)
@@ -54,8 +65,11 @@ export function MemorySettings() {
     setToggling(false)
   }
 
-  function total(c: MemoryCounts): string {
-    return t('settings.noteCount', { count: c.notes })
+  function formatStats(s: MemoryStats): string {
+    if (s.lines === 0) return t('settings.memoryEmpty')
+    const lines = t('webPreview.lines', { count: s.lines })
+    const bytes = formatBytes(s.bytes)
+    return bytes ? `${lines} · ${bytes}` : lines
   }
 
   function view(scope: MemoryScope) {
@@ -72,18 +86,18 @@ export function MemorySettings() {
     }
   }
 
-  function askGlobal(c: MemoryCounts) {
+  function askGlobal(s: MemoryStats) {
     setPending({
       title: t('settings.deleteTheGlobalMemory'),
-      description: t('settings.everyProjectLosesAccessToThis', { c: total(c) }),
+      description: t('settings.everyProjectLosesAccessToThis', { c: formatStats(s) }),
       run: () => ipc.memoryDelete('global', null),
     })
   }
 
-  function askProject(c: MemoryCounts, id: string, name: string) {
+  function askProject(s: MemoryStats, id: string, name: string) {
     setPending({
       title: t('settings.deleteThisProjectsMemory'),
-      description: t('settings.theConversationHistoryIsKept', { name, c: total(c) }),
+      description: t('settings.theConversationHistoryIsKept', { name, c: formatStats(s) }),
       run: () => ipc.memoryDelete('project', id),
     })
   }
@@ -124,7 +138,7 @@ export function MemorySettings() {
         <SettingsGroup title={t('settings.globalMemory')}>
           <div className="flex flex-wrap items-center gap-2 p-3">
             <span className="text-ui text-muted-foreground tabular-nums">
-              {overview ? total(overview.global) : '—'}
+              {overview ? formatStats(overview.global) : '—'}
             </span>
             <ButtonGroup className="ml-auto">
               <Button variant="outline" size="sm" onClick={() => view('global')}>
@@ -134,7 +148,7 @@ export function MemorySettings() {
                 variant="outline"
                 size="sm"
                 className="text-destructive"
-                disabled={!overview}
+                disabled={!overview || overview.global.lines === 0}
                 onClick={() => overview && askGlobal(overview.global)}
               >
                 {t('common.delete')}
@@ -149,7 +163,7 @@ export function MemorySettings() {
               <>
                 <span className="text-ui font-medium">{project.name}</span>
                 <span className="text-ui text-muted-foreground tabular-nums">
-                  {overview?.project ? total(overview.project) : '—'}
+                  {overview?.project ? formatStats(overview.project) : '—'}
                 </span>
               </>
             ) : (
@@ -168,7 +182,7 @@ export function MemorySettings() {
                 variant="outline"
                 size="sm"
                 className="text-destructive"
-                disabled={!project || !overview?.project}
+                disabled={!project || !overview?.project || overview.project.lines === 0}
                 onClick={() =>
                   project && overview?.project && askProject(overview.project, project.id, project.name)
                 }

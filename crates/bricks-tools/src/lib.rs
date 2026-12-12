@@ -17,7 +17,6 @@ pub mod image_prep;
 pub mod jobs;
 pub mod lsp_tool;
 pub mod mcp_tool;
-pub mod memory_tools;
 pub mod permissions;
 pub mod powershell;
 pub mod preview;

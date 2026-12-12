@@ -1,22 +1,21 @@
-// The long-term memory (`/memory`, `/memory global`, the settings): the notes of the
-// project's or the global memory, 50 per page, searchable, editable in place, and
-// deletable. Reading and editing work whether the memory is on or off.
+// The long-term memory (`/memory`, `/memory global`, the settings): editable Markdown
+// editor for the project's or the global `MEMORY.md` file. Reading, editing, and
+// clearing work whether memory recall is enabled or not.
 import { useEffect, useRef, useState } from 'react'
-import { t, localeTag, useLanguage } from '$lib/i18n/i18n'
-import type { InspectorState } from '$lib/state/ui'
-import type { MemoryEntry, MemoryEntryPage, MemoryScope } from '$lib/ipc/client'
-import * as ipc from '$lib/ipc/client'
-import { useApp } from '$lib/state/app'
-import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
+import { RefreshCwIcon, SaveIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
+import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
-import { Input } from '$lib/components/ui/input'
+import { ButtonGroup } from '$lib/components/ui/button-group'
 import { Skeleton } from '$lib/components/ui/skeleton'
-import { PencilIcon, Trash2Icon } from 'lucide-react'
-import { formatInt } from './format'
-
-const PAGE = 50
-const NOTE_MAX_CHARS = 280
+import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
+import { Textarea } from '$lib/components/ui/textarea'
+import { formatBytes } from '$lib/features/conversation/format'
+import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
+import * as ipc from '$lib/ipc/client'
+import type { MemoryDocument, MemoryScope } from '$lib/ipc/client'
+import { useApp } from '$lib/state/app'
+import type { InspectorState } from '$lib/state/ui'
 
 export function MemoryView({ args }: { args: InspectorState['args'] }) {
   useLanguage()
@@ -34,114 +33,132 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
   })
   const scope: MemoryScope = scopeState.key === scopeKey ? scopeState.value : defaultScope
 
-  const [query, setQuery] = useState('')
-  const [offset, setOffset] = useState(0)
-  const [page, setPage] = useState<MemoryEntryPage | null>(null)
+  const [doc, setDoc] = useState<MemoryDocument | null>(null)
+  const [draft, setDraft] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [confirmingId, setConfirmingId] = useState<string | null>(null)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [editDraft, setEditDraft] = useState('')
-  const [savingId, setSavingId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [reloadTick, setReloadTick] = useState(0)
+  const [reloading, setReloading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
 
-  // Reads the page for the current scope, search and offset. The search waits for
-  // typing to pause; an older answer never replaces a newer one.
+  // Race-safe loader: an older in-flight read or mutation never overwrites a newer one.
   const requestRef = useRef(0)
-  const trimmedQuery = query.trim()
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     const id = ++requestRef.current
     let cancelled = false
-    const timer = setTimeout(async () => {
+    setDoc(null)
+    setDraft('')
+    setLoadError(null)
+    setActionError(null)
+    setConfirmClear(false)
+    setReloading(false)
+    setSaving(false)
+    setClearing(false)
+
+    void (async () => {
       try {
-        const result = await ipc.memoryEntries(
-          scope,
-          scope === 'project' ? projectId : null,
-          'notes',
-          trimmedQuery,
-          offset,
-          PAGE,
-        )
-        if (cancelled || id !== requestRef.current) return
-        setPage(result)
+        const result = await ipc.memoryRead(scope, scope === 'project' ? projectId : null)
+        if (cancelled || !mountedRef.current || id !== requestRef.current) return
+        setDoc(result)
+        setDraft(result.content)
         setLoadError(null)
       } catch (e) {
-        if (cancelled || id !== requestRef.current) return
+        if (cancelled || !mountedRef.current || id !== requestRef.current) return
         setLoadError(ipc.errorMessage(e))
       }
-    }, trimmedQuery ? 250 : 0)
+    })()
+
     return () => {
       cancelled = true
-      clearTimeout(timer)
     }
-  }, [scope, trimmedQuery, offset, projectId, reloadTick])
+  }, [scope, projectId])
 
-  function choose(next: () => void) {
-    next()
-    setOffset(0)
-    setEditingId(null)
-    setConfirmingId(null)
+  const busy = reloading || saving || clearing
+  const dirty = doc !== null && draft !== doc.content
+
+  function chooseScope(next: MemoryScope) {
+    setScopeState({ key: scopeKey, value: next })
   }
 
-  function startEdit(entry: MemoryEntry) {
-    setActionError(null)
-    setConfirmingId(null)
-    setEditingId(entry.id)
-    setEditDraft(entry.text)
-  }
-
-  function cancelEdit() {
-    setEditingId(null)
-    setEditDraft('')
-    setActionError(null)
-  }
-
-  async function saveEdit(entry: MemoryEntry) {
-    if (savingId !== null) return
-    const trimmed = editDraft.trim()
-    if (!trimmed) return
+  async function reload() {
+    if (busy) return
+    const id = ++requestRef.current
     const targetScope = scope
     const targetProjectId = targetScope === 'project' ? projectId : null
-    setSavingId(entry.id)
+    setReloading(true)
     setActionError(null)
+    setConfirmClear(false)
     try {
-      await ipc.memoryUpdateNote(targetScope, targetProjectId, entry.id, trimmed)
-      setEditingId(null)
-      setEditDraft('')
-      setReloadTick((t) => t + 1)
+      const result = await ipc.memoryRead(targetScope, targetProjectId)
+      if (!mountedRef.current || id !== requestRef.current) return
+      setDoc(result)
+      setDraft(result.content)
+      setLoadError(null)
     } catch (e) {
-      setActionError(ipc.errorMessage(e))
+      if (!mountedRef.current || id !== requestRef.current) return
+      const message = ipc.errorMessage(e)
+      if (doc === null) setLoadError(message)
+      else setActionError(message)
     } finally {
-      setSavingId(null)
+      if (mountedRef.current) setReloading(false)
     }
   }
 
-  async function removeEntry(entry: MemoryEntry) {
-    if (deletingId !== null) return
+  async function save() {
+    if (busy || !dirty) return
+    const id = ++requestRef.current
     const targetScope = scope
     const targetProjectId = targetScope === 'project' ? projectId : null
-    setDeletingId(entry.id)
+    setSaving(true)
     setActionError(null)
+    setConfirmClear(false)
     try {
-      await ipc.memoryDeleteEntry(targetScope, targetProjectId, 'note', entry.id)
-      setConfirmingId(null)
-      if (editingId === entry.id) {
-        setEditingId(null)
-      }
-      if (page) {
-        const nextEntries = page.entries.filter((e) => e.id !== entry.id)
-        setPage({ entries: nextEntries, total: Math.max(0, page.total - 1) })
-        if (nextEntries.length === 0 && offset >= PAGE) {
-          setOffset((prev) => Math.max(0, prev - PAGE))
-        }
-      }
-      setReloadTick((t) => t + 1)
+      const saved = await ipc.memorySave(targetScope, targetProjectId, draft)
+      if (!mountedRef.current || id !== requestRef.current) return
+      setDoc(saved)
+      setDraft(saved.content)
     } catch (e) {
+      if (!mountedRef.current || id !== requestRef.current) return
       setActionError(ipc.errorMessage(e))
     } finally {
-      setDeletingId(null)
+      if (mountedRef.current) setSaving(false)
+    }
+  }
+
+  async function clearMemory() {
+    if (busy) return
+    const id = ++requestRef.current
+    const targetScope = scope
+    const targetProjectId = targetScope === 'project' ? projectId : null
+    setClearing(true)
+    setActionError(null)
+    try {
+      await ipc.memoryDelete(targetScope, targetProjectId)
+      if (!mountedRef.current || id !== requestRef.current) return
+      setConfirmClear(false)
+      setDoc((prev) => ({
+        content: '',
+        bytes: 0,
+        lines: 0,
+        updated_at: null,
+        path: prev?.path ?? '',
+      }))
+      setDraft('')
+    } catch (e) {
+      if (!mountedRef.current || id !== requestRef.current) return
+      setActionError(ipc.errorMessage(e))
+    } finally {
+      if (mountedRef.current) setClearing(false)
     }
   }
 
@@ -149,32 +166,25 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
     return new Date(at).toLocaleString(localeTag(), { dateStyle: 'medium', timeStyle: 'short' })
   }
 
-  /** The title of a conversation of the loaded lists, when known. */
-  function conversation(sessionId: string): string | null {
-    for (const list of app.sessionsByProject.values()) {
-      const found = list.find((s) => s.id === sessionId)
-      if (found) return found.title || t('common.untitled')
-    }
-    return null
-  }
-
-  /** Where a note comes from: its project (global memory), its conversation. */
-  function source(e: MemoryEntry): string {
-    const parts: string[] = []
-    if (scope === 'global' && e.project_id) {
-      parts.push(t('inspect.project', { projectId: e.project_name ?? e.project_id }))
-    }
-    if (e.session_id) parts.push(conversation(e.session_id) ?? t('inspect.closedConversation'))
-    return parts.join(' · ')
-  }
+  const byteLabel = doc ? (doc.bytes > 0 ? formatBytes(doc.bytes) : `0 ${t('conversation.byte')}`) : ''
 
   return (
-    <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Tabs
-          value={scope}
-          onValueChange={(v) => choose(() => setScopeState({ key: scopeKey, value: v as MemoryScope }))}
-        >
+    <div
+      className="flex min-w-0 flex-col gap-4"
+      onKeyDown={(e) => {
+        if (
+          (e.metaKey || e.ctrlKey) &&
+          !e.altKey &&
+          !e.nativeEvent.isComposing &&
+          e.key.toLowerCase() === 's'
+        ) {
+          e.preventDefault()
+          if (dirty && !busy) void save()
+        }
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs value={scope} onValueChange={(v) => chooseScope(v as MemoryScope)}>
           <TabsList aria-label={t('inspect.memoryShown')}>
             <TabsTrigger value="project" disabled={!project}>
               {t('common.project')}
@@ -182,172 +192,118 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
             <TabsTrigger value="global">{t('inspect.global')}</TabsTrigger>
           </TabsList>
         </Tabs>
-        <Input
-          type="search"
-          placeholder={t('common.search')}
-          aria-label={t('inspect.searchTheMemory')}
-          className="h-8 min-w-40 flex-1 text-ui"
-          value={query}
-          onChange={(event) => {
-            const nextQuery = event.currentTarget.value
-            choose(() => setQuery(nextQuery))
-          }}
-        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="default"
+            size="sm"
+            disabled={!dirty || busy}
+            onClick={() => void save()}
+          >
+            <SaveIcon aria-hidden="true" />
+            {t('common.save')}
+          </Button>
+
+          {confirmClear ? (
+            <ButtonGroup>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={busy}
+                onClick={() => void clearMemory()}
+              >
+                <Trash2Icon aria-hidden="true" />
+                {t('common.delete')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setConfirmClear(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+            </ButtonGroup>
+          ) : (
+            <ButtonGroup>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void reload()}
+              >
+                <RefreshCwIcon aria-hidden="true" />
+                {t('common.reload')}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-destructive"
+                disabled={busy || !doc || doc.lines === 0}
+                onClick={() => {
+                  setActionError(null)
+                  setConfirmClear(true)
+                }}
+              >
+                <Trash2Icon aria-hidden="true" />
+                {t('inspect.clearMemory')}
+              </Button>
+            </ButtonGroup>
+          )}
+        </div>
       </div>
 
       {loadError !== null ? (
-        <p role="alert" className="text-ui text-pretty text-destructive">
-          {loadError}
-        </p>
-      ) : page === null ? (
+        <Alert variant="destructive">
+          <TriangleAlertIcon aria-hidden="true" />
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : doc === null ? (
         <div className="flex flex-col gap-2">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-5 w-64" />
+          <Skeleton className="h-64 w-full" />
         </div>
-      ) : page.entries.length === 0 ? (
-        <p className="text-ui text-muted-foreground">{t('inspect.noMemory')}</p>
       ) : (
         <>
           {actionError !== null && (
-            <p role="alert" className="text-ui text-pretty text-destructive">
-              {actionError}
-            </p>
+            <Alert variant="destructive">
+              <TriangleAlertIcon aria-hidden="true" />
+              <AlertDescription>{actionError}</AlertDescription>
+            </Alert>
           )}
-          <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
-            {page.entries.map((entry) => {
-              const entrySource = source(entry)
-              return (
-                <li key={entry.id} className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5">
-                  <div className="flex min-w-0 items-start justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
-                      <Badge variant="secondary">{t('common.note')}</Badge>
-                      <time dateTime={new Date(entry.at).toISOString()}>{when(entry.at)}</time>
-                      {entrySource && <span className="min-w-0 truncate">{entrySource}</span>}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {confirmingId === entry.id ? (
-                        <>
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={deletingId !== null}
-                            onClick={() => void removeEntry(entry)}
-                          >
-                            {t('common.delete')}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={deletingId !== null}
-                            onClick={() => setConfirmingId(null)}
-                          >
-                            {t('common.cancel')}
-                          </Button>
-                        </>
-                      ) : editingId !== entry.id ? (
-                        <>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t('common.edit')}
-                            title={t('common.edit')}
-                            disabled={deletingId !== null || savingId !== null}
-                            onClick={() => startEdit(entry)}
-                          >
-                            <PencilIcon aria-hidden="true" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t('inspect.deleteMemoryEntry')}
-                            title={t('common.delete')}
-                            disabled={deletingId !== null || savingId !== null}
-                            onClick={() => {
-                              setActionError(null)
-                              setConfirmingId(entry.id)
-                            }}
-                          >
-                            <Trash2Icon aria-hidden="true" />
-                          </Button>
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                  {editingId === entry.id ? (
-                    <form
-                      className="flex flex-col gap-2"
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        void saveEdit(entry)
-                      }}
-                    >
-                      <Input
-                        type="text"
-                        maxLength={NOTE_MAX_CHARS}
-                        aria-label={t('common.edit')}
-                        className="h-8 text-ui"
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.currentTarget.value)}
-                        disabled={savingId !== null}
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-caption tabular-nums text-muted-foreground">
-                          {editDraft.trim().length}/{NOTE_MAX_CHARS}
-                        </span>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={savingId !== null}
-                            onClick={cancelEdit}
-                          >
-                            {t('common.cancel')}
-                          </Button>
-                          <Button
-                            type="submit"
-                            size="sm"
-                            disabled={savingId !== null || editDraft.trim().length === 0}
-                          >
-                            {t('common.save')}
-                          </Button>
-                        </div>
-                      </div>
-                    </form>
-                  ) : (
-                    <p className="text-ui break-words whitespace-pre-wrap">{entry.text}</p>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-          <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
-            <span className="tabular-nums">
-              {t('inspect.of', {
-                value: formatInt(offset + 1),
-                entries: formatInt(offset + page.entries.length),
-                total: formatInt(page.total),
-              })}
+
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-caption text-muted-foreground">
+            <span className="min-w-0 truncate font-mono" title={doc.path}>
+              {doc.path}
             </span>
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={offset === 0}
-                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE))}
-              >
-                {t('common.previous')}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={offset + PAGE >= page.total}
-                onClick={() => setOffset((prev) => prev + PAGE)}
-              >
-                {t('common.next')}
-              </Button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 tabular-nums">
+              <span>{t('webPreview.lines', { count: doc.lines })}</span>
+              <span>·</span>
+              <span>{byteLabel}</span>
+              {doc.updated_at !== null && (
+                <>
+                  <span>·</span>
+                  <time dateTime={new Date(doc.updated_at).toISOString()}>{when(doc.updated_at)}</time>
+                </>
+              )}
+              {dirty && <Badge variant="secondary">{t('inspect.unsavedChanges')}</Badge>}
             </div>
           </div>
+
+          {doc.lines === 0 && (
+            <p className="text-caption text-muted-foreground">{t('inspect.emptyMemoryHint')}</p>
+          )}
+
+          <Textarea
+            aria-label={t('inspect.memoryContent')}
+            value={draft}
+            onChange={(e) => setDraft(e.currentTarget.value)}
+            placeholder={t('inspect.memoryPlaceholder')}
+            rows={14}
+            spellCheck={false}
+            disabled={busy}
+            className="min-h-64 max-h-[50vh] resize-y font-mono text-sm leading-relaxed"
+          />
         </>
       )}
     </div>

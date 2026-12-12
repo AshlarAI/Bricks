@@ -86,7 +86,6 @@ messages! {
     A_CONVERSATION_OF_THIS_PROJECT_IS: "a conversation of this project is running: cancel it or wait for it to finish", "une conversation de ce projet est en cours : annulez-la ou attendez sa fin";
     A_FOLDER_ISNT_COPIED_IT_STAYS: "a folder isn’t copied: it stays a reference", "un dossier n'est pas copié : il reste une référence";
     A_MODEL_ALREADY_EXISTS_IN_THIS: "a model “{id}” already exists in this provider", "un modèle « {id} » existe déjà dans ce fournisseur";
-    A_PAGE_HOLDS_1_TO_50: "a page holds 1 to 50 entries", "une page compte de 1 à 50 entrées";
     A_PROVIDER_ALREADY_EXISTS: "a provider “{id}” already exists", "un fournisseur « {id} » existe déjà";
     CATALOG_HAS_NO_MODEL: "the model catalog lists no model for {name}", "le catalogue de modèles ne liste aucun modèle pour {name}";
     MODEL_TEST_TIMED_OUT: "no reply within 60 seconds", "pas de réponse en 60 secondes";

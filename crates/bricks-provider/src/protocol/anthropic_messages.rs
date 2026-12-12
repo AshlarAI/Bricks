@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Value> {
     let mut messages: Vec<Value> = Vec::new();
-    for msg in req.messages.iter().filter(|m| m.role != Role::System) {
+    for msg in &req.messages {
         let content = convert_content(msg)?;
         if content.is_empty() {
             continue; // the API rejects empty content
@@ -691,6 +691,111 @@ mod tests {
             b["messages"][0]["content"][1]
                 .get("cache_control")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn mid_conversation_system_message_is_forwarded_at_exact_index() {
+        let mut r = CompletionRequest::new("m");
+        r.system = Some("top-level system".into());
+        r.messages.push(Message::user("hello"));
+        r.messages.push(Message::assistant("hi"));
+        r.messages
+            .push(Message::system("mid-conversation instruction"));
+        r.messages.push(Message::system(""));
+        r.messages.push(Message::user("continue"));
+
+        let b = body(&r).unwrap();
+        assert_eq!(
+            b["system"],
+            json!([{"type":"text","text":"top-level system","cache_control":{"type":"ephemeral"}}])
+        );
+        assert_eq!(
+            b["messages"],
+            json!([
+                {"role":"user","content":[{"type":"text","text":"hello"}]},
+                {"role":"assistant","content":[{"type":"text","text":"hi"}]},
+                {"role":"system","content":[{"type":"text","text":"mid-conversation instruction"}]},
+                {"role":"user","content":[{"type":"text","text":"continue","cache_control":{"type":"ephemeral"}}]},
+            ])
+        );
+    }
+
+    #[test]
+    fn cache_breakpoints_apply_cleanly_with_role_system_present() {
+        let mut r = CompletionRequest::new("m");
+        r.system = Some("top-level".into());
+        r.tools.push(ToolDefinition {
+            name: "a".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+        });
+        r.messages.push(Message::user("first"));
+        r.messages.push(Message::system("mid-turn update"));
+        r.messages.push(Message::assistant_blocks(vec![
+            ContentBlock::Text {
+                text: "reply".into(),
+            },
+            ContentBlock::Thinking {
+                thinking: "plan".into(),
+                signature: "SIG".into(),
+            },
+        ]));
+
+        let b = body(&r).unwrap();
+        assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(b["tools"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert!(
+            b["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(b["messages"][1]["role"], "system");
+        assert!(
+            b["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(
+            b["messages"][2]["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert!(
+            b["messages"][2]["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
+
+        let mut r_last_sys = CompletionRequest::new("m");
+        r_last_sys.system = Some("top-level".into());
+        r_last_sys.tools.push(ToolDefinition {
+            name: "a".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+        });
+        r_last_sys.messages.push(Message::user("first"));
+        r_last_sys.messages.push(Message::system("final system"));
+
+        let b_last_sys = body(&r_last_sys).unwrap();
+        assert_eq!(
+            b_last_sys["system"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            b_last_sys["tools"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert!(
+            b_last_sys["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+        assert_eq!(
+            b_last_sys["messages"][1],
+            json!({
+                "role": "system",
+                "content": [{"type":"text","text":"final system","cache_control":{"type":"ephemeral"}}]
+            })
         );
     }
 

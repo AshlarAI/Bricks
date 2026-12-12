@@ -130,6 +130,7 @@ pub(crate) async fn clear_context(agent: &Agent) -> Result<usize> {
     agent.clear_skills();
     agent.read_file_state.clear();
     agent.instruction_files.lock().mark_compacted();
+    agent.memory_files.lock().mark_compacted();
     agent.request_env.mark_full_git();
     agent
         .context
@@ -160,6 +161,9 @@ pub(crate) async fn revise_context(agent: &Agent, position: usize) -> Result<usi
         }
         _ => None,
     };
+    let dropped_memory_update = before[position..]
+        .iter()
+        .any(crate::memory_files::is_memory_update_message);
     agent.snapshots.lock().push(crate::CompactionSnapshot {
         number,
         messages: before,
@@ -175,7 +179,10 @@ pub(crate) async fn revise_context(agent: &Agent, position: usize) -> Result<usi
     agent.read_file_state.clear();
     if position == 0 {
         agent.instruction_files.lock().mark_compacted();
+        agent.memory_files.lock().mark_compacted();
         agent.request_env.mark_full_git();
+    } else if dropped_memory_update {
+        agent.memory_files.lock().restore_initial_hashes();
     }
     agent
         .context

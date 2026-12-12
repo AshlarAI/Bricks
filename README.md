@@ -44,7 +44,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 - **Bring your own models.** Plug in any provider that speaks Chat Completions, Responses, or Anthropic Messages. OpenCode Go and OpenCode Zen are built in: paste a key and you are ready.
 - **You stay in control.** Every session keeps its own permission policy. Review diffs before a change lands, approve one call at a time, or let the agent run freely when you trust the task.
 - **You see what happens.** Runs fold into a readable timeline with a live timer, changed files, sub-agent branches, and shell commands. Nothing happens behind your back.
-- **Your data stays local.** Sessions, usage records, and Markdown memory notes stay on your machine.
+- **Your data stays local.** Sessions, usage records, and Markdown memory (`MEMORY.md`) stay on your machine.
 - **Checked releases.** Every official build is tested, scanned for secrets (`gitleaks`) and malware (ClamAV and VirusTotal), and published with SHA-256 checksums and GitHub build provenance attestations.
 
 ## Features
@@ -87,7 +87,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 - **Sub-agents and Browser Steward.** Delegate work to the built-in `general`, `explore` (read-only), and `browser` (**Browser Steward** via `/browser [task]`, scoped to Chromium browser + MCP tools with execution permissions) agents, or define custom Markdown profiles. Parallel writers run in isolated Git worktrees, and every sub-agent opens as a live read-only branch with streaming text and thinking.
 - **Code understanding.** Lexical search, Tree-sitter syntax support for Rust, TypeScript, JavaScript, Python, and Go, optional language servers (`bricks-lsp`), and `CodeStats` (`kodestats 0.2.0` with directory breakdowns, `code_only`, `no_tests`, git filters, and `.kodestatsignore`).
 - **Context management.** Track usage by source, run late token-pressure and idle-time microcompaction with Anthropic prompt-cache breakpoints, compact or clear conversations (`12,000`-token summary budget with post-compaction restoration of recently read files), query pre-compaction history via `ReadSessionHistory`, and shrink noisy tool outputs (`minimal` compression by default) while keeping originals one click away.
-- **Memory and skills.** Optional long-term notes (280 characters each), global or per project, stored as plain Markdown files (`memory_list`, `memory_update`, `memory_delete`), plus Agent Skills installed in Bricks' store (project skills run only once trusted).
+- **Memory and skills.** Optional long-term memory stored in one `MEMORY.md` file per scope (`project` and `global`), read and updated directly with `Read`, `Edit`, and `Write`, plus Agent Skills installed in Bricks' store (project skills run only once trusted).
 - **Computer Use.** Optional desktop and screen control powered by Cua Driver (`0.73.7`), bundled for macOS ARM64 and Windows x64 and enabled in Settings.
 
 ### 🌗 Made to feel like home
@@ -147,7 +147,7 @@ Everything is configured from the app:
 | **Basics** | **Web search** | Primary search provider, keys, endpoints, fallback order (`ddg_lite`), and native search priority |
 | **Basics** | **Application** | Version, platform info, updates, and Bricks directories |
 | **Agent capabilities** | **Profiles** | Built-in (`general`, `explore`, `browser`) and custom Markdown sub-agent profiles |
-| **Agent capabilities** | **Memory** | Enable long-term memory and view, edit, or remove global and project notes |
+| **Agent capabilities** | **Memory** | Enable long-term memory and edit, reload, or clear global and project `MEMORY.md` files |
 | **Agent capabilities** | **Skills** | Import, trust, inspect, and remove Agent Skills |
 | **Agent capabilities** | **Extensions** | Computer Use (Cua Driver `0.73.7`) and permissions |
 | **Data and statistics** | **Usage** | Token totals, cost, streaks, activity heatmap, per-day and per-model charts, and OpenCode Go limits |
@@ -198,7 +198,7 @@ Model-facing tests use scripted providers and local servers, and live API tests 
 | [Shell and files](docs/shell.md) | Commands, bundled `ripgrep`, edits, and background jobs |
 | [Sub-agents](docs/agents.md) | Profiles, delegation, and worktrees |
 | [Code understanding](docs/semantic.md) | Lexical search, Tree-sitter syntax, and optional LSP |
-| [Memory](docs/memory.md) | Markdown notes, scopes, and tools |
+| [Memory](docs/memory.md) | `MEMORY.md` scopes, limits, and reactive updates |
 | [Skills](docs/skills.md) | Skill installation and activation |
 | [MCP](docs/mcp.md) | The SDK's MCP client |
 | [Web](docs/web.md) | Search providers, native search, fallback, and page reading |
